@@ -39,7 +39,7 @@
       rel="stylesheet"
       href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=IBM+Plex+Sans+JP:wght@400;500&family=JetBrains+Mono:wght@400;500&family=Noto+Serif+JP:wght@400;500&display=swap"
     />
-    <link rel="preconnect" href="https://places.reearth.land" crossorigin />
+    <link rel="preconnect" href="https://whereabouts.reearth.land" crossorigin />
     <link rel="stylesheet" href="./style.css" />
     <script>
       // The page's language is its address: / is English, /ja/ Japanese. The
@@ -129,9 +129,9 @@
               <pre class="code" id="code"><code></code></pre>
             </div>
           </details>
-          <!-- The files are Re:Earth Places', so the credit names it and links
+          <!-- The files are Re:Earth Whereabouts', so the credit names it and links
                its site, beside what each file states. -->
-          <p class="credit"><span id="credit"></span><a href="https://places.reearth.land/" lang="en">Re:Earth Places</a><a href="https://places.reearth.land/ja/" lang="ja">Re:Earth Places</a></p>
+          <p class="credit"><span id="credit"></span><a href="https://whereabouts.reearth.land/" lang="en">Re:Earth Whereabouts</a><a href="https://whereabouts.reearth.land/ja/" lang="ja">Re:Earth Whereabouts</a></p>
         </div>
       </section>
 
@@ -188,7 +188,7 @@
             <p class="reverse-answer" id="reverse-answer"></p>
             <div class="receipt" id="reverse-receipt" aria-live="polite"></div>
             <div class="shelf" id="reverse-shelf" aria-hidden="true"></div>
-            <p class="credit"><span id="reverse-credit"></span><a href="https://places.reearth.land/" lang="en">Re:Earth Places</a><a href="https://places.reearth.land/ja/" lang="ja">Re:Earth Places</a></p>
+            <p class="credit"><span id="reverse-credit"></span><a href="https://whereabouts.reearth.land/" lang="en">Re:Earth Whereabouts</a><a href="https://whereabouts.reearth.land/ja/" lang="ja">Re:Earth Whereabouts</a></p>
           </div>
         </div>
 
@@ -312,8 +312,8 @@
             <p class="step-n">1</p>
             <h3><span lang="en">Get a file</span><span lang="ja">ファイルを用意する</span></h3>
             <p>
-              <span lang="en">Download one, such as the files this page searches (<a href="https://places.reearth.land/v1/datasets">listed here</a>, each with its licence), or build your own: one document per line, its text and its payload.</span>
-              <span lang="ja">このページが検索しているファイル（<a href="https://places.reearth.land/v1/datasets">一覧</a>。ライセンスも書いてあります）のようにダウンロードするか、自分で作ります。1行に1件、テキストとペイロード。</span>
+              <span lang="en">Download one, such as the files this page searches (<a href="https://whereabouts.reearth.land/v1/datasets">listed here</a>, each with its licence), or build your own: one document per line, its text and its payload.</span>
+              <span lang="ja">このページが検索しているファイル（<a href="https://whereabouts.reearth.land/v1/datasets">一覧</a>。ライセンスも書いてあります）のようにダウンロードするか、自分で作ります。1行に1件、テキストとペイロード。</span>
             </p>
             <pre class="code"><code>brew install reearth/tap/mokuji
 mokuji build places.tsv places.mokuji</code></pre>
@@ -372,7 +372,7 @@ const { results } = await index.lookup("1000005");</code></pre>
           <div class="way">
             <p class="step-label"><span lang="en">From the command line</span><span lang="ja">コマンドラインで</span></p>
             <!-- The output is mokuji search against postal.mokuji as Re:Earth
-                 Places publishes it, cut to the lines that matter. -->
+                 Whereabouts publishes it, cut to the lines that matter. -->
             <pre class="code"><code><span class="prompt">$</span> mokuji search postal.mokuji 1000005
 14942	1000005|東京都千代田区丸の内（次のビルを除く）
 

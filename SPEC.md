@@ -1318,7 +1318,7 @@ that is what lets 1.0 promise to read it:
   so the move needs no coordination, but a 1.0 reader does not, and SHOULD
   recognize the magic and refuse the file as a 0.x file to be rebuilt rather
   than as something that is not a Mokuji file, which would read as corruption.
-  When this was decided, the files with that magic were Re:Earth Places' 266,
+  When this was decided, the files with that magic were Re:Earth Whereabouts' 266,
   all built by pipelines from their sources and most of them rebuilt weekly;
   every file records the generator that wrote it and the source it was derived
   from (§3.4, §6), so the rebuild can be checked.

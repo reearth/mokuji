@@ -47,6 +47,6 @@ and what has to be true before it is declared. Each condition can be checked;
    `spec` issue is closed with a change or with a decision recorded in
    Appendix A of `SPEC.md`, and the changes are summarized in one place.
 
-3. **Data from another publisher.** A dataset other than Re:Earth Places is
+3. **Data from another publisher.** A dataset other than Re:Earth Whereabouts is
    published as Mokuji files by its own publisher. A format with one
    publisher has not yet met the questions a second one brings.

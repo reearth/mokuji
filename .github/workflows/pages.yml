@@ -1,7 +1,7 @@
 name: pages
 
 # The landing page in site/, on GitHub Pages. It is static: the files it
-# searches are Re:Earth Places', on object storage. build.py writes the page
+# searches are Re:Earth Whereabouts', on object storage. build.py writes the page
 # at / and at /ja/, and copies site/mokuji, a link to js/dist, in as files.
 
 on:

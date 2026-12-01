@@ -21,7 +21,7 @@ searching anyway.
 ## Rules
 
 - **The search is real.** Every query on the page reads `.mokuji` files from
-  Re:Earth Places (`places.reearth.land`) with range requests, and the page
+  Re:Earth Whereabouts (`whereabouts.reearth.land`) with range requests, and the page
   shows what it cost: the reads, the bytes, the time, and the requests
   themselves. Nothing on the page is a recording or a mock.
 - **A file is drawn as a book's fore-edge.** Fine vertical lines are its
@@ -50,5 +50,5 @@ searching anyway.
 
 ## Shared with other code
 
-How `app.js` asks the Japanese files mirrors reearth-places `src/jp.js` and
+How `app.js` asks the Japanese files mirrors reearth-whereabouts `src/jp.js` and
 `src/reverse.js`. If those change how a file is read, change this too.

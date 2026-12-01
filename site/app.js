@@ -3,15 +3,15 @@
 // requests. The only other request is /v1/datasets, once, to learn the
 // files' current URLs.
 //
-// The files are Re:Earth Places' (https://places.reearth.land). They are
-// asked with mokuji's lookupPrefix and locate, as Places asks them; the
+// The files are Re:Earth Whereabouts' (https://whereabouts.reearth.land). They are
+// asked with mokuji's lookupPrefix and locate, as Whereabouts asks them; the
 // Japanese readings of what is typed (a postal code's separators, `1-9-1` as
-// `1丁目9-1`) and the names of a 町丁目 are Places', in @reearth/places, and
+// `1丁目9-1`) and the names of a 町丁目 are Whereabouts', in @reearth/whereabouts, and
 // repeated here in a few lines.
 
 import { MokujiIndex, jaAddress, locate, lookupPrefix } from "./mokuji/index.js";
 
-const ORIGIN = "https://places.reearth.land";
+const ORIGIN = "https://whereabouts.reearth.land";
 const DATASETS = `${ORIGIN}/v1/datasets`;
 
 const $ = (id) => document.getElementById(id);
@@ -256,14 +256,14 @@ function curl(entries) {
 
 // --- answering: Japan --------------------------------------------------------
 
-// As @reearth/places: a postal code is seven digits, typed with or
+// As @reearth/whereabouts: a postal code is seven digits, typed with or
 // without its separators.
 const CODE_SEPARATORS = /[\s〒\-‐‑–—−ー－]/g;
 function postalDigits(q) {
   const digits = q.normalize("NFKC").replace(CODE_SEPARATORS, "");
   return /^\d{1,7}$/.test(digits) ? digits : null;
 }
-// `1-9-1` read as `1丁目9-1`, as @reearth/places chomeReading.
+// `1-9-1` read as `1丁目9-1`, as @reearth/whereabouts chomeReading.
 function chomeReading(normalized) {
   if (normalized.includes("丁目")) return null;
   const m = /^(\D+)(\d+)-(?=\d)/u.exec(normalized);
@@ -598,7 +598,7 @@ function flash(button, text) {
 
 // --- reverse geocoding ------------------------------------------------------
 
-/** The name a 町丁目 is answered with, as @reearth/places reverseResult
+/** The name a 町丁目 is answered with, as @reearth/whereabouts reverseResult
  * names it: the registry's address when the area was linked to one 町字
  * (LINKED_ADDRESS), else the census's names after the registry's
  * municipality, normalized by ja-address. A file that names no fields has a
