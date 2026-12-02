@@ -865,7 +865,7 @@ html[data-lang="ja"] .title {
 .cards {
   list-style: none;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1px;
   margin: clamp(56px, 8vw, 96px) 0 0;
   padding: 0;
@@ -942,8 +942,33 @@ html[data-lang="ja"] .card h3 {
   .cards {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  /* Nine cards in two columns leave the last alone: it takes the row, with
+     its figure beside its text. */
+  .card-yours {
+    grid-column: 1 / -1;
+  }
+  .card-yours a {
+    flex-direction: row;
+  }
+  .card-yours .figure {
+    flex: 0 0 50%;
+    padding-bottom: 14px;
+  }
+  .card-yours .card-text {
+    padding-top: 20px;
+  }
 }
 @media (max-width: 560px) {
+  .card-yours a {
+    flex-direction: column;
+  }
+  .card-yours .figure {
+    flex: none;
+    padding-bottom: 0;
+  }
+  .card-yours .card-text {
+    padding-top: 10px;
+  }
   .cards {
     /* minmax(0, …), as above: a bare 1fr lets the track grow to a figure's
        min-content width, which Safari takes from the SVG and not the page. */
@@ -1042,6 +1067,23 @@ html[data-lang="ja"] .card h3 {
 }
 .figure .pt {
   fill: var(--ink);
+}
+.figure .shade {
+  fill: var(--shu-soft);
+}
+.figure .road {
+  fill: none;
+  stroke: var(--ink-3);
+  stroke-width: 0.8;
+  opacity: 0.45;
+}
+.figure .road.main {
+  stroke-width: 1.8;
+  opacity: 0.9;
+}
+.figure .route {
+  stroke-width: 2.2;
+  stroke-linejoin: round;
 }
 .figure .ring {
   fill: none;
