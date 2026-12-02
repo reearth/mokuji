@@ -447,6 +447,65 @@ fn opening_the_file_costs_one_read() {
     assert_eq!(reader.reads(), 1);
 }
 
+/// A file of `docs` documents, one to a payload block, so that its payload
+/// offsets, which are resident, take 8 bytes a document.
+fn one_document_a_block(docs: u64) -> Vec<u8> {
+    use mokuji::meta::{cbor_map, ContentHash, Generator, Meta, Source, Tokenizer, Value};
+    use mokuji::write::{Builder, Options};
+    let mut builder = Builder::new(Options {
+        docs_per_payload_block: 1,
+        // A million blocks deflated one by one would make this the slowest
+        // test in the suite, for nothing it asks about.
+        compress: false,
+        ..Options::default()
+    })
+    .unwrap();
+    for doc in 0..docs {
+        builder.add_document(doc.to_string().into_bytes()).unwrap();
+    }
+    for doc in 0..docs {
+        builder.add_posting(b"all", doc, 1).unwrap();
+    }
+    let meta = Meta {
+        generation: 1,
+        sources: vec![Source {
+            content_hash: ContentHash::sha2_256(&[0; 32]),
+            ..Source::default()
+        }],
+        generator: Generator {
+            name: "test".into(),
+            version: "0".into(),
+            params: cbor_map(Vec::<(String, Value)>::new()),
+        },
+        tokenizer: Tokenizer {
+            id: "identity".into(),
+            params: cbor_map(Vec::<(String, Value)>::new()),
+        },
+        attrs: None,
+        license: None,
+        attribution: None,
+    };
+    builder.finish(&meta.encode()).unwrap()
+}
+
+#[test]
+fn a_resident_set_that_fits_the_opening_read_costs_that_read_alone() {
+    // 160 KB of payload offsets: past 64 KiB, within the 256 KiB every reader
+    // asks for first.
+    let reader = CountingReader::new(SliceReader::new(one_document_a_block(20_000)));
+    block_on(Index::open(&reader)).unwrap();
+    assert_eq!(reader.reads(), 1);
+}
+
+#[test]
+fn a_resident_set_of_megabytes_costs_one_read_more() {
+    // 9.6 MB of payload offsets, read in one span after the opening read,
+    // however wide, as every reader reads it.
+    let reader = CountingReader::new(SliceReader::new(one_document_a_block(1_200_000)));
+    block_on(Index::open(&reader)).unwrap();
+    assert_eq!(reader.reads(), 2);
+}
+
 #[test]
 fn the_header_carries_the_statistics_scoring_needs() {
     let reader = SliceReader::new(load("tiny"));

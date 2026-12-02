@@ -18,14 +18,9 @@ use crate::read::{postings, Completions, RangeReader};
 /// but its size is only known after the section table has been parsed — which
 /// is itself part of it. Reading a prefix optimistically resolves that: for any
 /// file whose resident set fits, opening costs exactly one read. The value is a
-/// reader's choice, not a property of the format.
-const OPEN_PREFIX: u32 = 64 * 1024;
-
-/// How wide a single read may grow when gathering the resident set.
-///
-/// Beyond this, reading the gaps between sections would cost more than the
-/// reads it saves, and the reader falls back to fetching each on its own.
-const MAX_RESIDENT_SPAN: u64 = 8 * 1024 * 1024;
+/// reader's choice, not a property of the format; it is the one the readers in
+/// the other languages make, so that a file costs the same reads in each.
+const OPEN_PREFIX: u32 = 256 * 1024;
 
 /// One column of per-document numbers (`SPEC.md` §5.8).
 ///
@@ -314,34 +309,34 @@ impl<R: RangeReader> Index<R> {
         // section on its own. Extending rather than re-reading also keeps a
         // section that straddles the boundary from costing a read of its own.
         // The document lengths and attributes are read whole at open too
-        // (below), so the span reaches them as well, as it does in the other
-        // languages: they are part of the resident set (SPEC.md §4). When
-        // that would take it past the cap, it reaches the rest at least.
-        let core_end = wanted
+        // (below), so the span reaches them as well: they are part of the
+        // resident set (SPEC.md §4). However far it reaches, it is one read,
+        // as in the other languages, so that opening a file costs the same
+        // in each; a layout that scatters the resident sections pays for the
+        // gaps in bytes rather than in reads.
+        let span_end = wanted
             .iter()
             .map(|(_, o, l, _)| o + l)
+            .chain(
+                sections
+                    .iter()
+                    .filter(|s| s.id == SectionId::DOC_LENGTHS || s.id == SectionId::DOC_ATTRIBUTES)
+                    .map(|s| s.offset + s.length),
+            )
             .max()
             .expect("non-empty");
-        let full_end = sections
-            .iter()
-            .filter(|s| s.id == SectionId::DOC_LENGTHS || s.id == SectionId::DOC_ATTRIBUTES)
-            .map(|s| s.offset + s.length)
-            .fold(core_end, u64::max);
         let mut head = prefix;
         let held = head.len() as u64;
-        let span_end = [full_end, core_end]
-            .into_iter()
-            .find(|&end| end <= held || end - held <= MAX_RESIDENT_SPAN);
-        if let Some(span_end) = span_end.filter(|&end| end > held) {
-            let len = u32::try_from(span_end - held).expect("bounded above");
+        if span_end > held {
+            let len = u32::try_from(span_end - held).map_err(|_| Error::Malformed {
+                detail: "the resident sections span more than one read can hold",
+            })?;
             let tail = reader.read_range(held, len).await?;
             head.extend_from_slice(&tail);
         }
 
         let mut resident = BTreeMap::new();
         for (id, offset, length, codec) in wanted {
-            // A file whose resident sections are scattered too widely to gather
-            // is still readable; it just costs a read each.
             let bytes = fetch(&reader, &head, offset, length).await?;
             // A resident section is read whole, so the whole of it is one unit.
             resident.insert(id, decode_unit(codec, bytes)?);
