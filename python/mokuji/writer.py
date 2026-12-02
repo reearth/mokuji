@@ -10,6 +10,8 @@
 # `generator.version` in the metadata are for: a rebuild is checkable against
 # the writer that made it.
 
+import hashlib
+import re
 import struct
 import zlib
 from dataclasses import dataclass, field
@@ -18,6 +20,9 @@ from .reader import (
     CODEC_DEFLATE,
     CODEC_RAW,
     COMPLETIONS,
+    DIGEST,
+    DIGEST_LEN,
+    DIGEST_SHA2_256,
     DOC_ATTRIBUTES,
     DOC_LENGTHS,
     HEADER_LEN,
@@ -34,6 +39,7 @@ from .reader import (
     TERM_BLOCKS,
     TERM_INDEX,
     Column,
+    _is_uint,
     Provenance,
 )
 from .tokenizers import SPLITTERS
@@ -54,6 +60,9 @@ _FLAG_HAS_FREQS = 1 << 2
 _FLAG_HAS_POSITIONS = 1 << 3
 _INLINE = 1
 _MASK64 = (1 << 64) - 1
+# A digest as a source entry states it (SPEC.md §6.1): checked for its form,
+# as the other writers check it, and not for its algorithm.
+_DIGEST = re.compile(r"[^:]+:[0-9a-f]+")
 
 
 class BuildError(ValueError):
@@ -244,8 +253,11 @@ class Metadata:
 
     # A file is immutable; a new index is a new generation, not an edit.
     generation: int = 1
-    # The sources it was derived from. `content_hash` is required, as
-    # `<algorithm>:<lowercase hex>`; the rest are recorded when present.
+    # The sources it was derived from, as Provenance. `content_hash` is
+    # required, as `<algorithm>:<lowercase hex>`; the rest are recorded when
+    # present. A `bound` names the Mokuji file this one names the documents
+    # of (SPEC.md §6.1): its `digest`, as `MokujiIndex.digest` gives it, and
+    # its length.
     sources: list = field(default_factory=list)
     generator_name: str = GENERATOR_NAME
     generator_version: str = VERSION
@@ -271,6 +283,14 @@ class Metadata:
             for key in ("uri", "retrieved", "modified"):
                 if getattr(source, key):
                     entry[key] = getattr(source, key)
+            bound = getattr(source, "bound", None)
+            if bound is not None:
+                if not isinstance(bound.digest, str) or not _DIGEST.fullmatch(bound.digest):
+                    raise BuildError("a bound source's digest is not <algorithm>:<lowercase hex>")
+                if not _is_uint(bound.length):
+                    raise BuildError("a bound source's length is not an unsigned integer")
+                entry["digest"] = bound.digest
+                entry["length"] = bound.length
             sources.append(entry)
         root = {
             "generation": self.generation,
@@ -597,7 +617,7 @@ class Builder:
         # so that a cold start fetches them in one read; postings and
         # positions go before the term blocks that point into them, so that an
         # offset is known before any block is built.
-        order = [META, TERM_INDEX]
+        order = [META, DIGEST, TERM_INDEX]
         if completions is not None:
             order.append(COMPLETIONS)
         order += [TERM_BLOCK_OFFSETS, PAYLOAD_OFFSETS]
@@ -621,6 +641,7 @@ class Builder:
             HEADER_LEN
             + table_len
             + len(meta)
+            + DIGEST_LEN
             + len(term_index)
             + len(completions or b"")
             + term_block_offsets_len
@@ -632,6 +653,7 @@ class Builder:
 
         length_of = {
             META: len(meta),
+            DIGEST: DIGEST_LEN,
             TERM_INDEX: len(term_index),
             COMPLETIONS: len(completions or b""),
             TERM_BLOCK_OFFSETS: term_block_offsets_len,
@@ -690,6 +712,9 @@ class Builder:
         for section_id in order:
             if section_id == META:
                 out += meta
+            elif section_id == DIGEST:
+                # Filled in below, once every section it covers is written.
+                out += bytes(DIGEST_LEN)
             elif section_id == TERM_INDEX:
                 out += term_index
             elif section_id == COMPLETIONS:
@@ -712,6 +737,19 @@ class Builder:
                 out += b"".join(payload_blocks)
             else:
                 out += self._sections[section_id]
+
+        # The header from the version to the statistics, then every other
+        # section as the table states it, in the table's order, and its bytes
+        # (SPEC.md §5.9).
+        digest = hashlib.sha256(bytes(out[8:32]))
+        for section_id in sorted(order):
+            if section_id == DIGEST:
+                continue
+            offset, length = offset_of[section_id], length_of[section_id]
+            digest.update(struct.pack("<HBQ", section_id, codec_of.get(section_id, CODEC_RAW), length))
+            digest.update(out[offset : offset + length])
+        at = offset_of[DIGEST]
+        out[at : at + DIGEST_LEN] = bytes([DIGEST_SHA2_256]) + digest.digest()
         return bytes(out)
 
     def _term_blocks(self, chunks, postings_at, positions_at):

@@ -76,6 +76,19 @@ pub struct Source {
     /// When the publisher last changed it, as the publisher states it — an
     /// HTTP `Last-Modified`, a release date — in RFC 3339.
     pub modified: Option<String>,
+    /// When the source is a Mokuji file this one names the documents of, the
+    /// file it was built against (`SPEC.md` §6.1).
+    pub bound: Option<Bound>,
+}
+
+/// The Mokuji file a source entry binds a file to (`SPEC.md` §6.1): its digest
+/// (§5.9) and its length, both of which a reader holds once it has opened it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bound {
+    /// The source's digest.
+    pub digest: ContentHash,
+    /// The source's length in bytes.
+    pub length: u64,
 }
 
 /// What produced the file.
@@ -150,6 +163,10 @@ impl Meta {
                     }
                     if let Some(modified) = &source.modified {
                         entries.push(("modified", Value::Text(modified.clone())));
+                    }
+                    if let Some(bound) = &source.bound {
+                        entries.push(("digest", Value::Text(bound.digest.to_string())));
+                        entries.push(("length", Value::Uint(bound.length)));
                     }
                     cbor::map(entries)
                 })
@@ -229,6 +246,21 @@ impl Meta {
                         "modified",
                         "a metadata source's modification time is not text",
                     )?,
+                    bound: match optional_text(
+                        source,
+                        "digest",
+                        "a metadata source's digest is not text",
+                    )? {
+                        None => None,
+                        Some(digest) => Some(Bound {
+                            digest: ContentHash::parse(&digest)?,
+                            length: source.get("length").and_then(Value::as_uint).ok_or(
+                                Error::Malformed {
+                                    detail: "a metadata source with a digest has no length",
+                                },
+                            )?,
+                        }),
+                    },
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -399,6 +431,47 @@ mod tests {
                 Value::Text(ContentHash::sha2_256(&[0; 32]).to_string()),
             ),
             ("modified", Value::Uint(20261115)),
+        ]);
+        let mut keyed: Vec<(String, Value)> = match cbor::decode(&sample().encode()).unwrap() {
+            Value::Map(entries) => entries
+                .into_iter()
+                .map(|(k, v)| (k.as_text().unwrap().to_string(), v))
+                .collect(),
+            _ => unreachable!(),
+        };
+        for (key, value) in &mut keyed {
+            if key == "source" {
+                *value = Value::Array(vec![source.clone()]);
+            }
+        }
+        assert!(Meta::parse(&cbor::encode(&cbor::map(keyed))).is_err());
+    }
+
+    #[test]
+    fn round_trips_a_bound_source() {
+        let mut meta = sample();
+        meta.sources.push(Source {
+            content_hash: ContentHash::sha2_256(&[0xcd; 32]),
+            bound: Some(Bound {
+                digest: ContentHash::sha2_256(&[0xef; 32]),
+                length: 944,
+            }),
+            ..Source::default()
+        });
+        assert_eq!(Meta::parse(&meta.encode()).unwrap(), meta);
+    }
+
+    #[test]
+    fn a_digest_without_a_length_is_malformed() {
+        let source = cbor::map([
+            (
+                "content_hash",
+                Value::Text(ContentHash::sha2_256(&[0; 32]).to_string()),
+            ),
+            (
+                "digest",
+                Value::Text(ContentHash::sha2_256(&[1; 32]).to_string()),
+            ),
         ]);
         let mut keyed: Vec<(String, Value)> = match cbor::decode(&sample().encode()).unwrap() {
             Value::Map(entries) => entries

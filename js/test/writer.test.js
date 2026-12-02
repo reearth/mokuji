@@ -107,11 +107,23 @@ async function buildNames(name, meta, compress) {
   return builder.finish(meta);
 }
 
+/** As the fixture builder writes the file bound to `names`; its metadata states the binding. */
+async function buildCompanion(meta, compress) {
+  const builder = new MokujiBuilder({ termsPerBlock: 2, docsPerPayloadBlock: 2, compress });
+  const rows = await corpus("names-companion");
+  for (const [, payload] of rows) builder.addDocument(payload);
+  for (const [term, docs] of invert(rows.map(([text]) => text), "space-split")) {
+    for (const [doc, places] of docs) builder.addPosting(term, doc, places.length);
+  }
+  return builder.finish(meta);
+}
+
 const BUILDS = {
   tiny: buildTiny,
   dict: buildDict,
   names: (meta, compress) => buildNames("names", meta, compress),
   "names-delta": (meta, compress) => buildNames("names-delta", meta, compress),
+  "names-companion": buildCompanion,
 };
 
 test("reproduces the raw fixtures byte for byte", async () => {

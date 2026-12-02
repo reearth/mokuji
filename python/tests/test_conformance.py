@@ -47,6 +47,8 @@ class Cases(unittest.TestCase):
     def test_the_suite_is_not_empty(self):
         self.assertTrue(SUITE["case"])
         self.assertTrue(SUITE["completion"])
+        self.assertTrue(SUITE["payload"])
+        self.assertTrue(SUITE["pair"])
         self.assertTrue(SUITE["collection"])
 
     def test_every_case_within_its_reads(self):
@@ -106,6 +108,25 @@ class Cases(unittest.TestCase):
                     self.assertEqual(done.requests_before_payload, 0, "an entry costs no read")
                 self.assertEqual(index.stats.requests, case["reads"], "read count")
 
+    def test_payload_by_document_id(self):
+        # No term: no dictionary or postings read, and one read per block the
+        # documents are in (SPEC.md §4).
+        for case in SUITE["payload"]:
+            with self.subTest(case["name"], fixture=case["fixture"]):
+                index = open_uncoalesced(case["fixture"])
+                self.assertEqual(index.payload_span(case["docs"]), case["payloads"])
+                self.assertEqual(index.stats.requests, case["reads"], "read count")
+
+    def test_a_bound_file_holds_only_with_its_source(self):
+        # Both files' resident sets hold what the check compares, so it reads
+        # nothing once they are open (SPEC.md §6.1).
+        for case in SUITE["pair"]:
+            with self.subTest(case["name"], fixture=case["fixture"], source=case["source"]):
+                index = open_uncoalesced(case["fixture"])
+                source = open_uncoalesced(case["source"])
+                self.assertEqual(index.bound_to(source), case["holds"])
+                self.assertEqual(index.stats.requests + source.stats.requests, case["reads"], "read count")
+
     def test_every_collection_case(self):
         for case in SUITE["collection"]:
             with self.subTest(case["name"]):
@@ -139,6 +160,13 @@ class Cases(unittest.TestCase):
                 done = index.complete(case["prefix"], case["limit"])
                 self.assertEqual(done.docs, case["docs"])
                 self.assertEqual(done.payloads, case["payloads"])
+                self.assertLessEqual(index.stats.requests, case["reads"])
+                fewer += index.stats.requests < case["reads"]
+        for case in SUITE["payload"]:
+            with self.subTest(case["name"]):
+                index = MokujiIndex.open(fixture_source(case["fixture"]))
+                index.reset_stats()
+                self.assertEqual(index.payload_span(case["docs"]), case["payloads"])
                 self.assertLessEqual(index.stats.requests, case["reads"])
                 fewer += index.stats.requests < case["reads"]
         # Payload blocks next to one another are common in the fixtures, so

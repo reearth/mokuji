@@ -28,6 +28,24 @@ type ManifestSegment struct {
 	Length      int64   `json:"length"`
 	Deletes     []int   `json:"deletes,omitempty"`
 	Region      *Region `json:"region,omitempty"`
+	// Files bound to this segment (MANIFEST.md §3.4), which name its
+	// documents. They are no part of the collection: no query reads them.
+	Companions []Companion `json:"companions,omitempty"`
+}
+
+// Companion is a file bound to a segment (MANIFEST.md §3.4): one that names
+// the segment's documents by their IDs, and so is right only beside it. A
+// reader that opens one checks its length against Length, and the pair with
+// Index.BoundTo.
+type Companion struct {
+	// A URI reference, resolved against the manifest's own location.
+	Path string `json:"path"`
+	// `<algorithm>:<lowercase hex>` of the whole file.
+	ContentHash string `json:"content_hash"`
+	// The file's length in bytes.
+	Length int64 `json:"length"`
+	// What the companion is, in the application's terms.
+	Kind string `json:"kind"`
 }
 
 // Region is the countries every document of a segment lies within

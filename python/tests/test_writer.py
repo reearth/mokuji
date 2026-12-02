@@ -11,12 +11,14 @@ import unittest
 from support import FIXTURES, BytesSource, cases, fixture_bytes
 
 from mokuji import (
+    Bound,
     Builder,
     BuildError,
     Column,
     CompletionOptions,
     Metadata,
     MokujiIndex,
+    Provenance,
     WriteOptions,
     encode_cbor,
     split,
@@ -105,11 +107,23 @@ def build_names(name, meta, compress):
     return builder.finish(meta)
 
 
+def build_companion(meta, compress):
+    builder = Builder(WriteOptions(terms_per_block=2, docs_per_payload_block=2, compress=compress))
+    rows = corpus("names-companion")
+    for _, payload in rows:
+        builder.add_document(payload)
+    for term, docs in invert([text for text, _ in rows], "space-split"):
+        for doc, places in sorted(docs.items()):
+            builder.add_posting(term, doc, len(places))
+    return builder.finish(meta)
+
+
 BUILDS = {
     "tiny": build_tiny,
     "dict": build_dict,
     "names": lambda meta, compress: build_names("names", meta, compress),
     "names-delta": lambda meta, compress: build_names("names-delta", meta, compress),
+    "names-companion": build_companion,
 }
 
 
@@ -122,6 +136,10 @@ def units(file):
         if section_id in (0x0011, 0x0012, 0x0031):
             # The offset tables say where units are, which compression moves;
             # the dictionary's offsets are absolute, and are compared below.
+            continue
+        if section_id == 0x0002:
+            # The digest is of the sections as stored, compressed bytes and
+            # all, so it differs wherever they do.
             continue
         if section_id == 0x0030:
             pieces = [file[o : o + n] for o, n in map(index._payload_block_location, range(index._payload_blocks))]
@@ -201,7 +219,7 @@ class Fixtures(unittest.TestCase):
 class Meta(unittest.TestCase):
     def test_encodes_as_the_fixtures_do(self):
         # Canonical CBOR has one encoding for one value.
-        for name in ("tiny", "dict", "names", "names-delta"):
+        for name in ("tiny", "dict", "names", "names-delta", "names-companion"):
             with self.subTest(name):
                 file = fixture_bytes(name)
                 index = MokujiIndex.open(BytesSource(file))
@@ -234,6 +252,31 @@ class Meta(unittest.TestCase):
         for bad in (-1, 1.5, {1: 2}, None):
             with self.assertRaises(BuildError):
                 encode_cbor(bad)
+
+
+class Binding(unittest.TestCase):
+    def test_a_file_written_against_another_is_bound_to_it(self):
+        names = MokujiIndex.open(BytesSource(fixture_bytes("names")))
+        delta = MokujiIndex.open(BytesSource(fixture_bytes("names-delta")))
+
+        def against(index, length):
+            builder = Builder()
+            builder.add_document(b"0")
+            builder.add_posting("sea", 0)
+            source = Provenance("sha2-256:" + "00" * 32, None, None, None, Bound(index.digest, length))
+            return MokujiIndex.open(BytesSource(builder.finish(Metadata(sources=[source]).encode())))
+
+        built = against(names, names.file_length)
+        self.assertTrue(built.bound_to(names))
+        self.assertFalse(built.bound_to(delta))
+        self.assertFalse(against(names, names.file_length + 1).bound_to(names))
+
+    def test_rejects_a_binding_it_cannot_write(self):
+        for bound in (Bound("sha2-256", 1), Bound("sha2-256:" + "AB" * 32, 1), Bound("sha2-256:" + "00" * 32, -1)):
+            with self.subTest(bound):
+                source = Provenance("sha2-256:" + "00" * 32, None, None, None, bound)
+                with self.assertRaises(BuildError):
+                    Metadata(sources=[source]).encode()
 
 
 class Order(unittest.TestCase):

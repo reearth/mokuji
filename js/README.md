@@ -76,6 +76,29 @@ null) and `index.tokenizerParams` are read from the metadata as well;
 `decodeCbor` decodes the metadata's encoding for a section of one's own, whose
 identifiers are exported as `SECTION_META` and the rest.
 
+### A file bound to another
+
+A file can name another file's documents by their IDs, and is then right only
+beside the very file it was built against (SPEC.md §6.1). `index.digest` is a
+file's digest, `sha2-256:<hex>` (null for a file without one), and
+`index.boundTo(source)` is whether one of the file's sources states that
+digest and, where the reader knows it, `source.fileLength`. Both files' digests
+and metadata are held once they are open, so asking costs no read. A source
+entry that states a binding carries it as `bound: { digest, length }` in
+`index.sources`.
+
+```ts
+const shortcuts = await MokujiIndex.open("https://example.com/shortcuts.mokuji");
+const cells = await MokujiIndex.open("https://example.com/cells.mokuji");
+if (!shortcuts.boundTo(cells)) throw new Error("shortcuts built against other cells");
+```
+
+`boundTo` throws `MokujiError` for a source entry whose `digest` is not
+`<algorithm>:<lowercase hex>` or that has no `length`; the file still opens.
+One difference from the other languages: CBOR decodes to JavaScript numbers,
+so a `length` written as a float with no fraction reads as that integer, where
+the others refuse it. No writer writes one.
+
 A file, a manifest or a query the reader refuses throws `MokujiError`
 (`NoColumnError`, with its `column`, for a boost the file has no column for);
 the builder throws `BuildError`. Anything else is a bug.
@@ -87,7 +110,12 @@ in collection order and unranked, since scores do not compare across
 segments (MANIFEST.md §3.3): `{ terms, matched, hits, payloads }` for the
 first `limit`. `parseManifest` reads a manifest's JSON with the checks
 opening one makes, `within` restricts it to some countries, and
-`manifestToJson` writes it down byte for byte as `mokuji` does.
+`manifestToJson` writes it down byte for byte as `mokuji` does. A segment's
+`companions` are the files bound to it (MANIFEST.md §3.4), each `{ path,
+content_hash, length, kind }`: no part of the collection, which never reads
+them, but listed so that a client finds them. Opening one is the caller's,
+who checks its `fileLength` against `length` and `boundTo` against the
+segment.
 
 `JSON.parse` cannot tell everything the Rust reader can. Two manifests it
 refuses read here: an integer written as a float (`"length": 1.0`), and a key
@@ -167,6 +195,8 @@ const index = await MokujiIndex.open(url, {
 Give `open` a `Source` instead: anything with
 `read(offset, length)` returning the bytes. That is how a Worker reads from an
 R2 binding through its own cache, and how the tests read a file on disk.
+`read` returns fewer bytes than asked only at the end of the file: a short
+read when the file is opened is taken to be the whole of it.
 
 ```ts
 const source = {
@@ -204,7 +234,10 @@ const file = await builder.finish(meta); // a Uint8Array
 ```
 
 The metadata is the caller's to compose: it names the source the index was
-derived from, which the writer never sees (SPEC.md §6). Integers past 2^53,
+derived from, which the writer never sees (SPEC.md §6). A file built against
+another Mokuji file states it as a source with `bound: { digest, length }`,
+the other file's `digest` and `fileLength`. Every file is written with a
+digest of its sections (SPEC.md §5.9), computed with `crypto.subtle`. Integers past 2^53,
 in a payload row or a column, are given as bigints.
 
 Stored raw (`compress: false`), a file is the Rust writer's byte for byte,

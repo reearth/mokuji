@@ -372,6 +372,18 @@ impl<R: RangeReader> MokujiIndex<R> {
         &self.meta
     }
 
+    /// The file's digest (`SPEC.md` §5.9), or `None` for a file written
+    /// before files had one, or with an algorithm this reader does not know.
+    pub fn digest(&self) -> Option<crate::meta::ContentHash> {
+        self.index.digest()
+    }
+
+    /// Whether this file may be read together with `source`, as the file it
+    /// was built against (`SPEC.md` §6.1). Costs no read.
+    pub fn bound_to<S: RangeReader>(&self, source: &MokujiIndex<S>) -> Result<bool> {
+        Ok(self.index.bound_to(source.index())?)
+    }
+
     /// An attribute column, by name.
     pub fn column(&self, name: &str) -> Option<&Column> {
         self.index.column(name)

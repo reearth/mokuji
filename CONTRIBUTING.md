@@ -47,7 +47,11 @@ function it calls does, unless only building from a corpus needs it.
 - **Rust checks the metadata into types.** `mokuji::meta::Meta` parses
   `ContentHash` and RFC 3339 dates. The other languages expose the decoded
   metadata and the fields a reader acts on: sources, generator, tokenizer,
-  generation, attrs, license, attribution.
+  generation, attrs, license, attribution. Rust's CBOR decoder reads the
+  canonical encoding of the types `SPEC.md` §6 uses and nothing else, so
+  metadata with a float, a boolean or a null in it, or not canonical, is
+  refused by `MokujiIndex` when it opens the file and by `Index::bound_to`
+  when it is asked, where the other languages answer.
 - **A manifest's JSON is read by each language's own parser.** They agree on
   every manifest MANIFEST.md describes, and part at the edges of JSON
   itself: a key written twice, integers past 2^53 or 2^63, `1.0` for `1`,

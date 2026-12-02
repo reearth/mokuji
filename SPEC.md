@@ -136,15 +136,20 @@ the writer that made it, and the file says which one that was.
 This section is the core of the specification.
 
 A reader is assumed to cache the fixed header, the section table, the metadata
-section, the term index, and the completions section if there is one (§5.3.5).
-Together these are the *resident set*; they are sized to be small enough to hold
-permanently (tens of kilobytes for a typical index) and to be fetched in a
-single range request on a cold start.
+section, the term index, the term block offsets, the payload offsets
+(§5.5.1) if `HAS_PAYLOAD`, and, where the file has them, the digest (§5.9), the completions
+(§5.3.5), the document lengths (§5.7) and the document attributes (§5.8). Together these
+are the *resident set*; they are sized to be small enough to hold
+permanently and to be fetched in a single range request on a cold start. For
+a typical index that is tens of kilobytes. The offsets grow with the number of
+blocks, 8 bytes each, and the document lengths and attributes with the number
+of documents, so a file of hundreds of thousands of small payload blocks, or of
+millions of documents with lengths, holds megabytes resident (Appendix A).
 
 For a query of `k` terms returning `m` documents whose payload is retrieved:
 
 ```
-reads = 0                      resident set (header, section table, meta, term index)
+reads = 0                      resident set
       + k                      term blocks
       + k                      postings blocks
       + m'                     payload blocks
@@ -163,6 +168,20 @@ exceed the bound above.
 
 The bound is `O(k)`, linear in the number of query terms. It is not better than
 linear, and deliberately so; see Appendix A.
+
+**Payload by document ID.** A reader asked for the payload of a set `D` of
+document IDs, without a term, MUST read no dictionary or postings bytes for it
+and at most one payload block per distinct block holding a document of `D`:
+
+```
+reads <= blocks(D)             distinct payload blocks the documents fall in
+```
+
+Which block a document is in is arithmetic on the resident payload offsets
+(§5.5.1), so nothing is read to find it. Coalescing, as above, lowers the
+count further. A reader needs this when a file's payload holds document IDs as
+values — a neighbour, an edge of a graph — and one following them has a bound
+on each step, though how many steps it takes is its own business.
 
 ### 4.1 Prefix and range queries
 
@@ -226,7 +245,7 @@ deployment choice rather than a format one:
 
 | | resident set | term lookup | typical query |
 |---|---|---|---|
-| Fetched dictionary | tens to hundreds of KB | 1 read per block | 2 reads |
+| Fetched dictionary | tens to hundreds of KB, more for many blocks or documents (§4) | 1 read per block | 2 reads |
 | Resident dictionary | plus the dictionary's stored size | 0 reads | 1 read |
 
 On 1,744,962 Tokyo addresses at 1024 terms a block, the dictionary is 864 KB
@@ -255,10 +274,12 @@ makes an index safe to publish as a static file.
 | Fixed header (64 bytes)                          |
 | Section table                                    |
 | Metadata (provenance, tokenizer, parameters)     |  resident
+| Digest                                           |
 | Term index (block boundary keys)                 |
 | Completions, if any                              |
 | Term block offsets                               |
 | Payload offsets                                  |
+| Document lengths and attributes, if any          |
 +--------------------------------------------------+
 | Postings                                         |
 +--------------------------------------------------+
@@ -353,6 +374,7 @@ Section IDs:
 | ID | Name | Required |
 |---|---|---|
 | `0x0001` | Metadata | yes |
+| `0x0002` | Digest | no; a writer MUST write it (§5.9) |
 | `0x0010` | Term index | yes |
 | `0x0011` | Term blocks | yes |
 | `0x0012` | Term block offsets | yes |
@@ -662,7 +684,8 @@ compression without saying what the picture is of.
 
 Document `d` lives in block `d / docs_per_block` at index `d mod docs_per_block`.
 A fixed block size means the mapping is arithmetic rather than a lookup, so this
-section stays resident even for a large corpus.
+section is held whole and resident. It costs 8 bytes a block, which for a large
+corpus of small blocks is megabytes (§4).
 
 | Codec | Name | Status |
 |---|---|---|
@@ -910,6 +933,45 @@ over 2,521 documents. A column of small integers costs less; a column of
 timestamps costs about five bytes a document, and is still resident for a corpus
 of millions.
 
+### 5.9 Digest (`0x0002`)
+
+| Field | Encoding |
+|---|---|
+| `algorithm` | `u8`: `1` is SHA-256 (FIPS 180-4) |
+| `digest` | the rest of the section: 32 bytes for SHA-256 |
+
+The digest is SHA-256 over bytes 8 to 31 of the fixed header — the version,
+the flags, the section count and the statistics, which say how the sections
+are read — and then every other section in the section table, in the table's
+order, each as its `section_id` (`u16`), its `codec` (`u8`), its `length`
+(`u64`), then its bytes as stored. The magic, the table's offsets and any
+bytes outside the sections are not in it, and neither is the digest section,
+which cannot hold its own hash. The magic says only which spelling of the
+format a file has (Appendix A), and a file read the same under either has
+the same digest.
+
+Metadata writes a SHA-256 digest as `sha2-256:` and its 32 bytes in lowercase
+hexadecimal, the form a content hash has (§6).
+
+A writer MUST write this section, with `algorithm` `1` and `codec` `0`. A file
+written before it existed has none and is read as before; what it costs such a
+file is that no other file can be bound to it (§6.1). A reader MUST reject a
+digest section that is empty or whose `codec` is not `0`, and one whose
+`algorithm` is `1` and whose length is not 33. It MUST NOT reject a file for an
+`algorithm` it does not know, whatever its length, and treats such a file as
+having no digest.
+
+A reader is not asked to check the digest, since doing so means reading the
+whole file. One that holds the whole file anyway MAY.
+
+The section is for telling two files apart without reading them, which a
+content hash of the whole file cannot do for a reader that reads in ranges.
+Two files with the same sections, byte for byte, under the same header bytes 8
+to 31 have the same digest, and any difference in those, however small and
+wherever it is, gives a different one. Sections that point at other sections do so by
+absolute offset (§5.3.3, §5.5.1), so the same content placed differently is a
+different digest as well.
+
 ## 6. Metadata (`0x0001`)
 
 Canonical CBOR (RFC 8949 §4.2). A reader MUST tolerate unknown keys.
@@ -922,6 +984,8 @@ Canonical CBOR (RFC 8949 §4.2). A reader MUST tolerate unknown keys.
 | `source[].uri` | text | no | Where the source can be obtained |
 | `source[].modified` | text | no | When the source's publisher last changed it, in RFC 3339 |
 | `source[].retrieved` | text | no | When the builder obtained it, in RFC 3339 |
+| `source[].digest` | text | no | The source's digest (§5.9), as `sha2-256:<lowercase hex>`; present only on a Mokuji file this one is bound to (§6.1) |
+| `source[].length` | uint | with `digest` | The source's length in bytes |
 | `generator.name` | text | yes | Writer implementation |
 | `generator.version` | text | yes | Writer version |
 | `generator.params` | map | yes | Full build parameters |
@@ -973,6 +1037,34 @@ files, and their credits combined by whatever queries them together.
 specification. That registry standardizes identifiers; it does not standardize
 which tokenizer an index must use. Identifiers beginning `x-` are private and
 will never be registered.
+
+### 6.1 Bound sources
+
+A file can name another Mokuji file's documents: a precomputed shortcut between
+two vertices of a graph whose cells are documents of another file, say, or a
+neighbour's document ID. Such a file is right only beside the very file it was
+built against. Rebuilt, that file can number its documents differently, and
+the first then names other documents without anything being malformed: it
+answers, wrongly.
+
+A source entry with a `digest` says that this file is *bound* to that source.
+A reader that reads the file together with a file it takes to be that source
+MUST, before answering anything from the two together, compare the source's
+digest section with the entry's `digest`, and its length with the entry's
+`length` where the reader knows the source's length. Both are in the resident
+sets (§4), so the check costs no read.
+
+A file may be bound to several sources. The pair holds if one entry with a
+digest matches, and does not if none does or if the source has no digest; a
+reader MUST NOT answer from a pair that does not hold.
+
+An entry whose `digest` is not text of the form `<algorithm>:<lowercase hex>`,
+or that has a `digest` and no unsigned `length`, is malformed. A reader asked
+whether a pair holds answers no, without looking further, when the source has
+no digest; otherwise it MUST answer with an error rather than yes or no when
+any entry of the file is malformed, whatever the others say. It MAY refuse the
+file when it opens it. A well-formed entry naming an algorithm other than SHA-256
+matches no digest of this version.
 
 ## 7. Conformance
 
@@ -1354,6 +1446,43 @@ run of consecutive documents already packs to groups of width zero (§5.4.1).
 As with flag bit 0, the value is left unassigned rather than reused, so that it
 cannot collide with an implementation that read the earlier draft. A bitmap
 codec can come in a later minor version, defined.
+
+**Payload offsets are resident, and reading payload by document ID is
+bounded.** §5.5.1 called the payload offsets resident, and every reader held
+them so, but §4's list of the resident set left them out, along with the term
+block offsets, the document lengths and the document attributes, which every
+reader also holds and their own sections call resident. All of them are now
+listed, and §4 no longer says the set is always tens of kilobytes. The bound on
+payload by document ID was what the readers already did; stating it lets a file
+whose payload names other documents — a graph cut into cells, one cell a
+document and a block — count on one read per cell it follows. The resident
+payload offsets cost 8 bytes a block, which for hundreds of thousands of small
+blocks is megabytes at every open; a layout that does not hold them all can
+come later as a new section, without changing this one.
+
+**Files are bound by a digest of their sections, not by a hash of the whole
+file.** A file that names another file's documents, a precomputed shortcut
+between vertices of a graph whose cells are another file's documents, is
+right only beside the bytes it was built against, and a reader that reads in
+ranges cannot hash a whole file to check that it has them. The first proposal
+hashed the source's metadata: with a deterministic build (§3.4), the same
+metadata gives the same bytes. But determinism is a property of the writer and
+not of what is handed to it, and building a road network nationwide met
+exactly that: a preprocessing step that ordered rows differently on each run,
+so that the same sources, the same parameters and the same metadata gave
+differently numbered vertices. Hashing the resident set as well catches most
+such changes, through the payload offsets, but not a change that leaves every
+compressed block the length it was, such as vertices reordered within a cell.
+A digest of every section's bytes, and of the header fields that say how they
+are read, written by the writer once it has them all, catches every change to
+what a reader reads and costs a reader nothing it does not already read.
+
+The digest takes section `0x0002` without a new minor version. A reader written
+before it ignores the section, as §5.2 has every reader ignore a section it
+does not know, and reads the file as before; files written before it have no
+such section, and a reader of this version reads them as files with no digest.
+The one thing that changes for an earlier file is that nothing can be bound to
+it.
 
 ## Appendix B. A worked example
 

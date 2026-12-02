@@ -18,6 +18,8 @@ impl SectionId {
     pub const TERM_INDEX: SectionId = SectionId(0x0010);
     /// Front-coded term blocks.
     pub const TERM_BLOCKS: SectionId = SectionId(0x0011);
+    /// SHA-256 over every other section, to tell files apart (`SPEC.md` §5.9).
+    pub const DIGEST: SectionId = SectionId(0x0002);
     /// Term block ordinal to offset and length.
     pub const TERM_BLOCK_OFFSETS: SectionId = SectionId(0x0012);
     /// The documents to show first for each expensive prefix. Optional.
@@ -47,6 +49,7 @@ impl SectionId {
     pub fn name(self) -> Option<&'static str> {
         Some(match self {
             Self::META => "meta",
+            Self::DIGEST => "digest",
             Self::TERM_INDEX => "term_index",
             Self::TERM_BLOCKS => "term_blocks",
             Self::TERM_BLOCK_OFFSETS => "term_block_offsets",
@@ -61,6 +64,18 @@ impl SectionId {
         })
     }
 }
+
+/// The length of the digest section (`SPEC.md` §5.9): the algorithm, then 32
+/// bytes.
+pub const DIGEST_LEN: usize = 33;
+
+/// The bytes of the fixed header the digest covers (`SPEC.md` §5.9): the
+/// version, the flags, the section count and the statistics, which say how the
+/// sections are read, and not where the table is.
+pub const DIGEST_HEADER: std::ops::Range<usize> = 8..32;
+
+/// The digest algorithm SHA-256, the one this version defines.
+pub const DIGEST_SHA2_256: u8 = 1;
 
 /// One entry of the section table (`SPEC.md` §5.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

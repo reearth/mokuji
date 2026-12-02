@@ -61,6 +61,11 @@ A manifest is a JSON text (RFC 8259) encoding one object:
 | `segments[].deletes` | array | no | Documents of this segment no longer in the collection, by their ID in it, strictly increasing |
 | `segments[].region` | object | no | Where the segment's documents are (§7) |
 | `segments[].region.countries` | array | yes, in a region | ISO 3166-1 alpha-2 codes, uppercase, none twice |
+| `segments[].companions` | array | no | Files bound to this segment (§3.4) |
+| `segments[].companions[].path` | string | yes | As a segment's `path` |
+| `segments[].companions[].content_hash` | string | yes | Of the whole file, as a segment's |
+| `segments[].companions[].length` | integer | yes | Of the whole file, in bytes |
+| `segments[].companions[].kind` | string | yes | Non-empty; what the companion is, in the application's terms (`ch`, say) |
 
 A reader MUST reject a manifest whose major version it does not implement, and
 MUST ignore keys it does not recognize. It MUST reject a segment whose length
@@ -112,6 +117,25 @@ share, and scores are outside the format (`SPEC.md` §1).
 A reader that has such a score asks **every** segment for its own first `n` and
 ranks the lists itself. That costs every segment's reads instead of stopping
 early. The segments are independent, so they can be asked at once.
+
+### 3.4 Companions
+
+A companion is a file bound to a segment (`SPEC.md` §6.1): a file that names
+the segment's documents by their IDs, such as shortcuts precomputed over a
+graph whose cells are the segment's documents. It is listed with the segment
+so that a client finds it, and so that whoever changes the segment sees that
+the companion goes with it.
+
+- A companion is not part of the collection. Its documents are not the
+  collection's, and no query of §3.1 to §3.3 reads it.
+- A reader opening a companion MUST reject it if its length differs from
+  `length`, and MUST check it against its segment as `SPEC.md` §6.1 requires,
+  which costs no read once both are open.
+- Deletes do not reach a companion. What a companion does with a deleted
+  document it names is the application's to decide.
+- A segment MAY list several companions of one `kind`: the same shortcuts
+  built with and without motorways, say. The application tells them apart,
+  by their `attrs` (`SPEC.md` §6) or otherwise.
 
 ## 4. The I/O contract
 
@@ -165,6 +189,10 @@ manifest SHOULD be cached briefly, if at all.
 A reader holding the previous manifest keeps working for as long as the files
 it names are still published. A publisher SHOULD keep a superseded segment
 for longer than any reader is expected to hold a manifest.
+
+Replacing or compacting a segment leaves its companions bound to bytes that
+are no longer the segment's. A publisher MUST rebuild them against the new
+segment or drop them from the manifest.
 
 ### 6.1 Compaction
 
@@ -243,6 +271,15 @@ another. Both give up the property the format is built on: a file is a
 complete, immutable, verifiable thing. A manifest keeps every file exactly
 that. It adds one small object whose only job is to say which files, in which
 order, less which documents.
+
+**Companions are listed, and are no part of the collection.**
+A file that names a segment's documents by their IDs, such as shortcuts
+precomputed over a graph whose cells are the documents, is used beside the
+segment and is wrong beside any other. Listing it with the segment lets a
+client find it and makes plain to whoever replaces the segment that it goes
+too. Whether it still fits is not the manifest's to vouch for: the file
+carries the digest of the segment it was built against (`SPEC.md` §6.1), and a
+reader checks that, which costs no read and holds whoever wrote the manifest.
 
 **JSON, not CBOR.**
 The metadata section is CBOR because it lives inside a binary file and has to

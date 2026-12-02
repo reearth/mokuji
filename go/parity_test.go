@@ -7,12 +7,16 @@ package mokuji
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -430,4 +434,172 @@ func TestASearchThatMatchesNothingEarlyIsNotScored(t *testing.T) {
 	if found := must(index.Search(ctx, "x")); !found.Scored {
 		t.Fatal("a match is not scored")
 	}
+}
+
+// collection.json lists names-companion as a companion of names (MANIFEST.md
+// §3.4): the file as it is, and bound to that segment.
+func TestACompanionIsListedWithItsSegment(t *testing.T) {
+	data := must(os.ReadFile(filepath.Join(fixtures, "collection.json")))
+	m := must(ParseManifest(data))
+	file := fixtureBytes(t, "names-companion")
+	sum := sha256.Sum256(file)
+	want := []Companion{{
+		Path:        "names-companion.mokuji",
+		ContentHash: "sha2-256:" + hex.EncodeToString(sum[:]),
+		Length:      int64(len(file)),
+		Kind:        "ids",
+	}}
+	if !reflect.DeepEqual(m.Segments[0].Companions, want) || m.Segments[1].Companions != nil {
+		t.Fatalf("got %+v", m.Segments)
+	}
+	companion := openFixture(t, "names-companion")
+	if holds := must(companion.BoundTo(openFixture(t, "names"))); !holds {
+		t.Fatal("the companion is not bound to its segment")
+	}
+	// No part of the collection: the segments are the two files.
+	c := openCollectionFixture(t)
+	if len(c.Segments) != 2 {
+		t.Fatalf("%d segments", len(c.Segments))
+	}
+}
+
+func TestACompanionIsRefusedForWhatCannotBeTrusted(t *testing.T) {
+	data := string(must(os.ReadFile(filepath.Join(fixtures, "collection.json"))))
+	// The companion's hash as the manifest writes it, found rather than
+	// restated, so that rebuilding the fixture leaves this test as it is.
+	file := fixtureBytes(t, "names-companion")
+	sum := sha256.Sum256(file)
+	hash := hex.EncodeToString(sum[:])
+	length := `"length": ` + strconv.Itoa(len(file))
+	for name, bad := range map[string]string{
+		"no path": strings.Replace(data, `"names-companion.mokuji"`, `""`, 1),
+		"no kind": strings.Replace(data, `"kind": "ids"`, `"kind": ""`, 1),
+		"a missing kind": strings.Replace(data, `,
+          "kind": "ids"`, ``, 1),
+		"a bare hash":       strings.Replace(data, `"sha2-256:`+hash, `"`+hash, 1),
+		"an uppercase hash": strings.Replace(data, `sha2-256:`+hash, `sha2-256:`+strings.ToUpper(hash), 1),
+		"a negative length": strings.Replace(data, length, `"length": -1`, 1),
+		"a missing length":  strings.Replace(data, length+`,`, ``, 1),
+		"not a list":        strings.Replace(data, `"companions": [`, `"companions": {"a": [`, 1),
+	} {
+		if bad == data {
+			t.Fatalf("%s: the replacement changed nothing", name)
+		}
+		_, err := ParseManifest([]byte(bad))
+		var format *FormatError
+		if !errors.As(err, &format) {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
+// unsized hides a source's length, as a URL does before its first response.
+type unsized struct{ Source }
+
+func TestADigestBindsAFileToTheBytesOfItsSource(t *testing.T) {
+	ctx := context.Background()
+	names := fixtureBytes(t, "names")
+	companion := openFixture(t, "names-companion")
+	digest, ok := openFixture(t, "names").Digest()
+	if !ok || !slices.Contains(companion.Sources, Provenance{
+		ContentHash: "sha2-256:" + hex.EncodeToString(sumOf(names)),
+		URI:         "conformance/fixtures/names.mokuji",
+		Digest:      digest,
+		Length:      uint64(len(names)),
+	}) {
+		t.Fatalf("got %q %v, the companion states %+v", digest, ok, companion.Sources)
+	}
+
+	// Bytes after the last section are in no section, so the digest stays,
+	// and only the length tells the files apart.
+	longer := append(slices.Clone(names), 0)
+	if holds := must(companion.BoundTo(must(Open(ctx, BytesSource(longer))))); holds {
+		t.Fatal("bound to a file of another length")
+	}
+	// A source that cannot say its length says it all the same when the
+	// opening read comes back short, so the longer file is still told apart.
+	if holds := must(companion.BoundTo(must(Open(ctx, unsized{BytesSource(longer)})))); holds {
+		t.Fatal("bound to a short file of another length")
+	}
+	// Past the opening read it cannot, and the digest alone is compared:
+	// bytes after the last section leave it as it is.
+	padded := append(slices.Clone(names), make([]byte, 300*1024)...)
+	if holds := must(companion.BoundTo(must(Open(ctx, unsized{BytesSource(padded)})))); !holds {
+		t.Fatal("not bound to a source of unknown length")
+	}
+
+	// An algorithm this reader does not know is no digest, and no error.
+	other := slices.Clone(names)
+	at := openFixture(t, "names").Sections[SectionDigest].Offset
+	other[at] = 2
+	// And of another length, which only SHA-256's 33 bytes rule out: the
+	// digest is the second entry of the table, after the metadata.
+	entry := 64 + 24
+	if other[entry] != 0x02 {
+		t.Fatal("the digest is not the table's second entry")
+	}
+	binary.LittleEndian.PutUint64(other[entry+16:], 32)
+	source := must(Open(ctx, BytesSource(other)))
+	if _, ok := source.Digest(); ok {
+		t.Fatal("a digest by an unknown algorithm was read")
+	}
+	if holds := must(companion.BoundTo(source)); holds {
+		t.Fatal("bound to a file with no digest")
+	}
+}
+
+func TestABoundSourceIsWrittenAndReadBack(t *testing.T) {
+	ctx := context.Background()
+	build := func(meta []byte) *Index {
+		b := must(NewBuilder(DefaultWriteOptions()))
+		must(b.AddDocument([]byte("0")))
+		if err := b.AddPosting([]byte("x"), 0, 1); err != nil {
+			t.Fatal(err)
+		}
+		return must(Open(ctx, BytesSource(must(b.Finish(meta)))))
+	}
+	hash := "sha2-256:" + strings.Repeat("0", 64)
+	names := openFixture(t, "names")
+	digest, _ := names.Digest()
+	length, _ := names.FileLength()
+	bound := build(must((&Metadata{
+		Sources:     []Provenance{{ContentHash: hash}, {ContentHash: hash, Digest: digest, Length: uint64(length)}},
+		TokenizerID: "identity",
+	}).Encode()))
+	if holds := must(bound.BoundTo(names)); !holds {
+		t.Fatal("not bound to the source it names")
+	}
+	if holds := must(bound.BoundTo(openFixture(t, "names-delta"))); holds {
+		t.Fatal("bound to another file")
+	}
+	// Built against nothing, a file still has a digest of its own.
+	if _, ok := bound.Digest(); !ok {
+		t.Fatal("a file this writer wrote has no digest")
+	}
+
+	for name, source := range map[string]Provenance{
+		"a length without a digest": {ContentHash: hash, Length: 1},
+		"a digest not in hex":       {ContentHash: hash, Digest: "sha2-256:XYZ", Length: 1},
+	} {
+		if _, err := (&Metadata{Sources: []Provenance{source}, TokenizerID: "identity"}).Encode(); err == nil {
+			t.Errorf("%s: written", name)
+		}
+	}
+	for name, entry := range map[string]map[string]any{
+		"a digest without a length": {"content_hash": hash, "digest": digest},
+		"a digest not in hex":       {"content_hash": hash, "digest": "sha2-256:XYZ", "length": uint64(length)},
+		"a digest that is no text":  {"content_hash": hash, "digest": uint64(1), "length": uint64(length)},
+	} {
+		file := build(must(EncodeCBOR(map[string]any{"generation": uint64(0), "source": []any{entry}})))
+		_, err := file.BoundTo(names)
+		var format *FormatError
+		if !errors.As(err, &format) {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
+func sumOf(data []byte) []byte {
+	sum := sha256.Sum256(data)
+	return sum[:]
 }

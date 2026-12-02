@@ -76,6 +76,32 @@ additions, None when there are none) and `index.tokenizer_params` are the rest
 of what the metadata says, and `index.meta` all of it; `decode_cbor` decodes
 other CBOR the same way.
 
+### A file bound to another
+
+A file can name another file's documents by their IDs, and is then right only
+beside the very file it was built against (SPEC.md §6.1). `index.digest` is a
+file's digest (SPEC.md §5.9) as `sha2-256:<hex>`, or None for a file written
+before files had one or with an algorithm this reader does not know. A source entry in `index.sources` that binds the file
+carries `bound`, a `Bound` with the source's `digest` and `length`.
+`index.bound_to(source)` says whether a file may be read with `source`, an
+open `MokujiIndex`: whether one of its entries states `source`'s digest, and
+its length where `source` can say it. Both are resident, so asking costs no
+read.
+
+```python
+from mokuji import MokujiIndex
+
+names = MokujiIndex.open("names.mokuji")
+shortcuts = MokujiIndex.open("names-companion.mokuji")
+if not shortcuts.bound_to(names):
+    raise ValueError("built against another names.mokuji")
+```
+
+An entry with a `digest` that is not `<algorithm>:<hex>`, or without a
+`length`, opens, with `bound` `None`; `bound_to` raises `MokujiError` for it,
+as Rust's `Index::bound_to` does. Rust's `MokujiIndex`, which decodes the
+metadata into types, refuses the file when it opens it.
+
 ### A collection
 
 `collection.search(query, limit)` is every live document holding every term,
@@ -89,6 +115,13 @@ ISO 3166-1 alpha-2 codes; `MokujiCollection.open` checks a manifest the same
 way. `within(manifest, countries)` restricts it to a place, and
 `manifest_to_json(manifest)` writes it as the Rust crate writes it, byte for
 byte.
+
+A segment's `companions` are the files bound to it (MANIFEST.md §3.4), each a
+dict of `path`, `content_hash`, `length` and `kind`; a manifest whose
+companion has an empty path or kind, or a content hash that is not
+`<algorithm>:<hex>`, is refused. A companion is no part of the collection:
+`MokujiCollection` opens and queries the segments alone. A caller that opens
+one checks its length against `length` and calls `bound_to` with its segment.
 
 ```python
 from mokuji import manifest_to_json, parse_manifest, within
@@ -154,7 +187,9 @@ index = MokujiIndex.open(BytesSource(data), resident_dictionary=True)
 
 Give `open` any object with `read(offset, length)` returning the bytes — an
 object store client, a cache in front of one. A `size` attribute, if it has
-one, lets the reader check offsets against the file's length.
+one, lets the reader check offsets against the file's length. `read` returns
+fewer bytes than asked only at the end of the file: a short read when the file
+is opened is taken to be the whole of it.
 
 ```python
 class Bucket:
@@ -190,7 +225,20 @@ data = builder.finish(meta.encode())
 ```
 
 The metadata is the caller's to compose: it names the source the index was
-derived from, which the writer never sees (SPEC.md §6).
+derived from, which the writer never sees (SPEC.md §6). A file built against
+another Mokuji file names it with a `Bound` of that file's digest and length,
+which `bound_to` then checks:
+
+```python
+from mokuji import Bound
+
+names = MokujiIndex.open("names.mokuji")
+built_against = Provenance(
+    "sha2-256:…", "names.mokuji", None, None, Bound(names.digest, names.file_length)
+)
+```
+
+Every file gets a digest section (SPEC.md §5.9), written after the metadata.
 
 Stored raw (`compress=False`), a file is the Rust writer's byte for byte, and
 the tests rebuild the conformance fixtures to show it. Compressed with zlib,
@@ -236,4 +284,5 @@ and compare the answers.
 - Requests are made one after another, not at once.
 - `MokujiCollection.manifest` is the checked copy of the manifest, with only
   the keys MANIFEST.md defines: an unknown key is dropped, `deletes` is always
-  a list, and `region` is None when the segment states none.
+  a list, `region` is None when the segment states none, and `companions` is
+  always a list.

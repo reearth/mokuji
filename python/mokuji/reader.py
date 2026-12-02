@@ -41,6 +41,7 @@ IMPLIED = 0
 INLINE = 1
 
 META = 0x0001
+DIGEST = 0x0002
 TERM_INDEX = 0x0010
 TERM_BLOCKS = 0x0011
 TERM_BLOCK_OFFSETS = 0x0012
@@ -57,6 +58,11 @@ CODEC_DEFLATE = 1
 
 PAYLOAD_OPAQUE = 0
 PAYLOAD_DELTA_INTS = 1
+
+# The digest section's length: the algorithm, then 32 bytes (SPEC.md §5.9).
+DIGEST_LEN = 33
+# The digest algorithm SHA-256, the one this version defines.
+DIGEST_SHA2_256 = 1
 
 # How much to ask for when opening. The resident set is sized to be fetched in
 # one request; this is a reader's guess at how large that is, not a property of
@@ -138,6 +144,18 @@ class Generator:
 
 
 @dataclass(frozen=True)
+class Bound:
+    """The Mokuji file a source entry binds a file to (SPEC.md §6.1): its
+    digest (§5.9) and its length, both of which a reader holds once it has
+    opened it."""
+
+    # `sha2-256:<lowercase hex>`, as `MokujiIndex.digest` gives it.
+    digest: str
+    # The source's length in bytes.
+    length: int
+
+
+@dataclass(frozen=True)
 class Provenance:
     """One artifact an index was derived from, as its metadata records it (SPEC.md §6)."""
 
@@ -149,6 +167,9 @@ class Provenance:
     retrieved: str | None
     # When its publisher last changed it, RFC 3339 — how current the data is.
     modified: str | None
+    # When the source is a Mokuji file this one names the documents of, the
+    # file it was built against (SPEC.md §6.1).
+    bound: Bound | None = None
 
 
 @dataclass
@@ -591,6 +612,17 @@ def _starts_with(key, prefix):
     return key[: len(prefix)] == prefix
 
 
+def _bound(entry):
+    """A source entry's `digest` and `length` (SPEC.md §6.1), when it has both
+    and they are of the types the specification gives them; `bound_to` is
+    what refuses one that is malformed."""
+    digest = _text(_field(entry, "digest"))
+    length = _field(entry, "length")
+    if digest is None or not _content_hash_ok(digest) or not _is_uint(length):
+        return None
+    return Bound(digest, length)
+
+
 # --- a file -----------------------------------------------------------------
 
 
@@ -625,10 +657,12 @@ class MokujiIndex:
         self.on_request = None
 
     # The file's length, once the source has said: a path or a URL always
-    # does, and any other source does if it has a `size`.
+    # does, any other source does if it has a `size`, and a file shorter than
+    # the opening read says it by being so.
     @property
     def file_length(self):
-        return getattr(self.source, "size", None)
+        size = getattr(self.source, "size", None)
+        return size if size is not None else getattr(self, "_short_length", None)
 
     def close(self):
         """Closes the file, when the index opened it from a path."""
@@ -703,6 +737,9 @@ class MokujiIndex:
         # recommends a layout that puts all of it at the head of the file for
         # exactly this.
         prefix = self.read(0, OPEN_PREFIX)
+        # Fewer bytes than asked for is the whole file.
+        if len(prefix) < OPEN_PREFIX:
+            self._short_length = len(prefix)
         if len(prefix) < HEADER_LEN or prefix[:8] not in (MAGIC, MAGIC_V0):
             raise MokujiError("not a Mokuji file")
         if prefix[8] != 0:
@@ -750,6 +787,13 @@ class MokujiIndex:
         for section_id in (COMPLETIONS, DOC_LENGTHS, DOC_ATTRIBUTES):
             if section_id in self.sections:
                 wanted.append(section_id)
+        # Resident when present, so that a pair of files can be checked
+        # without reading anything more (SPEC.md §6.1).
+        digest = self.sections.get(DIGEST)
+        if digest is not None:
+            if digest.codec != CODEC_RAW or digest.length == 0:
+                raise MokujiError("the digest section is empty or not stored raw")
+            wanted.append(DIGEST)
 
         # The recommended layout puts everything resident at the head of the
         # file, so when the opening prefix does not reach far enough the remedy
@@ -796,9 +840,20 @@ class MokujiIndex:
                 uri=_text(_field(entry, "uri")),
                 retrieved=_text(_field(entry, "retrieved")),
                 modified=_text(_field(entry, "modified")),
+                bound=_bound(entry),
             )
             for entry in (sources if isinstance(sources, list) else [])
         ]
+        # The file's digest (SPEC.md §5.9), or None for a file written before
+        # files had one, or with an algorithm this reader does not know: that
+        # is no digest to it, and does not make the file unreadable.
+        self.digest = None
+        if DIGEST in self.sections:
+            held = resident(DIGEST)
+            if held[0] == DIGEST_SHA2_256:
+                if len(held) != DIGEST_LEN:
+                    raise MokujiError("a SHA-256 digest section is not 33 bytes")
+                self.digest = "sha2-256:" + held[1:].hex()
         self._normalize = TOKENIZERS.get(self.tokenizer_id)
         if self._normalize is None:
             # Readable, just not reachable by an unnormalized query. Saying so
@@ -854,6 +909,35 @@ class MokujiIndex:
     def normalize(self, text):
         """What a query goes through before it is looked up as a prefix."""
         return self._normalize(text)
+
+    def bound_to(self, source):
+        """Whether this file may be read together with `source`, an open
+        `MokujiIndex`, as the file it was built against (SPEC.md §6.1):
+        whether one of its source entries states `source`'s digest, and its
+        length where `source` can say its length. A file bound to nothing is
+        bound to no file, and no file is bound to one without a digest.
+
+        Both are held once the files are open, so this costs no read. Raises
+        MokujiError for a source entry whose `digest` is not a content hash or
+        comes without a `length`, as the Rust crate does.
+        """
+        if source.digest is None:
+            return False
+        sources = _field(self.meta, "source")
+        bounds = []
+        for entry in sources if isinstance(sources, list) else []:
+            if not isinstance(entry, dict) or "digest" not in entry:
+                continue
+            digest = entry["digest"]
+            if not isinstance(digest, str):
+                raise MokujiError("a metadata source's digest is not text")
+            if not _content_hash_ok(digest):
+                raise MokujiError("a metadata source's digest is not <algorithm>:<hex>")
+            if not _is_uint(entry.get("length")):
+                raise MokujiError("a metadata source with a digest has no length")
+            bounds.append(Bound(digest, entry["length"]))
+        length = source.file_length
+        return any(b.digest == source.digest and (length is None or b.length == length) for b in bounds)
 
     # --- blocks -------------------------------------------------------------
 
@@ -1525,8 +1609,8 @@ def _content_hash_ok(text):
 
 def check_manifest(value):
     """A manifest already decoded from JSON, checked as `parse_manifest` checks
-    it, with only the keys MANIFEST.md defines: `deletes` always a list, and
-    `region` None when the segment states none.
+    it, with only the keys MANIFEST.md defines: `deletes` and `companions`
+    always lists, and `region` None when the segment states none.
 
     Unknown keys are dropped, as they are ignored in a file's metadata: a later
     version may add one, and a reader of this one still reads the rest.
@@ -1559,6 +1643,7 @@ def check_manifest(value):
         length = segment.get("length")
         deletes = segment.get("deletes", [])
         region = segment.get("region")
+        companions = segment.get("companions", [])
         if not isinstance(path, str) or not isinstance(content_hash, str) or not _is_uint(length):
             raise manifest_error("a segment needs a path, a content_hash and a length")
         if not isinstance(deletes, list) or not all(_is_uint(d) for d in deletes):
@@ -1569,6 +1654,15 @@ def check_manifest(value):
             and all(isinstance(c, str) for c in region["countries"])
         ):
             raise manifest_error("a segment's region is not a list of countries")
+        if not isinstance(companions, list) or not all(
+            isinstance(c, dict)
+            and isinstance(c.get("path"), str)
+            and isinstance(c.get("content_hash"), str)
+            and _is_uint(c.get("length"))
+            and isinstance(c.get("kind"), str)
+            for c in companions
+        ):
+            raise manifest_error("a companion needs a path, a content_hash, a length and a kind")
 
         def segment_error(detail):
             return MokujiError(f"segment {path}: {detail}")
@@ -1589,8 +1683,29 @@ def check_manifest(value):
             if len(set(countries)) != len(countries):
                 raise segment_error("a region names a country twice")
             region = {"countries": list(countries)}
+        # Files bound to the segment (MANIFEST.md §3.4). They are no part of
+        # the collection: listed so that a client finds them, and read by
+        # nothing here.
+        for companion in companions:
+            if not companion["path"]:
+                raise segment_error("a companion has no path")
+            if not _content_hash_ok(companion["content_hash"]):
+                raise segment_error("a companion's content_hash is not <algorithm>:<hex>")
+            if not companion["kind"]:
+                raise segment_error("a companion has no kind")
+        companions = [
+            {"path": c["path"], "content_hash": c["content_hash"], "length": c["length"], "kind": c["kind"]}
+            for c in companions
+        ]
         out.append(
-            {"path": path, "content_hash": content_hash, "length": length, "deletes": list(deletes), "region": region}
+            {
+                "path": path,
+                "content_hash": content_hash,
+                "length": length,
+                "deletes": list(deletes),
+                "region": region,
+                "companions": companions,
+            }
         )
     return {"mokuji_manifest": version, "generation": generation, "segments": out}
 
@@ -1634,8 +1749,8 @@ def within(manifest, countries):
 def manifest_to_json(manifest):
     """The manifest as JSON, one key order and one layout, so that the same
     collection is always written down the same way: the bytes the Rust crate's
-    `Manifest::to_json` writes, an empty `deletes` and an absent `region` left
-    out, and a newline at the end."""
+    `Manifest::to_json` writes, an empty `deletes`, an absent `region` and an
+    empty `companions` left out, and a newline at the end."""
     segments = []
     for s in manifest["segments"]:
         segment = {"path": s["path"], "content_hash": s["content_hash"], "length": s["length"]}
@@ -1643,6 +1758,11 @@ def manifest_to_json(manifest):
             segment["deletes"] = list(s["deletes"])
         if s.get("region") is not None:
             segment["region"] = {"countries": list(s["region"]["countries"])}
+        if s.get("companions"):
+            segment["companions"] = [
+                {"path": c["path"], "content_hash": c["content_hash"], "length": c["length"], "kind": c["kind"]}
+                for c in s["companions"]
+            ]
         segments.append(segment)
     document = {
         "mokuji_manifest": manifest["mokuji_manifest"],

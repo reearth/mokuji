@@ -14,11 +14,16 @@ function manifestError(detail) {
 function segmentError(path, detail) {
     return new MokujiError(`segment ${path}: ${detail}`);
 }
+const isHash = (hash) => {
+    const cut = hash.indexOf(":");
+    return cut > 0 && cut < hash.length - 1 && /^[0-9a-f]+$/.test(hash.slice(cut + 1));
+};
 /**
  * A manifest already decoded from JSON, checked: its shape, a version this
  * reader implements, at least one segment, and for each a path, a content
  * hash of the form `<algorithm>:<lowercase hex>`, deletes strictly
- * increasing, and a region of distinct ISO 3166-1 alpha-2 codes. Keys this
+ * increasing, a region of distinct ISO 3166-1 alpha-2 codes, and companions
+ * each with a path, a content hash, a length and a kind. Keys this
  * version does not define are left out of what is returned, as a later
  * version may add some and the rest still reads.
  */
@@ -40,7 +45,7 @@ export function checkManifest(value) {
     const checked = segments.map((raw) => {
         if (!isObject(raw))
             throw manifestError("a segment is not an object");
-        const { path, content_hash: hash, length, deletes, region } = raw;
+        const { path, content_hash: hash, length, deletes, region, companions } = raw;
         if (typeof path !== "string")
             throw manifestError("a segment's path is not a string");
         if (typeof hash !== "string")
@@ -49,10 +54,8 @@ export function checkManifest(value) {
             throw manifestError("a segment's length is not a non-negative integer");
         if (path === "")
             throw manifestError("a segment has no path");
-        const cut = hash.indexOf(":");
-        if (cut <= 0 || cut === hash.length - 1 || !/^[0-9a-f]+$/.test(hash.slice(cut + 1))) {
+        if (!isHash(hash))
             throw segmentError(path, "content_hash is not <algorithm>:<hex>");
-        }
         const segment = { path, content_hash: hash, length };
         if (deletes !== undefined) {
             if (!Array.isArray(deletes) || !deletes.every(isCount)) {
@@ -77,6 +80,32 @@ export function checkManifest(value) {
             if (new Set(countries).size !== countries.length)
                 throw segmentError(path, "a region names a country twice");
             segment.region = { countries: [...countries] };
+        }
+        if (companions !== undefined) {
+            if (!Array.isArray(companions))
+                throw manifestError("a segment's companions are not an array");
+            const checked = companions.map((c) => {
+                if (!isObject(c))
+                    throw manifestError("a companion is not an object");
+                const { path: at, content_hash: hash, length: size, kind } = c;
+                if (typeof at !== "string")
+                    throw manifestError("a companion's path is not a string");
+                if (typeof hash !== "string")
+                    throw manifestError("a companion's content_hash is not a string");
+                if (!isCount(size))
+                    throw manifestError("a companion's length is not a non-negative integer");
+                if (typeof kind !== "string")
+                    throw manifestError("a companion's kind is not a string");
+                if (at === "")
+                    throw segmentError(path, "a companion has no path");
+                if (!isHash(hash))
+                    throw segmentError(path, "a companion's content_hash is not <algorithm>:<hex>");
+                if (kind === "")
+                    throw segmentError(path, "a companion has no kind");
+                return { path: at, content_hash: hash, length: size, kind };
+            });
+            if (checked.length)
+                segment.companions = checked;
         }
         return segment;
     });
@@ -119,6 +148,16 @@ export function manifestToJson(manifest) {
             // An empty list and an absent one mean the same, and only one is written.
             ...(s.deletes?.length ? { deletes: s.deletes } : {}),
             ...(s.region ? { region: { countries: s.region.countries } } : {}),
+            ...(s.companions?.length
+                ? {
+                    companions: s.companions.map((c) => ({
+                        path: c.path,
+                        content_hash: c.content_hash,
+                        length: c.length,
+                        kind: c.kind,
+                    })),
+                }
+                : {}),
         })),
     };
     return `${JSON.stringify(ordered, null, 2)}\n`;

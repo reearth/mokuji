@@ -15,7 +15,9 @@ type Metadata struct {
 	Generation uint64
 	// The sources the index was derived from. ContentHash is required, as
 	// `<algorithm>:<lowercase hex>`; the other fields are recorded when not
-	// empty.
+	// empty, except that Length is recorded with Digest and only with it. A
+	// file built against another Mokuji file names that file's Digest and
+	// FileLength here, and is then bound to it (SPEC.md §6.1).
 	Sources []Provenance
 	// What built it: GeneratorName and Version for this writer.
 	GeneratorName    string
@@ -54,6 +56,16 @@ func (m *Metadata) Encode() ([]byte, error) {
 			if value != "" {
 				entry[key] = value
 			}
+		}
+		// A source this file is bound to (SPEC.md §6.1) states both.
+		if s.Digest != "" {
+			if !validContentHash(s.Digest) {
+				return nil, buildError("a source's digest is not <algorithm>:<lowercase hex>")
+			}
+			entry["digest"] = s.Digest
+			entry["length"] = s.Length
+		} else if s.Length != 0 {
+			return nil, buildError("a source has a length but no digest")
 		}
 		sources[i] = entry
 	}

@@ -310,6 +310,67 @@ class ManifestTest(unittest.TestCase):
             parse_manifest(twice)
         self.assertEqual(parse_manifest(json.dumps({**sample(), "generation": 2**64 - 1}))["generation"], 2**64 - 1)
 
+    def test_lists_a_segments_companions_apart_from_the_collection(self):
+        manifest = parse_manifest((FIXTURES / "collection.json").read_text())
+        names, delta = manifest["segments"]
+        self.assertEqual(
+            names["companions"],
+            [
+                {
+                    "path": "names-companion.mokuji",
+                    "content_hash": "sha2-256:" + hashlib.sha256(fixture_bytes("names-companion")).hexdigest(),
+                    "length": len(fixture_bytes("names-companion")),
+                    "kind": "ids",
+                }
+            ],
+        )
+        self.assertEqual(delta["companions"], [])
+        # No part of the collection: opening it opens the segments alone.
+        opened = []
+
+        def source_for(path):
+            opened.append(path)
+            return fixture_source(path.removesuffix(".mokuji"))
+
+        MokujiCollection.open(manifest, source_for)
+        self.assertEqual(opened, ["names.mokuji", "names-delta.mokuji"])
+        # And bound to the segment it is listed with (SPEC.md §6.1).
+        companion = MokujiIndex.open(fixture_source("names-companion"))
+        self.assertTrue(companion.bound_to(MokujiIndex.open(fixture_source("names"))))
+
+    def test_rejects_a_companion_it_cannot_trust(self):
+        def companion(**change):
+            entry = {"path": "base-ch.mokuji", "content_hash": "sha2-256:" + "ef" * 32, "length": 200, "kind": "ch"}
+            manifest = sample()
+            manifest["segments"][0]["companions"] = [{**entry, **change}]
+            return json.dumps(manifest)
+
+        text = companion()
+        self.assertEqual(manifest_to_json(parse_manifest(text)), manifest_to_json(json.loads(text)))
+        for change in (
+            {"path": ""},
+            {"kind": ""},
+            {"content_hash": "abcd"},
+            {"content_hash": "sha2-256:EF"},
+            {"length": -1},
+            {"length": 2**64},
+            {"kind": None},
+            {"path": 1},
+        ):
+            with self.subTest(change):
+                with self.assertRaises(MokujiError):
+                    parse_manifest(companion(**change))
+        for missing in ("path", "content_hash", "length", "kind"):
+            with self.subTest(missing=missing):
+                manifest = json.loads(companion())
+                del manifest["segments"][0]["companions"][0][missing]
+                with self.assertRaises(MokujiError):
+                    parse_manifest(json.dumps(manifest))
+        manifest = sample()
+        manifest["segments"][0]["companions"] = {"path": "base-ch.mokuji"}
+        with self.assertRaises(MokujiError):
+            parse_manifest(json.dumps(manifest))
+
     def test_opening_a_collection_checks_the_manifest(self):
         manifest = sample()
         manifest["mokuji_manifest"] = "1.0"

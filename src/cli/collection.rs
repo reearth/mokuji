@@ -62,6 +62,7 @@ fn describe(manifest: &Path, file: &Path) -> Result<Segment, Error> {
         length,
         deletes: Vec::new(),
         region: None,
+        companions: Vec::new(),
     })
 }
 
@@ -252,7 +253,9 @@ fn scoped(manifest: Manifest, countries: Option<&str>) -> Manifest {
 }
 
 /// Checks a manifest against its files: that each is there, is the length and
-/// hash the manifest says, and opens alongside the others.
+/// hash the manifest says, and opens alongside the others; and that each
+/// companion is the length and hash it says and is bound to its segment
+/// (`MANIFEST.md` §3.4).
 pub fn check(path: &Path, manifest: &Manifest) -> Result<(), Error> {
     for segment in &manifest.segments {
         let file = locate(path, segment);
@@ -262,6 +265,35 @@ pub fn check(path: &Path, manifest: &Manifest) -> Result<(), Error> {
                 "{} hashes to {hash}, not the {} the manifest records",
                 segment.path, segment.content_hash
             )));
+        }
+        for companion in &segment.companions {
+            // Resolved against the manifest, as a segment's path is.
+            let at = path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(&companion.path);
+            let length = std::fs::metadata(&at)?.len();
+            if length != companion.length {
+                return Err(Error::Invalid(format!(
+                    "{} is {length} bytes, not the {} the manifest records",
+                    companion.path, companion.length
+                )));
+            }
+            let hash = ContentHash::sha2_256(&crate::cli::build::hash_file(&at)?).to_string();
+            if hash != companion.content_hash {
+                return Err(Error::Invalid(format!(
+                    "{} hashes to {hash}, not the {} the manifest records",
+                    companion.path, companion.content_hash
+                )));
+            }
+            let bound = block_on(crate::read::Index::open(FileReader::open(&at)?))?;
+            let source = block_on(crate::read::Index::open(FileReader::open(&file)?))?;
+            if !bound.bound_to(&source)? {
+                return Err(Error::Invalid(format!(
+                    "{} is not bound to {}, as a companion of it has to be",
+                    companion.path, segment.path
+                )));
+            }
         }
     }
     let readers = open(path, manifest)?;

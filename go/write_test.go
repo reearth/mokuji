@@ -208,6 +208,9 @@ func units(t *testing.T, file []byte) map[uint16][][]byte {
 		case SectionTermBlockOffsets, SectionPayloadOffsets:
 			// Where the units are, which compression moves.
 			continue
+		case SectionDigest:
+			// Over the bytes as stored, which differ with the compressor.
+			continue
 		default:
 			pieces = [][]byte{data}
 		}
@@ -313,7 +316,7 @@ func TestCompressedFixturesAnswerEveryCase(t *testing.T) {
 // Metadata.Encode writes the fixtures' metadata exactly as the fixture
 // builder did: canonical CBOR has one encoding for one value.
 func TestMetadataEncodesAsTheFixturesDo(t *testing.T) {
-	for _, name := range []string{"tiny", "dict", "names", "names-delta"} {
+	for _, name := range []string{"tiny", "dict", "names", "names-delta", "names-companion"} {
 		file := fixtureBytes(t, name)
 		index := must(Open(context.Background(), BytesSource(file)))
 		generator := field(index.Meta, "generator")

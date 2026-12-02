@@ -91,6 +91,15 @@ export interface SourceRecord {
     uri?: string | null;
     retrieved?: string | null;
     modified?: string | null;
+    /**
+     * When the source is a Mokuji file this one names the documents of, the
+     * file it was built against (SPEC.md §6.1): its digest, as `MokujiIndex`
+     * gives it, and its length in bytes.
+     */
+    bound?: {
+        digest: string;
+        length: Int;
+    } | null;
 }
 /**
  * The metadata section (SPEC.md §6), for a writer: what an index was derived

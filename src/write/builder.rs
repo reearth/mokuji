@@ -1,8 +1,10 @@
 use crate::codec::{bitpack, block, front_coded, varint};
 use crate::format::{
     zigzag, Error, Flags, Header, PayloadCodec, Result, SectionCodec, SectionEntry, SectionId,
-    HEADER_LEN, SECTION_ENTRY_LEN, SPEC_MAJOR, SPEC_MINOR,
+    DIGEST_HEADER, DIGEST_LEN, DIGEST_SHA2_256, HEADER_LEN, SECTION_ENTRY_LEN, SPEC_MAJOR,
+    SPEC_MINOR,
 };
+use sha2::{Digest, Sha256};
 
 /// A `postings_len` meaning the postings follow in the entry (`SPEC.md`
 /// §5.3.4). No run is this short, so the value is free.
@@ -538,7 +540,7 @@ impl Builder {
             Some(out)
         };
 
-        let mut order = vec![SectionId::META, SectionId::TERM_INDEX];
+        let mut order = vec![SectionId::META, SectionId::DIGEST, SectionId::TERM_INDEX];
         if completions.is_some() {
             order.push(SectionId::COMPLETIONS);
         }
@@ -569,6 +571,7 @@ impl Builder {
         let positions_len: u64 = self.terms.iter().map(|t| t.positions.len() as u64).sum();
         let postings_at = (HEADER_LEN + table_len) as u64
             + meta.len() as u64
+            + DIGEST_LEN as u64
             + term_index.len() as u64
             + completions.as_ref().map_or(0, |(c, _)| c.len() as u64)
             + 8 * (term_chunks.len() as u64 + 1)
@@ -586,6 +589,7 @@ impl Builder {
         for id in order.iter().copied() {
             let length = match id {
                 SectionId::META => meta.len() as u64,
+                SectionId::DIGEST => DIGEST_LEN as u64,
                 SectionId::TERM_INDEX => term_index.len() as u64,
                 SectionId::COMPLETIONS => {
                     completions.as_ref().expect("present when ordered").0.len() as u64
@@ -686,6 +690,8 @@ impl Builder {
             debug_assert_eq!(out.len() as u64, at(id).0);
             match id {
                 SectionId::META => out.extend_from_slice(meta),
+                // Filled in below, once every section it covers is written.
+                SectionId::DIGEST => out.extend_from_slice(&[0; DIGEST_LEN]),
                 SectionId::TERM_INDEX => out.extend_from_slice(&term_index),
                 SectionId::COMPLETIONS => {
                     out.extend_from_slice(&completions.as_ref().expect("present when ordered").0)
@@ -712,6 +718,24 @@ impl Builder {
                 _ => unreachable!("only the sections in `order` are written"),
             }
         }
+
+        // The header from the version to the statistics, then every other
+        // section as the table states it, in the table's order, and its bytes
+        // (SPEC.md §5.9).
+        let mut digest = Sha256::new();
+        digest.update(&out[DIGEST_HEADER]);
+        for (id, offset, length) in &sorted {
+            if *id == SectionId::DIGEST {
+                continue;
+            }
+            digest.update(id.0.to_le_bytes());
+            digest.update([codec_of(*id) as u8]);
+            digest.update(length.to_le_bytes());
+            digest.update(&out[*offset as usize..(*offset + *length) as usize]);
+        }
+        let at_digest = at(SectionId::DIGEST).0 as usize;
+        out[at_digest] = DIGEST_SHA2_256;
+        out[at_digest + 1..at_digest + DIGEST_LEN].copy_from_slice(&digest.finalize());
         Ok(out)
     }
 

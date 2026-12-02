@@ -4,16 +4,24 @@
   "segments": [
     {
       "path": "names.mokuji",
-      "content_hash": "sha2-256:9b7e1716f3d8b2a765f14ac8a990213ff5f9c07b4c5b2fc3d568a1862fd3e661",
-      "length": 1121,
+      "content_hash": "sha2-256:44aede80d700fc3d1c205fac689eaf816378bd28d29c5fc709177e910d8131f6",
+      "length": 1178,
       "deletes": [
         0
+      ],
+      "companions": [
+        {
+          "path": "names-companion.mokuji",
+          "content_hash": "sha2-256:483ec7de70d7e221541de44c770db00f7d853dd560380736a1b842336f0dbbd3",
+          "length": 944,
+          "kind": "ids"
+        }
       ]
     },
     {
       "path": "names-delta.mokuji",
-      "content_hash": "sha2-256:12c2165260fc1a4d148369e3317138174fb5882783494190f6f4f2e7bc4dabf7",
-      "length": 878,
+      "content_hash": "sha2-256:09528e7430619495605fa2a91c02a81faec81608317e9bcb954bedf1f0deadb3",
+      "length": 935,
       "region": {
         "countries": [
           "JP"

@@ -43,6 +43,7 @@ fn every_section_is_present_and_within_the_file() {
         ids,
         vec![
             SectionId::META,
+            SectionId::DIGEST,
             SectionId::TERM_INDEX,
             SectionId::TERM_BLOCKS,
             SectionId::TERM_BLOCK_OFFSETS,

@@ -1,6 +1,6 @@
 # Conformance cases.
 #
-# Each case states the query, the expected result, and the number of range
+# Each case states the question, the expected result, and the number of range
 # reads a conformant reader performs. The read count is checked because the
 # bound in SPEC.md section 4 is the property the format exists to provide, and
 # an untested bound drifts.
@@ -12,7 +12,9 @@
 #
 # Verified independently by conformance/fixtures/build_fixtures.py, which builds
 # the fixtures from SPEC.md and checks the result and read count of every case
-# below before writing them. The `positions` and `attribute` expectations are
+# below on the fixtures it builds before writing them. `dict-deflate` is not
+# one of them: it reads raw sections only, so the cases on it are checked by
+# the four readers alone. The `positions` and `attribute` expectations are
 # checked by the Rust and browser readers only; the fixture builder writes those
 # sections but does not query them.
 #
@@ -20,11 +22,14 @@
 # stored as runs, inline in their entries, and implied, payload opaque, every
 # section raw so the file can be read by hand.
 # `dict` is a dictionary: one term per record, postings implied throughout, and
-# payload stored as delta-coded integers.
+# payload stored as delta-coded integers. `dict-deflate` is `dict` compressed,
+# written by the Rust writer.
 # `tiny-extra` is `tiny` with two sections this version does not define, one in
 # the specification's range and one in the application's.
 # `names` is a gazetteer for completion: `name-list`, and a completions section,
 # with every postings run stored rather than inline.
+# `names-companion` is bound to `names`, and `names-longer` is `names` with a
+# byte after its last section (SPEC.md §6.1); the pair cases use them.
 
 [[case]]
 name = "single term"
@@ -246,6 +251,89 @@ docs = []
 payloads = []
 from_table = false
 reads = 1 # the one block it would be in
+
+# Payload by document ID (SPEC.md §4): `docs` asked for with no term, and the
+# payload of each, in the order asked. No dictionary or postings bytes are
+# read, and a block holding several of the documents is read once. Every
+# fixture used here puts two documents in a payload block.
+
+[[payload]]
+name = "in the order asked, one read per block"
+fixture = "tiny"
+docs = [3, 0]
+payloads = ["34.681,135.513", "35.694,139.754"]
+reads = 2
+
+[[payload]]
+name = "a document asked twice, and its neighbour, share a block"
+fixture = "tiny"
+docs = [1, 0, 1]
+payloads = ["35.671,139.772", "35.694,139.754", "35.671,139.772"]
+reads = 1
+
+[[payload]]
+name = "nothing asked, nothing read"
+fixture = "tiny"
+docs = []
+payloads = []
+reads = 0
+
+[[payload]]
+name = "delta-coded integers, three blocks"
+fixture = "dict"
+docs = [4, 1, 2]
+payloads = ["139.740331,35.667012", "139.767201,35.681560", "139.767258,35.681604"]
+reads = 3
+
+[[payload]]
+name = "the same, compressed"
+fixture = "dict-deflate"
+docs = [4, 1, 2]
+payloads = ["139.740331,35.667012", "139.767201,35.681560", "139.767258,35.681604"]
+reads = 3
+
+# Bound files (SPEC.md §6.1): `fixture` read together with `source`, and
+# whether the pair holds. `names-companion` names documents of `names`, and its
+# metadata carries the digest and length of the `names` it was built against.
+# `names-longer` is `names` with one byte after its last section: the same
+# digest, and only its length differs.
+# The check compares what both files hold resident, so it reads nothing after
+# they are open.
+
+[[pair]]
+name = "the file it was built against"
+fixture = "names-companion"
+source = "names"
+holds = true
+reads = 0
+
+[[pair]]
+name = "another file of the same kind"
+fixture = "names-companion"
+source = "names-delta"
+holds = false
+reads = 0
+
+[[pair]]
+name = "another file altogether"
+fixture = "names-companion"
+source = "tiny"
+holds = false
+reads = 0
+
+[[pair]]
+name = "the same sections, and a byte more"
+fixture = "names-companion"
+source = "names-longer"
+holds = false
+reads = 0
+
+[[pair]]
+name = "a file bound to nothing"
+fixture = "tiny"
+source = "names"
+holds = false
+reads = 0
 
 # Collection cases (MANIFEST.md §3.2). `manifest` names a manifest in
 # fixtures/; `segments` and `docs` give each result as the segment it is in and
@@ -478,4 +566,10 @@ query = "tokyo"
 name = "unknown-payload-codec"
 fixture = "malformed/unknown-payload-codec"
 rule = "SPEC.md §5.5.1: payload in codec 2, which this version does not define"
+query = "tokyo"
+
+[[malformed]]
+name = "digest-length"
+fixture = "malformed/digest-length"
+rule = "SPEC.md §5.9: a SHA-256 digest section of 32 bytes, not 33"
 query = "tokyo"

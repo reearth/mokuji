@@ -80,17 +80,20 @@ fn building_twice_produces_identical_files() {
     let (_, second) = build_into(second.path());
 
     // The paths differ, and the recorded URI with them, so only the index
-    // proper is compared: everything after the metadata section.
+    // proper is compared: everything after the metadata section and the
+    // digest, which covers the metadata (SPEC.md §5.9).
     let header = Header::parse(&bytes).unwrap();
     let start = header.section_table_offset as usize;
     let end = start + header.section_table_len as usize;
     let sections = parse_section_table(&bytes[start..end], header.section_count).unwrap();
+    let digest = sections.iter().find(|s| s.id == SectionId::DIGEST).unwrap();
     let meta = sections.iter().find(|s| s.id == SectionId::META).unwrap();
-    let after_meta = (meta.offset + meta.length) as usize;
+    assert_eq!(digest.offset, meta.offset + meta.length);
+    let after_digest = (digest.offset + digest.length) as usize;
 
     let other = std::fs::read(&second).unwrap();
     assert_eq!(bytes.len(), other.len());
-    assert_eq!(bytes[after_meta..], other[after_meta..]);
+    assert_eq!(bytes[after_digest..], other[after_digest..]);
 }
 
 #[test]

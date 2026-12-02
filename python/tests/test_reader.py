@@ -1,8 +1,10 @@
 # The reader beyond the conformance cases: the same checks the TypeScript
 # tests make, and what is particular to reading from a path or a URL here.
 
+import hashlib
 import http.server
 import os
+import struct
 import tempfile
 import threading
 import unittest
@@ -10,7 +12,7 @@ from unittest import mock
 
 from support import FIXTURES, BytesSource, fixture_bytes, fixture_source
 
-from mokuji import MokujiCollection, MokujiError, MokujiIndex
+from mokuji import Builder, MokujiCollection, MokujiError, MokujiIndex, encode_cbor
 
 
 class CountingSource(BytesSource):
@@ -58,6 +60,100 @@ class Metadata(unittest.TestCase):
         self.assertEqual(tiny.num_docs, 4)
         self.assertEqual(tiny.sum_doclen, 8)
         self.assertEqual(tiny.doc_lengths, [2, 2, 2, 2])
+
+    def test_holds_the_digest_a_file_states(self):
+        # Checked here against the bytes, as SPEC.md §5.9 states it: the
+        # header from the version to the statistics, then every other section
+        # by the table, in its order. `dict-deflate` has sections stored
+        # compressed, so the codec byte is not always zero.
+        for name in ("names", "dict-deflate"):
+            with self.subTest(name):
+                data = fixture_bytes(name)
+                index = MokujiIndex.open(BytesSource(data))
+                self.assertRegex(index.digest, r"^sha2-256:[0-9a-f]{64}$")
+                covered = hashlib.sha256(data[8:32])
+                for section_id in sorted(index.sections):
+                    if section_id == 0x0002:
+                        continue
+                    section = index.sections[section_id]
+                    covered.update(struct.pack("<HBQ", section_id, section.codec, section.length))
+                    covered.update(data[section.offset : section.offset + section.length])
+                self.assertEqual(index.digest, "sha2-256:" + covered.hexdigest())
+        self.assertTrue(any(s.codec for s in MokujiIndex.open(fixture_source("dict-deflate")).sections.values()))
+
+    def test_a_digest_by_an_unknown_algorithm_is_no_digest(self):
+        names = bytearray(fixture_bytes("names"))
+        at = MokujiIndex.open(BytesSource(names)).sections[0x0002].offset
+        names[at] = 2
+        # And of another length, which only SHA-256's 33 bytes rule out: the
+        # digest is the second entry of the table, after the metadata.
+        entry = 64 + 24
+        self.assertEqual(names[entry], 0x02)
+        names[entry + 16 : entry + 24] = (32).to_bytes(8, "little")
+        index = MokujiIndex.open(BytesSource(names))
+        self.assertIsNone(index.digest)
+        self.assertFalse(MokujiIndex.open(fixture_source("names-companion")).bound_to(index))
+
+    def test_rejects_a_digest_section_stored_compressed(self):
+        names = bytearray(fixture_bytes("names"))
+        order = sorted(MokujiIndex.open(BytesSource(names)).sections)
+        [table_offset] = struct.unpack_from("<Q", names, 32)
+        names[table_offset + 24 * order.index(0x0002) + 2] = 1
+        with self.assertRaisesRegex(MokujiError, "digest"):
+            MokujiIndex.open(BytesSource(names))
+
+    def test_names_the_file_it_is_bound_to(self):
+        companion = MokujiIndex.open(fixture_source("names-companion"))
+        names = MokujiIndex.open(fixture_source("names"))
+        bound = [s.bound for s in companion.sources if s.bound is not None]
+        self.assertEqual([(b.digest, b.length) for b in bound], [(names.digest, len(fixture_bytes("names")))])
+        self.assertTrue(companion.bound_to(names))
+        # A file bound to nothing says so in no entry.
+        self.assertTrue(all(s.bound is None for s in names.sources))
+
+    def test_a_source_that_cannot_say_its_length_is_checked_by_its_digest(self):
+        class Unsized:
+            def __init__(self, data):
+                self.data = data
+
+            def read(self, offset, length):
+                return self.data[offset : offset + length]
+
+        companion = MokujiIndex.open(fixture_source("names-companion"))
+        names = fixture_bytes("names")
+        # A file shorter than the opening read says its length by being so,
+        # so one byte more is still told apart.
+        self.assertTrue(companion.bound_to(MokujiIndex.open(Unsized(names))))
+        self.assertFalse(companion.bound_to(MokujiIndex.open(Unsized(names + b"\0"))))
+        # Past the opening read it cannot, and the digest alone is compared:
+        # bytes after the last section leave it as it is.
+        padded = MokujiIndex.open(Unsized(names + bytes(300 * 1024)))
+        self.assertIsNone(padded.file_length)
+        self.assertTrue(companion.bound_to(padded))
+
+    def test_a_malformed_binding_is_refused(self):
+        # Opening such a file is not refused: only asking it to be bound is.
+        names = MokujiIndex.open(fixture_source("names"))
+        for entry in (
+            {"content_hash": "sha2-256:00", "digest": names.digest},
+            {"content_hash": "sha2-256:00", "digest": "not a hash", "length": 1},
+            {"content_hash": "sha2-256:00", "digest": 7, "length": 1},
+        ):
+            with self.subTest(entry):
+                builder = Builder()
+                builder.add_document(b"0")
+                builder.add_posting("sea", 0)
+                meta = encode_cbor(
+                    {
+                        "generation": 1,
+                        "source": [entry],
+                        "generator": {"name": "test", "version": "0", "params": {}},
+                        "tokenizer": {"id": "identity", "params": {}},
+                    }
+                )
+                companion = MokujiIndex.open(BytesSource(builder.finish(meta)))
+                with self.assertRaises(MokujiError):
+                    companion.bound_to(names)
 
     def test_unrecognized_sections_are_ignored(self):
         extra = MokujiIndex.open(fixture_source("tiny-extra"))

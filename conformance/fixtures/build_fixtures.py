@@ -36,6 +36,9 @@ FLAG_HAS_FREQS = 1 << 2
 FLAG_HAS_POSITIONS = 1 << 3
 
 SEC_META = 0x0001
+SEC_DIGEST = 0x0002
+DIGEST_SHA2_256 = 1
+DIGEST_LEN = 33
 SEC_TERM_INDEX = 0x0010
 SEC_TERM_BLOCKS = 0x0011
 SEC_TERM_BLOCK_OFFSETS = 0x0012
@@ -106,6 +109,9 @@ NAME_DELTA_DOCUMENTS = [
 # the manifest says so; `names` states no region, so it is asked whatever the
 # place (MANIFEST.md 7).
 COLLECTION = [("names", [0], None), ("names-delta", [], ["JP"])]
+# Files bound to a segment, listed with it (MANIFEST.md 3.4): segment, path
+# without its extension, kind.
+COMPANIONS = [("names", "names-companion", "ids")]
 
 # prefix, limit, expected (segment, document, payload) triples, reads, and
 # optionally the countries the query is about
@@ -238,6 +244,38 @@ def cbor(value):
         items = sorted(((cbor(k), cbor(v)) for k, v in value.items()))
         return cbor_head(5, len(items)) + b"".join(k + v for k, v in items)
     raise TypeError(type(value))
+
+
+def decode_cbor(buf, pos=0, top=True):
+    """The subset `cbor` writes: unsigned integers, text, arrays and maps."""
+    major, info = buf[pos] >> 5, buf[pos] & 31
+    pos += 1
+    if info < 24:
+        value = info
+    else:
+        size = {24: 1, 25: 2, 26: 4, 27: 8}[info]
+        value = int.from_bytes(buf[pos : pos + size], "big")
+        pos += size
+    if major == 0:
+        out = value
+    elif major == 3:
+        out, pos = buf[pos : pos + value].decode(), pos + value
+    elif major == 4:
+        out = []
+        for _ in range(value):
+            item, pos = decode_cbor(buf, pos, False)
+            out.append(item)
+    elif major == 5:
+        out = {}
+        for _ in range(value):
+            key, pos = decode_cbor(buf, pos, False)
+            out[key], pos = decode_cbor(buf, pos, False)
+    else:
+        raise AssertionError(f"CBOR major type {major} is not written here")
+    if top:
+        assert pos == len(buf), "trailing bytes after the metadata"
+        return out
+    return out, pos
 
 
 # --- index construction ----------------------------------------------------
@@ -431,7 +469,7 @@ def chunk(items, size):
 def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
           tokenizer_id="space-split", doc_lengths=False, columns=None,
           positions=False, extra=None, completions=None, license=None,
-          inline=INLINE_POSTINGS):
+          inline=INLINE_POSTINGS, binds=()):
     documents = DOCUMENTS if documents is None else documents
     index = build_index(documents, tokenizer_id)
     terms = list(index)
@@ -483,6 +521,17 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
                     "content_hash": "sha2-256:" + hashlib.sha256(corpus).hexdigest(),
                     "uri": f"conformance/fixtures/{corpus_name}",
                 }
+            ]
+            # A Mokuji file this one names the documents of, and so is bound
+            # to (SPEC.md 6.1): its digest and length, beside its hash.
+            + [
+                {
+                    "content_hash": "sha2-256:" + hashlib.sha256(bound).hexdigest(),
+                    "uri": f"conformance/fixtures/{bound_name}.mokuji",
+                    "digest": digest_of(bound),
+                    "length": len(bound),
+                }
+                for bound_name, bound in binds
             ],
             "generator": {
                 "name": "build_fixtures.py",
@@ -516,7 +565,7 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
     # postings offset is known before any term block is built. With the
     # opposite order each depends on the size of the other, which has no fixed
     # point once blocks are compressed.
-    order = [SEC_META, SEC_TERM_INDEX]
+    order = [SEC_META, SEC_DIGEST, SEC_TERM_INDEX]
     # Resident, and depends on no offset, so it sits with the term index.
     if completed is not None:
         order.append(SEC_COMPLETIONS)
@@ -539,6 +588,7 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
     postings_at = (
         head
         + len(meta)
+        + DIGEST_LEN
         + len(term_index)
         + (len(completed) if completed is not None else 0)
         + 8 * (len(term_chunks) + 1)
@@ -576,6 +626,7 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
 
     sizes = {
         SEC_META: len(meta),
+        SEC_DIGEST: DIGEST_LEN,
         **({SEC_DOC_LENGTHS: len(lengths)} if lengths is not None else {}),
         **({SEC_DOC_ATTRIBUTES: len(attributes)} if attributes is not None else {}),
         SEC_TERM_INDEX: len(term_index),
@@ -629,6 +680,9 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
         SEC_PAYLOAD: b"".join(payload_blocks),
         **extra,
     }
+    # Filled in once the header is, since it covers part of it.
+    bodies[SEC_DIGEST] = bytes(DIGEST_LEN)
+
     for sid, body in bodies.items():
         assert len(body) == sizes[sid], sid
 
@@ -647,6 +701,17 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
     )
     header[32:40] = HEADER_LEN.to_bytes(8, "little")
     header[40:44] = (SECTION_ENTRY_LEN * len(order)).to_bytes(4, "little")
+
+    # The header from the version to the statistics, then every other section
+    # as the table states it, in the table's order, and its bytes (SPEC.md
+    # 5.9). Nothing here depends on where a section is.
+    digest = hashlib.sha256(bytes(header[8:32]))
+    for sid in sorted(bodies):
+        if sid == SEC_DIGEST:
+            continue
+        digest.update(sid.to_bytes(2, "little") + bytes([0]) + len(bodies[sid]).to_bytes(8, "little"))
+        digest.update(bodies[sid])
+    bodies[SEC_DIGEST] = bytes([DIGEST_SHA2_256]) + digest.digest()
 
     table = bytearray()
     regions = [(0, HEADER_LEN, "header")]
@@ -679,6 +744,7 @@ def running_offsets(blocks):
 def section_name(sid):
     return {
         SEC_META: "meta",
+        SEC_DIGEST: "digest",
         SEC_TERM_INDEX: "term index",
         SEC_TERM_BLOCKS: "term blocks",
         SEC_TERM_BLOCK_OFFSETS: "term block offsets",
@@ -732,9 +798,43 @@ def load_resident(f):
         )
 
     resident = {sid: f.read(*sections[sid]) for sid in sorted(sections) if sid in
-                (SEC_META, SEC_TERM_INDEX, SEC_COMPLETIONS, SEC_TERM_BLOCK_OFFSETS,
-                 SEC_PAYLOAD_OFFSETS)}
+                (SEC_META, SEC_DIGEST, SEC_TERM_INDEX, SEC_COMPLETIONS,
+                 SEC_TERM_BLOCK_OFFSETS, SEC_PAYLOAD_OFFSETS)}
+    if SEC_DIGEST in resident:
+        held = resident[SEC_DIGEST]
+        assert held, "the digest section is empty"
+        assert held[0] != DIGEST_SHA2_256 or len(held) == DIGEST_LEN, "a SHA-256 digest is not 33 bytes"
     return header, sections, resident
+
+
+def digest_of(data):
+    """A file's digest (SPEC.md 5.9) as metadata writes it, or None."""
+    _, _, resident = load_resident(CountingFile(data))
+    return resident_digest(resident)
+
+
+def resident_digest(resident):
+    section = resident.get(SEC_DIGEST)
+    if section is None or section[0] != DIGEST_SHA2_256:
+        return None
+    return "sha2-256:" + section[1:].hex()
+
+
+def bound(data, source):
+    """Whether `data` may be read with `source` (SPEC.md 6.1), and the reads
+    it took after both were open."""
+    f, g = CountingFile(data), CountingFile(source)
+    _, _, resident = load_resident(f)
+    _, _, held = load_resident(g)
+    f.reads = g.reads = 0
+    # From what opening both held, and nothing read since.
+    digest = resident_digest(held)
+    meta = decode_cbor(resident[SEC_META])
+    ok = digest is not None and any(
+        entry.get("digest") == digest and entry.get("length") == len(source)
+        for entry in meta["source"]
+    )
+    return ok, f.reads + g.reads
 
 
 def find_block(term_index, term):
@@ -918,6 +1018,19 @@ def search(data, query):
     return {d: payload_of(f, resident, d, cache) for d in sorted(results)}, f.reads
 
 
+def payload_span(data, docs):
+    """Payload for documents named by ID, with no term (SPEC.md 4): no
+    dictionary or postings read, and one read per distinct block."""
+    f = CountingFile(data)
+    _, _, resident = load_resident(f)
+    f.reads = 0
+    cache = {}
+    got = [payload_of(f, resident, d, cache) for d in docs]
+    per_block = int.from_bytes(resident[SEC_PAYLOAD_OFFSETS][4:8], "little")
+    assert f.reads <= len({d // per_block for d in docs})
+    return got, f.reads
+
+
 def read_completions(section, num_docs):
     """Entries by prefix, checking what SPEC.md 5.3.5 requires of a reader."""
     min_terms, pos = read_varint(section, 0)
@@ -1098,6 +1211,14 @@ FIXTURES = [
             # An absent term still costs the block read that proves it absent.
             (["kyoto"], {}, 1),
         ],
+        # docs by ID, expected payloads in that order, reads (SPEC.md 4)
+        "payload_cases": [
+            # In the order asked, one read for each of the two blocks.
+            ([3, 0], ["34.681,135.513", "35.694,139.754"], 2),
+            # A document asked twice, and its neighbour, are in one block.
+            ([1, 0, 1], ["35.671,139.772", "35.694,139.754", "35.671,139.772"], 1),
+            ([], [], 0),
+        ],
     },
     {
         # `tiny`, plus two sections this version does not define: one in the
@@ -1132,6 +1253,10 @@ FIXTURES = [
             (["東京都千代田区丸の内1丁目1番1号"], {1: "139.767201,35.681560"}, 2),
             (["大阪府大阪市中央区本町1丁目1番1号"], {0: "135.501000,34.682000"}, 2),
             (["東京都新宿区"], {}, 1),
+        ],
+        "payload_cases": [
+            # Every entry up to the wanted one decoded, in three blocks.
+            ([4, 1, 2], ["139.740331,35.667012", "139.767201,35.681560", "139.767258,35.681604"], 3),
         ],
     },
     {
@@ -1180,10 +1305,40 @@ FIXTURES = [
         "inline_postings": 0,
         "cases": [],
     },
+    {
+        # A file bound to `names` (SPEC.md 6.1): its payload holds document
+        # IDs of `names`, which mean something only beside those bytes. The
+        # collection lists it as a companion of `names` (MANIFEST.md 3.4).
+        "name": "names-companion",
+        "documents": [("sea", "0"), ("forest", "1")],
+        "decimals": None,
+        "tokenizer_id": "space-split",
+        "binds": ["names"],
+        "cases": [],
+    },
+]
+
+# A file, a file read with it, whether the pair holds (SPEC.md 6.1), and the
+# reads it took once both were open.
+PAIR_CASES = [
+    ("names-companion", "names", True, 0),
+    # Another file, so another digest, though both are `name-list` gazetteers
+    # written the same way.
+    ("names-companion", "names-delta", False, 0),
+    ("names-companion", "tiny", False, 0),
+    # Bound to nothing, so no file is its source.
+    ("tiny", "names", False, 0),
+    # `names` with a byte after its last section: every section, and so the
+    # digest, is the same, and only the length tells it from `names`.
+    ("names-companion", "names-longer", False, 0),
 ]
 
 
 def check(spec, data):
+    for docs, expected, expected_reads in spec.get("payload_cases", []):
+        got, reads = payload_span(data, docs)
+        assert got == expected, (spec["name"], docs, got, expected)
+        assert reads == expected_reads, (spec["name"], docs, reads, expected_reads)
     for prefix, limit, expected, expected_reads, expected_table in spec.get("completions_cases", []):
         got, reads, from_table = complete(data, prefix, limit)
         assert got == expected, (spec["name"], prefix, got, expected)
@@ -1479,6 +1634,14 @@ def malformed_unknown_payload_codec(d):
     return set_byte(d, at, 2)
 
 
+def malformed_digest_length(d):
+    # The digest section said to be a byte short: 32 rather than 33.
+    at, _, length = section_entries(d)[SEC_DIGEST]
+    assert length == DIGEST_LEN
+    put(d, at + 16, 8, DIGEST_LEN - 1)
+    return d
+
+
 def malformed_column_twice(_):
     # Built rather than edited: two columns by one name.
     data, _ = build(
@@ -1516,6 +1679,7 @@ MALFORMED = {
     "unassigned-postings-codec": ("names", malformed_unassigned_postings_codec),
     "unknown-section-codec": ("tiny", malformed_unknown_section_codec),
     "unknown-payload-codec": ("tiny", malformed_unknown_payload_codec),
+    "digest-length": ("tiny", malformed_digest_length),
 }
 
 
@@ -1566,12 +1730,36 @@ def build_malformed(check_only, stale):
         print(f"wrote {len(MALFORMED)} files to malformed/")
 
 
+def agree_with_cases():
+    """The payload and pair cases here are cases.toml's, so that what this
+    script checks is what the readers are held to."""
+    import tomllib
+
+    with open(HERE.parent / "cases.toml", "rb") as f:
+        tables = tomllib.load(f)
+    built = {spec["name"] for spec in FIXTURES}
+    here = {
+        (spec["name"], tuple(docs), tuple(payloads), reads)
+        for spec in FIXTURES
+        for docs, payloads, reads in spec.get("payload_cases", [])
+    }
+    there = {
+        (c["fixture"], tuple(c["docs"]), tuple(c["payloads"]), c["reads"])
+        for c in tables.get("payload", [])
+        if c["fixture"] in built
+    }
+    assert here == there, ("payload cases disagree with cases.toml", here ^ there)
+    pairs = {(c["fixture"], c["source"], c["holds"], c["reads"]) for c in tables.get("pair", [])}
+    assert pairs == set(PAIR_CASES), ("pair cases disagree with cases.toml", pairs ^ set(PAIR_CASES))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true", help="verify, do not write")
     args = parser.parse_args()
 
     stale = []
+    built_now = {}
     for spec in FIXTURES:
         name = spec["name"]
         corpus_name = f"{name}.corpus.txt"
@@ -1590,7 +1778,9 @@ def main():
             completions=spec.get("completions"),
             license=spec.get("license"),
             inline=spec.get("inline_postings", INLINE_POSTINGS),
+            binds=[(n, built_now[n]) for n in spec.get("binds", [])],
         )
+        built_now[name] = data
         # Every case is checked here as well as in cases.toml, so that a change
         # to a fixture cannot quietly invalidate the expectations the other
         # implementations are held to.
@@ -1609,6 +1799,24 @@ def main():
         (HERE / f"{name}.mokuji").write_bytes(data)
         (HERE / f"{name}.hex").write_text(dump)
         print(f"wrote {name}.mokuji ({len(data)} bytes) and {name}.hex")
+
+    # `names` with one byte more at the end, which no section covers.
+    longer = built_now["names"] + b"\0"
+    assert digest_of(longer) == digest_of(built_now["names"])
+    built_now["names-longer"] = longer
+    if args.check:
+        if (HERE / "names-longer.mokuji").read_bytes() != longer:
+            stale.append("names-longer.mokuji")
+        else:
+            print(f"names-longer is current ({len(longer)} bytes)")
+    else:
+        (HERE / "names-longer.mokuji").write_bytes(longer)
+        print(f"wrote names-longer.mokuji ({len(longer)} bytes)")
+
+    for name, other, expected, expected_reads in PAIR_CASES:
+        ok, reads = bound(built_now[name], built_now[other])
+        assert ok == expected, (name, other, ok)
+        assert reads == expected_reads, (name, other, reads)
 
     # `tiny` with the magic files were written with before it lost its
     # version, which a 0.x reader still reads (SPEC.md Appendix A). Everything
@@ -1652,6 +1860,23 @@ def main():
                     "length": len(built[name]),
                     **({"deletes": deletes} if deletes else {}),
                     **({"region": {"countries": region}} if region else {}),
+                    **(
+                        {
+                            "companions": [
+                                {
+                                    "path": f"{path}.mokuji",
+                                    "content_hash": "sha2-256:"
+                                    + hashlib.sha256(built_now[path]).hexdigest(),
+                                    "length": len(built_now[path]),
+                                    "kind": kind,
+                                }
+                                for segment, path, kind in COMPANIONS
+                                if segment == name
+                            ]
+                        }
+                        if any(segment == name for segment, _, _ in COMPANIONS)
+                        else {}
+                    ),
                 }
                 for name, deletes, region in COLLECTION
             ],
@@ -1669,6 +1894,7 @@ def main():
         print("wrote collection.json")
 
     build_malformed(args.check, stale)
+    agree_with_cases()
 
     if stale:
         sys.exit(f"stale: {', '.join(stale)}; re-run this script")

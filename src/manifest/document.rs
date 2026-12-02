@@ -35,6 +35,24 @@ pub struct Segment {
     /// Where the segment's documents are, if they are all in one place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<Region>,
+    /// Files bound to this segment (`MANIFEST.md` §3.4), which name its
+    /// documents and are no part of the collection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companions: Vec<Companion>,
+}
+
+/// A file bound to a segment (`MANIFEST.md` §3.4): one that names the
+/// segment's documents by their IDs, and so is right only beside it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Companion {
+    /// Where the file is, relative to the manifest.
+    pub path: String,
+    /// `<algorithm>:<lowercase hex>` of the whole file.
+    pub content_hash: String,
+    /// The file's length in bytes.
+    pub length: u64,
+    /// What the companion is, in the application's terms.
+    pub kind: String,
 }
 
 /// Where a segment's documents are: the publisher's statement that every one of
@@ -92,6 +110,16 @@ impl Manifest {
                     if !seen.insert(code) {
                         return Err(fail("a region names a country twice"));
                     }
+                }
+            }
+            for companion in &segment.companions {
+                if companion.path.is_empty() {
+                    return Err(fail("a companion has no path"));
+                }
+                crate::meta::ContentHash::parse(&companion.content_hash)
+                    .map_err(|_| fail("a companion's content_hash is not <algorithm>:<hex>"))?;
+                if companion.kind.is_empty() {
+                    return Err(fail("a companion has no kind"));
                 }
             }
         }
@@ -153,6 +181,12 @@ mod tests {
                     length: 1000,
                     deletes: vec![2, 7],
                     region: None,
+                    companions: vec![Companion {
+                        path: "base-ch.mokuji".into(),
+                        content_hash: format!("sha2-256:{}", "ef".repeat(32)),
+                        length: 200,
+                        kind: "ch".into(),
+                    }],
                 },
                 Segment {
                     path: "delta.mokuji".into(),
@@ -162,6 +196,7 @@ mod tests {
                     region: Some(Region {
                         countries: vec!["JP".into(), "KR".into()],
                     }),
+                    companions: vec![],
                 },
             ],
         }

@@ -123,7 +123,7 @@ async function files() {
 // --- the shelf: each file drawn as a book's fore-edge -----------------------
 
 // Sections read whole when a file is opened, and kept: the table of contents.
-const RESIDENT = new Set([0x0001, 0x0010, 0x0012, 0x0013, 0x0031, 0x0032, 0x0033]);
+const RESIDENT = new Set([0x0001, 0x0002, 0x0010, 0x0012, 0x0013, 0x0031, 0x0032, 0x0033]);
 const SECTION_NAMES = {
   0x0011: ["dictionary", "辞書"],
   0x0020: ["postings", "ポスティング"],
