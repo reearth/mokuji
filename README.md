@@ -203,6 +203,14 @@ answered in 2 requests and 20 KB — against 8 requests and 150 KB from the same
 polygons in FlatGeobuf — and each polygon keyed by the address registry's name
 for it too.
 
+[demo/routing](demo/routing) finds routes on a road network. Each geohash cell
+is a document of its vertices and edges, and a vertex is named by its cell's
+document ID, so following an edge into another cell reads that document's
+payload directly, by ID. A route reads the cells its search reaches, a round at
+a time. Main roads in coarser cells of their own take a route across a made-up
+city from 445 rounds to 30. The same layout, with contraction hierarchies in a
+second file bound to the first, drives across Japan in 7 to 13 rounds.
+
 The section profiles are inverted. In the address index the postings section is
 empty and payload is five sixths of the file; in the document index postings are
 three quarters and payload is a fifteenth. Nothing in the format had to choose
