@@ -2,7 +2,7 @@
 """Find the quickest route between two points in an index built from graph.py,
 a cell at a time, and check it against Dijkstra over the whole graph.
 
-    python3 route.py roads.mokuji 139.605 35.605 139.70 35.70
+    python3 route.py roads.mokuji 139.6123 35.7881 139.7209 35.7778
     python3 route.py roads.mokuji --table
 
 Only two kinds of read touch the file after it is opened:
@@ -18,9 +18,8 @@ Only two kinds of read touch the file after it is opened:
 With `--levels`, the search takes streets only within `--near` km (1.5) of either
 end, and further out only the main roads, from their own cells a precision
 coarser (the `~` documents): cells 32 times the area, holding only the main
-roads' vertices, and a bound (the straight line at 50 km/h) that is close to
-the truth on a main road. The route can be slower than the quickest,
-where a street far from both ends would have saved time.
+roads' vertices. The route can be slower than the quickest, where a street
+far from both ends would have saved time.
 
 A *round* is a set of reads made at once: over a network, what a route
 costs in waiting is rounds times the round trip, and in transfer, bytes.
@@ -35,7 +34,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "python"))
-from graph import MAIN_KMH, PRECISION, cell_size, cells_of, generate, geohash, metres  # noqa: E402
+from graph import FASTEST_KMH, PRECISION, cell_size, cells_of, geohash, load, metres  # noqa: E402
 from mokuji import MokujiIndex  # noqa: E402
 
 
@@ -97,7 +96,7 @@ class Roads:
             return None
         goal = self.point(b)
         # The bound: the straight line at the fastest speed, in tenths of a second.
-        fastest = MAIN_KMH / 3.6
+        fastest = FASTEST_KMH / 3.6
 
         def bound(key):
             return metres(*self.point(key), *goal) / fastest * 10
@@ -135,7 +134,7 @@ class Roads:
         if a is None or b is None:
             return None
         goal = self.point(b)
-        fastest = MAIN_KMH / 3.6
+        fastest = FASTEST_KMH / 3.6
         # Vertices are named by their keys among the streets; a main-road
         # vertex reached by a main road has its point and main key from there.
         pos = {a: self.point(a), b: goal}
@@ -196,6 +195,18 @@ class Roads:
         return {"from": a, "to": b, "tenths": best[b]}
 
 
+# Stations in the box, for routes of growing length from 和光市.
+STATIONS = {
+    "和光市": (139.6123, 35.7881),
+    "成増": (139.6314, 35.7776),
+    "朝霞台": (139.5866, 35.8140),
+    "志木": (139.5806, 35.8367),
+    "練馬": (139.6542, 35.7377),
+    "赤羽": (139.7209, 35.7778),
+}
+TABLE = [("和光市", "成増"), ("和光市", "朝霞台"), ("和光市", "志木"), ("和光市", "練馬"), ("和光市", "赤羽"), ("志木", "赤羽")]
+
+
 def dijkstra(points, edges, key, a, b):
     """The same question over the whole graph in memory, by the same keys."""
     vertex = {k: v for v, k in enumerate(key)}
@@ -246,28 +257,23 @@ def main():
     parser.add_argument("--levels", action="store_true", help="streets near the ends, main roads further out")
     parser.add_argument("--near", type=float, default=1.5, help="with --levels, km from either end within which streets are taken")
     parser.add_argument("--table", action="store_true", help="routes of growing length, both ways of reading")
-    parser.add_argument("--size", type=int, default=160, help="as given to graph.py, for the check")
-    parser.add_argument("--spacing", type=float, default=100)
-    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--segments", default=str(HERE / "segments.jsonl"), help="as given to graph.py, for the check")
     args = parser.parse_args()
-    points, edges = generate(args.size, args.spacing, args.seed)
+    points, edges = load(args.segments)
     check = (points, edges, cells_of(points, edges)[2])
 
     if args.table:
-        lon0, lat0 = points[0]
-        lon1, lat1 = points[-1]
-        print("| Straight line | Quickest | Cells only: rounds, cells, KB | With the ring | With levels | Levels' route |")
-        print("|---|---|---|---|---|---|")
-        for f in (0.05, 0.1, 0.2, 0.4, 0.7, 1.0):
-            start = (lon0 + 0.02 * (lon1 - lon0), lat0 + 0.02 * (lat1 - lat0))
-            end = (start[0] + f * 0.96 * (lon1 - lon0), start[1] + f * 0.96 * (lat1 - lat0))
+        print("| Route | Straight line | Quickest | Cells only: rounds, cells, KB | With the ring | With levels | Levels' route |")
+        print("|---|---|---|---|---|---|---|")
+        for a, b in TABLE:
+            start, end = STATIONS[a], STATIONS[b]
             plain, ring, levels = (run(args.index, start, end, how, check, args.near) for how in ("plain", "ring", "levels"))
             # A* with a bound that never overestimates finds the quickest.
             for r in (plain, ring):
                 assert abs(r["minutes"] - r["dijkstra_minutes"]) < 1e-9, r
             cost = lambda r: f"{r['rounds']}, {r['cells']}, {r['kb']:.0f}"
             slower = (levels["minutes"] / plain["minutes"] - 1) * 100
-            print(f"| {plain['km']:.1f} km | {plain['minutes']:.1f} min | {cost(plain)} | {cost(ring)} | {cost(levels)} | "
+            print(f"| {a} → {b} | {plain['km']:.1f} km | {plain['minutes']:.1f} min | {cost(plain)} | {cost(ring)} | {cost(levels)} | "
                   f"{levels['minutes']:.1f} min{f' (+{slower:.1f}%)' if slower > 0.05 else ''} |")
         print(f"\nOpening the file read {plain['opened_kb']:.0f} KB, not counted above.")
         return

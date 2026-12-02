@@ -13,73 +13,100 @@ once, for the cells around the two points. After that, a route reads the cells
 its search reaches and no others.
 
 ```sh
-python3 graph.py --out roads.tsv
+./fetch-roads.sh
+python3 graph.py segments.jsonl --out roads.tsv
 mokuji build roads.tsv roads.mokuji --tokenizer space-split \
     --docs-per-payload-block 1 --no-freqs --no-doc-lengths \
-    --meta cell-precision=6 --meta main-cell-precision=5 --meta place-bits=16
+    --meta cell-precision=6 --meta main-cell-precision=5 --meta place-bits=16 \
+    --license ODbL-1.0 --attribution "© OpenStreetMap contributors, Overture Maps Foundation" \
+    $(python3 ../provenance.py args segments.jsonl)
 python3 route.py roads.mokuji --table
-python3 route.py roads.mokuji 139.605 35.605 139.70 35.70 --levels
+python3 route.py roads.mokuji 139.6123 35.7881 139.7209 35.7778 --levels
 ```
 
-The network is made up, so nothing needs downloading: a 16 km city of
-160 × 160 junctions, nudged off the grid. Every tenth line is a main road
-(50 km/h), with streets in between (20 km/h), and a fifth of the streets are
-missing; only the largest connected piece is kept. `route.py` builds the same
-city again from the seed. It checks that the routes without levels equal
-Dijkstra's over the whole graph in memory, and compares the route with levels
-against them.
+The roads are Overture Maps' (release 2026-11-18.0), in a 19 × 17 km box
+around 和光市, from 志木 in the north-west to 練馬 and 赤羽 in the south and
+east. `fetch-roads.sh` reads them from the release with DuckDB, about a
+minute. Only the classes of road a car takes are kept, without service
+roads, and access restrictions are not read. A vertex is
+a connector, where segments meet, and an edge is a segment's stretch between
+two of them. Only the largest connected piece is kept. Turns are free and
+both directions are open (see below).
+
+Overture has a speed limit for one street in twenty here, and a limit is
+not how fast a town moves anyway. So a road is as fast as its class, a guess
+at a town's traffic:
+
+| Class | km/h | |
+|---|---|---|
+| motorway | 80 | main roads |
+| trunk | 50 | main roads |
+| primary | 40 | main roads |
+| secondary | 35 | main roads |
+| tertiary | 25 | |
+| residential, unclassified | 15 | |
+| living_street | 10 | |
+
+The roads are derived from OpenStreetMap and published under ODbL 1.0, so
+the index says so (`--license`, `--attribution`), and records the release
+it was built from (`--source`).
+
+`route.py` reads the same segments to check its routes. Routes without
+levels must equal Dijkstra's over the whole graph in memory, and the route
+with levels is compared against them.
 
 | | |
 |---|---|
-| Vertices | 25,558 |
-| Edges | 41,747 |
-| Cells | 459 of streets (precision 6), and 20 of main roads only (precision 5) |
-| Index | 695 KB |
+| Vertices | 120,767 |
+| Edges | 151,726 |
+| Cells | 577 of streets (precision 6), and 29 of main roads only (precision 5) |
+| Index | 2.6 MB |
 
 `route.py` is A\*. Its bound is the straight line at the fastest speed. When
 an edge that would improve on the best time known leads into a cell not read
 yet, that cell is read. A *round* is the reads made at once: over a network,
-waiting costs rounds × the round trip.
+waiting costs rounds × the round trip. The routes run between stations.
 
-| Straight line | Quickest | Cells only: rounds, cells, KB | With the ring | With levels | Levels' route |
-|---|---|---|---|---|---|
-| 1.1 km | 3.3 min | 1, 12, 10 | 1, 12, 10 | 1, 12, 10 | 3.3 min |
-| 2.2 km | 5.7 min | 3, 18, 17 | 3, 18, 17 | 4, 19, 27 | 5.7 min |
-| 4.3 km | 9.5 min | 26, 43, 47 | 14, 43, 47 | 13, 30, 43 | 9.5 min |
-| 8.6 km | 17.1 min | 93, 110, 130 | 46, 116, 138 | 18, 35, 70 | 17.1 min |
-| 15.1 km | 27.0 min | 216, 233, 290 | 98, 233, 290 | 18, 35, 105 | 27.0 min |
-| 21.6 km | 39.8 min | 445, 459, 572 | 205, 459, 572 | 30, 42, 124 | 39.8 min |
+| Route | Straight line | Quickest | Cells only: rounds, cells, KB | With the ring | With levels | Levels' route |
+|---|---|---|---|---|---|---|
+| 和光市 → 成増 | 2.1 km | 4.5 min | 4, 20, 93 | 4, 27, 110 | 4, 20, 93 | 4.5 min |
+| 和光市 → 朝霞台 | 3.7 km | 9.6 min | 65, 84, 305 | 31, 102, 369 | 26, 43, 264 | 9.6 min |
+| 和光市 → 志木 | 6.1 km | 12.1 min | 107, 126, 449 | 45, 146, 520 | 26, 43, 283 | 12.1 min |
+| 和光市 → 練馬 | 6.8 km | 12.6 min | 111, 130, 632 | 46, 154, 732 | 28, 45, 341 | 12.6 min |
+| 和光市 → 赤羽 | 9.9 km | 18.3 min | 273, 293, 1298 | 101, 315, 1384 | 36, 53, 406 | 18.3 min |
+| 志木 → 赤羽 | 14.2 km | 23.8 min | 333, 358, 1339 | 118, 381, 1419 | 38, 55, 421 | 23.8 min |
 
 Opening the file reads 256 KB more, in 2 reads: the Python reader's first
 read of 256 KiB, then the dictionary, which is a few hundred bytes here.
 
+`figure.py` draws the first route's search for the landing page:
+`python3 figure.py roads.mokuji ../../site/routing.json`.
+
 ## What this demonstrates
 
-**A short route is a handful of reads.** Within a couple of kilometres, the
-first round has the cells around both ends, and the search finds what it
-needs in them.
+**A short route is a handful of reads.** From 和光市 to 成増, the first
+round has the cells around both ends, and the search finds most of what it
+needs in them: 4 rounds.
 
 **Rounds grow with the area A\* explores, not with the length of the route.**
-The bound is the straight line at 50 km/h, while most edges are streets at
-20. So A\* spreads out sideways, a cell at a time. Across the city it reads
-every cell, in 445 rounds.
+The bound is the straight line at 80 km/h, the motorway's, while most edges
+are streets at 15. So A\* spreads out sideways, a cell at a time. From 志木
+to 赤羽 it reads 358 of the 577 cells, in 333 rounds.
 
 **The ring halves the rounds past a few kilometres.** Reading the cells
-around the one the search is in, in the same round, takes 445 rounds down
-to 205, for a few more cells at most (116 against 110 at 8.6 km, 138 KB
-against 130). Short routes do not reach past their first round, so it
-changes nothing there. It is still a round for each step the frontier
-takes.
+around the one the search is in, in the same round, takes 333 rounds down
+to 118, for a few more cells (381 against 358, 1,419 KB against 1,339).
+It is still a round for each step the frontier takes.
 
 **Levels change the shape of the answer.** With `--levels`, the search takes
 streets only within 1.5 km of either end. Further out it takes only the main
 roads, from documents of their own: cells 32 times the area, holding only
-the main roads' vertices (a fifth of all). The bound is nearly exact there. Across the city, that is 30
-rounds and 124 KB, against 445 rounds and 572 KB.
+the main roads' vertices. From 志木 to 赤羽, that is 38 rounds and 421 KB,
+against 333 rounds and 1,339 KB.
 
-On this grid, the route with levels is as quick as the quickest. On a real
-network it can be slower, where a street far from both ends would have saved
-time.
+On these six routes, the route with levels is as quick as the quickest. It
+need not be: where a street far from both ends would save time, the route
+with levels does not take it.
 
 The levels share one file and one numbering with the streets. A main road's
 vertex keeps its street key, and its street cell says what its main-road key
@@ -88,22 +115,22 @@ and back down near the end, is a lookup in a payload already read.
 
 ## Where it stops
 
-- **A made-up city is kind to levels.** Every tenth line is a main road, so
-  one is always near. On a real network, the route with levels can be
-  slower than the quickest, and a point can be far from any main road.
+- **Speeds are guesses by class.** The routes are quickest by the table
+  above, not by the roads' limits or their traffic.
 - **Nothing here bounds the rounds.** Levels make them fewer, but a longer
   route still takes more. The contraction hierarchies below make them
   nearly constant, and are too much for a demo.
-- **Turns are free and allowed everywhere.** Turn bans and one-way streets
-  change what a vertex is, a state of the search rather than a junction.
-  The prototypes below keep to them; this demo does not.
+- **Turns are free and allowed everywhere, and every road goes both ways.**
+  Turn bans and one-way streets change what a vertex is, a state of the
+  search rather than a junction. Overture has them; the prototypes below
+  keep to them; this demo does not.
 - **The points snap to the nearest junction** in the 3 × 3 cells around
   each, whatever is between.
 
 ## At scale
 
-This demo is a small, made-up version of what Re:Earth Whereabouts'
-prototypes do with real data. These are their measurements for all of Japan:
+This demo is a small version of what Re:Earth Whereabouts' prototypes do
+for all of Japan. These are their measurements:
 
 - **Driving**: Overture's roads.
   - The graph: 10.64 million vertices, 13.83 million edges, 313 MB, 380,863

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make a road network, and write it as a corpus of cells that a route can be
+"""Read a road network, and write it as a corpus of cells that a route can be
 found in a cell at a time.
 
 A road network is not text, and a route is not a search, but the graph can be
@@ -9,13 +9,10 @@ document and its place in the cell, `doc * 65536 + place`, so an edge into
 another cell says which document to read next, by its ID, without the
 dictionary. A route search reads the cells it reaches, not the file.
 
-    python3 graph.py --out roads.tsv
+    python3 graph.py segments.jsonl --out roads.tsv
 
-The network is made up, so that the demo needs no download: a city of
-`--size` by `--size` junctions `--spacing` metres apart, nudged off the grid,
-with a main road every tenth line (50 km/h) and streets between (20 km/h), a
-fifth of the streets missing. Same seed, same city; route.py makes it again
-to check its routes against Dijkstra over the whole graph.
+The roads are Overture's, as fetch-roads.sh fetched them; route.py reads
+them again to check its routes against Dijkstra over the whole graph.
 
 Output, one line a cell, in geohash order, which is document order:
 
@@ -32,11 +29,26 @@ that keeps to them away from its ends (route.py --levels):
 import argparse
 import json
 import math
-import random
 
 BASE32 = "0123456789bcdefghjkmnpqrstuvwxyz"
 PRECISION = 6
-MAIN_KMH, STREET_KMH = 50, 20
+# What fetch-roads.sh fetches by default: the box around 和光市.
+BBOX = (139.52, 35.71, 139.73, 35.86)
+# How fast each class of road is taken, in km/h: a guess at a town's
+# traffic, not its limits, which Overture has for few streets. The first four are the
+# main roads, which --levels keeps to away from the ends.
+SPEED = {
+    "motorway": 80,
+    "trunk": 50,
+    "primary": 40,
+    "secondary": 35,
+    "tertiary": 25,
+    "residential": 15,
+    "unclassified": 15,
+    "living_street": 10,
+}
+MAIN = {"motorway", "trunk", "primary", "secondary"}
+FASTEST_KMH = max(SPEED.values())
 
 
 def geohash(lat, lon, precision=PRECISION):
@@ -71,33 +83,67 @@ def metres(lon1, lat1, lon2, lat2):
     return 2 * 6371008.8 * math.asin(math.sqrt(h))
 
 
-def generate(size=160, spacing=100, seed=1, origin=(139.60, 35.60)):
-    """The city: points [(lon, lat)] (rounded to 1e-6°, as they are written)
-    and edges [(a, b, tenths of a second, on a main road)], each listed once
-    and driven both ways. Only the largest piece of the network is kept, so
-    that a point never snaps to a junction whose streets are all missing."""
-    rng = random.Random(seed)
-    lon0, lat0 = origin
-    dlat = spacing / 111_320
-    dlon = spacing / (111_320 * math.cos(math.radians(lat0)))
+def stretches(seg):
+    """A segment's stretches between consecutive connectors, in order along it:
+    (connector, its point, connector, its point, metres, the line between)."""
+    line = seg["g"]
+    steps = [metres(*line[i], *line[i + 1]) for i in range(len(line) - 1)]
+    total = sum(steps)
+    starts = [0]
+    for m in steps:
+        starts.append(starts[-1] + m)
+
+    def at(d):
+        for i, m in enumerate(steps):
+            if d <= starts[i] + m or i == len(steps) - 1:
+                f = 0 if m == 0 else min(max((d - starts[i]) / m, 0), 1)
+                (x1, y1), (x2, y2) = line[i], line[i + 1]
+                return (x1 + (x2 - x1) * f, y1 + (y2 - y1) * f)
+        return tuple(line[-1])
+
+    stops = sorted(seg["c"], key=lambda c: c["at"])
+    for ca, cb in zip(stops, stops[1:]):
+        da, db = ca["at"] * total, cb["at"] * total
+        between = [tuple(line[i]) for i in range(1, len(line) - 1) if da < starts[i] < db]
+        pa, pb = at(da), at(db)
+        yield ca["connector_id"], pa, cb["connector_id"], pb, db - da, [pa, *between, pb]
+
+
+def load(path, bbox=BBOX):
+    """The roads in `path` (fetch-roads.sh) as a graph: points [(lon, lat)]
+    (rounded to 1e-6°, as they are written) and edges [(a, b, tenths of a
+    second, on a main road)], each listed once and driven both ways.
+
+    A vertex is a connector, where segments meet; an edge is a segment's
+    stretch between two of them, as long as its line is there and as fast as
+    its class (SPEED). Only what lies in `bbox` is kept, and of that only the
+    largest piece of the network, so that a point never snaps to a junction
+    that leads nowhere."""
+    xmin, ymin, xmax, ymax = bbox
+    index = {}
     points = []
-    for i in range(size):
-        for j in range(size):
-            jx, jy = rng.uniform(-0.15, 0.15), rng.uniform(-0.15, 0.15)
-            points.append((round(lon0 + (j + jx) * dlon, 6), round(lat0 + (i + jy) * dlat, 6)))
     edges = []
-    for i in range(size):
-        for j in range(size):
-            v = i * size + j
-            for di, dj, main in ((0, 1, i % 10 == 0), (1, 0, j % 10 == 0)):
-                if i + di >= size or j + dj >= size:
+
+    def vertex(connector, point):
+        if connector not in index:
+            index[connector] = len(points)
+            points.append((round(point[0], 6), round(point[1], 6)))
+        return index[connector]
+
+    with open(path) as f:
+        for line in f:
+            seg = json.loads(line)
+            if seg["class"] not in SPEED:
+                continue
+            kmh = SPEED[seg["class"]]
+            main = seg["class"] in MAIN
+            for ca, pa, cb, pb, m, _ in stretches(seg):
+                if not all(xmin <= x <= xmax and ymin <= y <= ymax for x, y in (pa, pb)):
                     continue
-                if not main and rng.random() < 0.2:
+                a, b = vertex(ca, pa), vertex(cb, pb)
+                if a == b:
                     continue
-                w = (i + di) * size + j + dj
-                m = metres(*points[v], *points[w])
-                kmh = MAIN_KMH if main else STREET_KMH
-                edges.append((v, w, math.ceil(m / (kmh / 3.6) * 10), main))
+                edges.append((a, b, max(1, math.ceil(m / (kmh / 3.6) * 10)), main))
     parent = list(range(len(points)))
 
     def find(x):
@@ -187,12 +233,10 @@ def corpus(points, edges):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--size", type=int, default=160)
-    parser.add_argument("--spacing", type=float, default=100)
-    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("segments", nargs="?", default="segments.jsonl", help="from fetch-roads.sh")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
-    points, edges = generate(args.size, args.spacing, args.seed)
+    points, edges = load(args.segments)
     with open(args.out, "w") as f:
         for line in corpus(points, edges):
             f.write(line + "\n")

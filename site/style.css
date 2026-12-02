@@ -744,6 +744,9 @@ html[data-lang="ja"] .display {
 .credit span:not(:empty)::after {
   content: " · ";
 }
+.credit-roads span:not(:empty)::after {
+  content: none;
+}
 
 /* --- chapters --------------------------------------------------------------- */
 

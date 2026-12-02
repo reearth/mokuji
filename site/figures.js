@@ -1,8 +1,8 @@
 // The figures in "One layout, many kinds of search": what a term is, in each
 // kind. Each is drawn from the mechanism it shows, not from a picture of it:
 // the geohash cells are computed for the point, the bigrams cut from the
-// strings, the sorted lists sorted, the route searched. The point clouds and
-// the town the route crosses are seeded noise.
+// strings, the sorted lists sorted. The route is what demo/routing's search
+// read, on real roads. The point clouds are seeded noise.
 
 const W = 320;
 const H = 200;
@@ -295,91 +295,29 @@ function stac() {
 
 // --- a cell is a document; a route reads the cells it reaches ------------------
 
-/** A made-up town, as in demo/routing: junctions nudged off a grid, every
- *  fourth line a main road, a fifth of the streets missing. A* runs over it
- *  as route.py does without levels: the cells around both ends first, then
- *  a cell when an edge that improves on the best time known leads into it. */
-function routing() {
-  const r = rng(5);
-  const cols = 16;
-  const rows = 10;
-  const step = 15;
-  const ox = 16;
-  const oy = 22;
-  const cell = 2 * step; // a cell is 2 × 2 junctions
-  const id = (i, j) => j * cols + i;
-  const at = [];
-  for (let j = 0; j < rows; j++)
-    for (let i = 0; i < cols; i++) at.push([ox + step / 2 + i * step + (r() - 0.5) * 6, oy + step / 2 + j * step + (r() - 0.5) * 6]);
-  const edges = [];
-  const adj = at.map(() => []);
-  const join = (a, b, main) => {
-    if (!main && r() < 0.2) return;
-    const t = Math.hypot(at[a][0] - at[b][0], at[a][1] - at[b][1]) / (main ? 50 : 20);
-    edges.push([a, b, main]);
-    adj[a].push([b, t]);
-    adj[b].push([a, t]);
-  };
-  for (let j = 0; j < rows; j++)
-    for (let i = 0; i < cols; i++) {
-      if (i + 1 < cols) join(id(i, j), id(i + 1, j), j % 4 === 1);
-      if (j + 1 < rows) join(id(i, j), id(i, j + 1), i % 4 === 1);
-    }
-  const cellOf = (v) => Math.floor((v % cols) / 2) + Math.floor(Math.floor(v / cols) / 2) * (cols / 2);
-  const from = id(4, 8);
-  const to = id(12, 4);
-  const h = (v) => Math.hypot(at[v][0] - at[to][0], at[v][1] - at[to][1]) / 50;
-  const time = new Map([[from, 0]]);
-  const prev = new Map();
-  const done = new Set();
-  const cx = cols / 2;
-  const cy = rows / 2;
-  const read = new Set();
-  for (const v of [from, to]) {
-    const c = cellOf(v);
-    for (let dy = -1; dy <= 1; dy++)
-      for (let dx = -1; dx <= 1; dx++) {
-        const x = (c % cx) + dx;
-        const y = Math.floor(c / cx) + dy;
-        if (x >= 0 && x < cx && y >= 0 && y < cy) read.add(y * cx + x);
-      }
-  }
-  const open = [from];
-  while (open.length) {
-    open.sort((a, b) => time.get(a) + h(a) - (time.get(b) + h(b)));
-    const v = open.shift();
-    if (done.has(v)) continue;
-    done.add(v);
-    if (v === to) break;
-    for (const [w, t] of adj[v]) {
-      if (time.has(w) && time.get(w) <= time.get(v) + t) continue;
-      time.set(w, time.get(v) + t);
-      prev.set(w, v);
-      read.add(cellOf(w));
-      open.push(w);
-    }
-  }
-  const path = [to];
-  while (prev.has(path[0])) path.unshift(prev.get(path[0]));
-  if (path[0] !== from) return ""; // the seed left the ends apart
-  const n = cx * cy;
-  const cells = [...read]
-    .map((c) => `<rect class="shade" x="${ox + (c % (cols / 2)) * cell}" y="${oy + Math.floor(c / (cols / 2)) * cell}" width="${cell}" height="${cell}"/>`)
-    .join("");
+/** What demo/routing's route.py read from 和光市 to 成増, on Overture's roads:
+ *  the cells, the route, and the roads around. figure.py there writes
+ *  routing.json; this only draws it. The roads are credited under the cards. */
+async function routing() {
+  const res = await fetch(new URL("./routing.json", import.meta.url));
+  if (!res.ok) throw new Error(`routing.json: ${res.status}`);
+  const f = await res.json();
+  const cw = f.width / f.cols;
+  const ch = f.height / f.rows;
   const grid = [];
-  for (let k = 0; k <= cols / 2; k++) grid.push(`<line class="grid" x1="${ox + k * cell}" x2="${ox + k * cell}" y1="${oy}" y2="${oy + rows * step}"/>`);
-  for (let k = 0; k <= rows / 2; k++) grid.push(`<line class="grid" x1="${ox}" x2="${ox + cols * step}" y1="${oy + k * cell}" y2="${oy + k * cell}"/>`);
-  const p = (v) => `${at[v][0].toFixed(1)} ${at[v][1].toFixed(1)}`;
-  const lx = ox + cols * step + 14;
+  for (let k = 0; k <= f.cols; k++) grid.push(`M${f.left + k * cw} ${f.top}v${f.height}`);
+  for (let k = 0; k <= f.rows; k++) grid.push(`M${f.left} ${f.top + k * ch}h${f.width}`);
+  const lx = f.left + f.width + 14;
   return svg(
-    cells +
-      grid.join("") +
-      edges.map(([a, b, main]) => `<path class="road${main ? " main" : ""}" d="M${p(a)} L${p(b)}"/>`).join("") +
-      `<path class="hi-s route" d="M${path.map(p).join(" L")}"/>` +
-      `<circle class="pt" cx="${at[from][0]}" cy="${at[from][1]}" r="2.5"/><circle class="pt" cx="${at[to][0]}" cy="${at[to][1]}" r="2.5"/>` +
-      `<text class="tx-m hi-t" x="${lx}" y="${oy + 70}">${read.size}</text>` +
-      `<text class="tx-m dim" x="${lx}" y="${oy + 84}">/ ${n}</text>` +
-      `<text class="tx-m dim" x="${lx}" y="${oy + 98}">cells</text>`,
+    `<clipPath id="routing-window"><rect x="${f.left}" y="${f.top}" width="${f.width}" height="${f.height}"/></clipPath>` +
+      f.read.map(([x, y, w, h]) => `<rect class="shade" x="${x}" y="${y}" width="${w}" height="${h}"/>`).join("") +
+      `<g clip-path="url(#routing-window)"><path class="road" d="${f.streets}"/><path class="road main" d="${f.mains}"/></g>` +
+      `<path class="grid" d="${grid.join("")}"/>` +
+      `<path class="hi-s route" d="${f.route}"/>` +
+      f.ends.map(([x, y]) => `<circle class="pt" cx="${x}" cy="${y}" r="2.5"/>`).join("") +
+      `<text class="tx-m hi-t" x="${lx}" y="${f.top + 70}">${f.read.length}</text>` +
+      `<text class="tx-m dim" x="${lx}" y="${f.top + 84}">/ ${f.cells}</text>` +
+      `<text class="tx-m dim" x="${lx}" y="${f.top + 98}">cells</text>`,
   );
 }
 
@@ -407,5 +345,9 @@ function yours() {
 const FIGURES = { address, postal, fuzzy, reverse, bm25, vector, stac, routing, yours };
 
 for (const el of document.querySelectorAll("[data-figure]")) {
-  el.innerHTML = FIGURES[el.dataset.figure]?.() ?? "";
+  // A figure drawn from a file comes when the file does.
+  Promise.resolve(FIGURES[el.dataset.figure]?.()).then(
+    (html) => (el.innerHTML = html ?? ""),
+    (err) => console.warn(`figure ${el.dataset.figure}:`, err),
+  );
 }

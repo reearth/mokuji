@@ -207,9 +207,10 @@ for it too.
 is a document of its vertices and edges, and a vertex is named by its cell's
 document ID, so following an edge into another cell reads that document's
 payload directly, by ID. A route reads the cells its search reaches, a round at
-a time. Main roads in coarser cells of their own take a route across a made-up
-city from 445 rounds to 30. The same layout, with contraction hierarchies in a
-second file bound to the first, drives across Japan in 7 to 13 rounds.
+a time. On Overture's roads around 和光市, main roads in coarser cells of their
+own take a route from 志木 to 赤羽 from 333 rounds to 38. The same layout, with
+contraction hierarchies in a second file bound to the first, drives across
+Japan in 7 to 13 rounds.
 
 The section profiles are inverted. In the address index the postings section is
 empty and payload is five sixths of the file; in the document index postings are

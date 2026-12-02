@@ -30,8 +30,9 @@ searching anyway.
   second.
 - **The figures in the examples are drawn from the mechanism** they show
   (`figures.js`): the geohash cells are computed, the bigrams cut, the lists
-  sorted, the route searched. Only the point clouds, the postings and the
-  routing figure's town are seeded noise. A figure shows
+  sorted. The route is what demo/routing's search read, on Overture's
+  roads, written to `routing.json` by its `figure.py`; rebuild it there.
+  Only the point clouds and postings are seeded noise. A figure shows
   what a term is in that kind of search; it does not decorate.
 - **One accent.** Vermilion (`--shu`) marks what was read, the selected tab,
   and the chapter numbers. Nothing else.
