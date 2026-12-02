@@ -303,3 +303,24 @@ test("random corpora read back as they were written", async () => {
     }
   }
 });
+
+/** A file of `docs` documents, one to a payload block, so that its payload offsets, which are resident, take 8 bytes a document. */
+async function oneDocumentABlock(docs) {
+  // Raw: a million blocks deflated one by one would make this slow for nothing it asks about.
+  const builder = new MokujiBuilder({ docsPerPayloadBlock: 1, compress: false });
+  for (let doc = 0; doc < docs; doc++) builder.addDocument(String(doc));
+  for (let doc = 0; doc < docs; doc++) builder.addPosting("all", doc);
+  return builder.finish(encodeMetadata({ sources: [], tokenizerId: "identity" }));
+}
+
+test("a resident set that fits the opening read costs that read alone", async () => {
+  // 160 KB of payload offsets: past 64 KiB, within the 256 KiB every reader asks for first.
+  const index = await open(await oneDocumentABlock(20_000));
+  assert.equal(index.stats.requests, 1);
+});
+
+test("a resident set of megabytes costs one read more", async () => {
+  // 9.6 MB of payload offsets, read in one span after the opening read, however wide.
+  const index = await open(await oneDocumentABlock(1_200_000));
+  assert.equal(index.stats.requests, 2);
+});

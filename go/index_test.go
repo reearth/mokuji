@@ -115,6 +115,49 @@ func TestOpeningCostsOneRead(t *testing.T) {
 	}
 }
 
+// oneDocumentABlock is a file of docs documents, one to a payload block, so
+// that its payload offsets, which are resident, take 8 bytes a document. It is
+// raw: a million blocks deflated one by one would make it slow for nothing it
+// asks about.
+func oneDocumentABlock(t *testing.T, docs int) []byte {
+	options := DefaultWriteOptions()
+	options.DocsPerPayloadBlock = 1
+	options.Compress = false
+	b := must(NewBuilder(options))
+	for doc := range docs {
+		if _, err := b.AddDocument([]byte(strconv.Itoa(doc))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for doc := range docs {
+		if err := b.AddPosting([]byte("all"), doc, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta := must((&Metadata{TokenizerID: "identity"}).Encode())
+	return must(b.Finish(meta))
+}
+
+func TestAResidentSetThatFitsTheOpeningReadCostsThatReadAlone(t *testing.T) {
+	// 160 KB of payload offsets: past 64 KiB, within the 256 KiB every reader
+	// asks for first.
+	source := &countingSource{Source: BytesSource(oneDocumentABlock(t, 20_000))}
+	must(Open(context.Background(), source))
+	if source.reads != 1 {
+		t.Fatalf("%d reads", source.reads)
+	}
+}
+
+func TestAResidentSetOfMegabytesCostsOneReadMore(t *testing.T) {
+	// 9.6 MB of payload offsets, read in one span after the opening read,
+	// however wide.
+	source := &countingSource{Source: BytesSource(oneDocumentABlock(t, 1_200_000))}
+	must(Open(context.Background(), source))
+	if source.reads != 2 {
+		t.Fatalf("%d reads", source.reads)
+	}
+}
+
 func TestReadsADeflatedFile(t *testing.T) {
 	// The fixtures the other implementations reproduce byte for byte are
 	// stored raw, so without this decompression is never exercised.

@@ -12,7 +12,8 @@ from unittest import mock
 
 from support import FIXTURES, BytesSource, fixture_bytes, fixture_source
 
-from mokuji import Builder, MokujiCollection, MokujiError, MokujiIndex, encode_cbor
+from mokuji import Builder, MokujiCollection, MokujiError, MokujiIndex, WriteOptions, encode_cbor
+from mokuji import Metadata as Meta
 
 
 class CountingSource(BytesSource):
@@ -160,7 +161,34 @@ class Metadata(unittest.TestCase):
         self.assertTrue(any(i >= 0x8000 for i in extra.sections))
 
 
+def one_document_a_block(docs):
+    """A file of `docs` documents, one to a payload block, so that its payload
+    offsets, which are resident, take 8 bytes a document."""
+    # Raw: a million blocks deflated one by one would make this slow for
+    # nothing it asks about.
+    builder = Builder(WriteOptions(docs_per_payload_block=1, compress=False))
+    for doc in range(docs):
+        builder.add_document(str(doc).encode())
+    for doc in range(docs):
+        builder.add_posting(b"all", doc)
+    return builder.finish(Meta(sources=[], tokenizer_id="identity").encode())
+
+
 class Reads(unittest.TestCase):
+    def test_a_resident_set_that_fits_the_opening_read_costs_that_read_alone(self):
+        # 160 KB of payload offsets: past 64 KiB, within the 256 KiB every
+        # reader asks for first.
+        source = CountingSource(one_document_a_block(20_000))
+        MokujiIndex.open(source)
+        self.assertEqual(source.reads, 1)
+
+    def test_a_resident_set_of_megabytes_costs_one_read_more(self):
+        # 9.6 MB of payload offsets, read in one span after the opening read,
+        # however wide.
+        source = CountingSource(one_document_a_block(1_200_000))
+        MokujiIndex.open(source)
+        self.assertEqual(source.reads, 2)
+
     def test_opening_costs_one_read(self):
         source = CountingSource(fixture_bytes("tiny"))
         index = MokujiIndex.open(source)
