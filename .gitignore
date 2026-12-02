@@ -5,8 +5,9 @@
 *.mokuji
 !conformance/fixtures/*.mokuji
 !conformance/fixtures/malformed/*.mokuji
-# The landing page's own files, built in demo/aozora and demo/routing.
+# The landing page's own files, built in demo/aozora, demo/classics and demo/routing.
 !site/aozora.mokuji
+!site/classics.mokuji
 !site/roads-ch.mokuji
 .DS_Store
 

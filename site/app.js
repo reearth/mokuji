@@ -1,10 +1,11 @@
 // The landing page's live parts. Every query here is answered in this page,
 // by mokuji reading .mokuji files with range requests: Whereabouts' on its
-// object storage, and demo/aozora's and demo/routing's beside this page. The only other request is
-// /v1/datasets, once, to learn Whereabouts' files' current URLs.
+// object storage, and the demos' beside this page. The only other request
+// is /v1/datasets, once, to learn Whereabouts' files' current URLs.
 //
 // The files are Re:Earth Whereabouts' (https://whereabouts.reearth.land), but
-// for the full text of 青空文庫 and routing's roads, the demos', beside this page. Whereabouts' are
+// for the full text of books (demo/classics', demo/aozora's) and routing's
+// roads (demo/routing's), beside this page. Whereabouts' are
 // asked with mokuji's lookupPrefix and locate, as Whereabouts asks them; the
 // Japanese readings of what is typed (a postal code's separators, `1-9-1` as
 // `1丁目9-1`) and the names of a 町丁目 are Whereabouts', in @reearth/whereabouts, and
@@ -111,9 +112,10 @@ async function files() {
         return book;
       };
       const aozora = new Book(AOZORA);
-      aozora.search = {};
+      const classics = new Book(CLASSICS);
       return {
         aozora,
+        classics,
         address: url("jp-address", "segment"),
         fuzzy: url("jp-address", "fuzzy"),
         postal: url("jp-postal", "segment"),
@@ -369,18 +371,29 @@ async function answerWorld(q, f, limit) {
   };
 }
 
-// --- answering: 青空文庫 ---------------------------------------------------------
+// --- answering: books -----------------------------------------------------------
 
-// demo/aozora's file: the works of nine authors in 青空文庫, a passage of
-// about 400 characters a document, by bigrams, ranked by BM25.
+// The full text of books, a passage a document, by the bigram tokenizer
+// (which takes a word of ASCII whole), ranked by BM25: in English,
+// demo/classics' file, English classics from Standard Ebooks; in Japanese,
+// demo/aozora's, works in 青空文庫. Each page searches the books in its own
+// language.
+const CLASSICS = new URL("./classics.mokuji", import.meta.url).href;
 const AOZORA = new URL("./aozora.mokuji", import.meta.url).href;
+const library = (f) => (lang() === "ja" ? f.aozora : f.classics);
+/** A passage's book, as each file's payload names it. */
+const bookPage = (p) => p.u ?? `https://www.aozora.gr.jp/cards/${p.c}/card${p.w}.html`;
 
-/** A passage's few dozen characters around the first place the query is
- * found, with every place marked: the query as typed, or failing that each
- * pair of its characters, as the index matched them. Both are compared as
- * the index compares them, after NFKC and in lower case, a character at a
- * time, so a place found is a place in the passage as written. */
-function snippet(passage, q) {
+/** A passage's few lines around the first place the query is found, with
+ * every place marked: the query as typed, or failing that each of its
+ * terms, as the bigram tokenizer makes them (TOKENIZERS.md: a run of letters
+ * and digits, split where ASCII meets CJK; a piece all ASCII is one term,
+ * any other its pairs of characters). Both are compared as the index
+ * compares them, after NFKC and in lower case, a character at a time, so a
+ * place found is a place in the passage as written; an ASCII term only
+ * where it is a whole one. `width` is the characters shown; `spaced`, that
+ * words are, so the ends come at a space and not in a word. */
+function snippet(passage, q, { width, spaced }) {
   const chars = Array.from(passage.replace(/\n/g, " "));
   const fold = (c) => c.normalize("NFKC").toLowerCase();
   let plain = "";
@@ -391,13 +404,40 @@ function snippet(passage, q) {
     for (let k = 0; k < f.length; k++) from.push(i);
   });
   from.push(chars.length);
-  const want = fold(q);
-  const whole = want.length > 0 && plain.includes(want);
-  const w = Array.from(want);
-  const needles = whole ? [want] : w.length < 2 ? w : w.slice(0, -1).map((c, i) => c + w[i + 1]);
-  const marks = [];
-  for (const n of needles) {
-    for (let at = plain.indexOf(n); at >= 0; at = plain.indexOf(n, at + 1)) marks.push([from[at], from[at + n.length - 1] + 1]);
+  // The letters a term is made of, and of those, CJK, which a term of ASCII
+  // ends against.
+  const word = /[\p{Alphabetic}\p{N}]/u;
+  const cjk = /[\u1100-\u11ff\u3000-\u30ff\u3130-\u318f\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\u{20000}-\u{3ffff}]/u;
+  const joins = (c) => c !== "" && word.test(c) && !cjk.test(c);
+  const ascii = /^[\x00-\x7f]+$/;
+  /** Where plain has n: [start, end) in the passage's characters; if
+   * bounded, only where n is not part of a longer term. */
+  const places = (n, bounded) => {
+    const out = [];
+    for (let at = plain.indexOf(n); at >= 0; at = plain.indexOf(n, at + 1)) {
+      const end = at + n.length;
+      if (bounded && ((word.test(n[0]) && joins(plain[at - 1] ?? "")) || (word.test(n.at(-1)) && joins(plain[end] ?? ""))))
+        continue;
+      out.push([from[at], from[end - 1] + 1]);
+    }
+    return out;
+  };
+  const want = fold(q).trim();
+  let marks = want ? places(want, ascii.test(want)) : [];
+  const whole = marks.length > 0;
+  if (!whole) {
+    // Split where ASCII meets CJK, as a run of CJK and a run of the rest
+    // (which also splits a letter like ü from CJK, as the tokenizer does not:
+    // a term that rare letters next to kanji would make goes unmarked).
+    const runs = new RegExp(`${cjk.source}+|(?:(?!${cjk.source}).)+`, "gu");
+    for (const piece of want.split(/[^\p{Alphabetic}\p{N}]+/u)) {
+      for (const run of piece.match(runs) ?? []) {
+        const c = Array.from(run);
+        const whole = ascii.test(run);
+        const terms = whole || c.length < 2 ? [run] : c.slice(0, -1).map((x, i) => x + c[i + 1]);
+        for (const term of terms) marks.push(...places(term, whole));
+      }
+    }
   }
   marks.sort((x, y) => x[0] - y[0]);
   // Pairs overlap (ほん, んと, とう): one mark for each run of them.
@@ -407,8 +447,17 @@ function snippet(passage, q) {
       marks.splice(i, 1);
     } else i++;
   }
-  const start = Math.max(0, (marks[0]?.[0] ?? 0) - 24);
-  const end = Math.min(chars.length, start + 96);
+  let start = Math.max(0, (marks[0]?.[0] ?? 0) - Math.round(width / 4));
+  let end = Math.min(chars.length, start + width);
+  const space = (i) => chars[i] === " ";
+  if (spaced && start > 0 && !space(start - 1)) {
+    const next = chars.indexOf(" ", start);
+    if (next >= 0 && next < (marks[0]?.[0] ?? end)) start = next + 1;
+  }
+  if (spaced && end < chars.length && !space(end)) {
+    const back = chars.lastIndexOf(" ", end);
+    if (back > start + width / 2) end = back;
+  }
   const text = (i, j) => escape(chars.slice(i, j).join(""));
   let out = start > 0 ? "…" : "";
   let at = start;
@@ -422,22 +471,24 @@ function snippet(passage, q) {
 }
 
 async function answerText(q, f, limit) {
-  await f.aozora.open();
-  const found = await f.aozora.index.search(q, { limit: Math.min(limit, 6) });
+  const book = library(f);
+  await book.open();
+  const found = await book.index.search(q, { limit: Math.min(limit, 6) });
   const rows = found.results.map((r) => {
     const p = JSON.parse(r.payload);
-    const s = snippet(p.p, q);
+    // About three lines of the column, in either script.
+    const s = snippet(p.p, q, book === f.aozora ? { width: 96, spaced: false } : { width: 200, spaced: true });
     return {
       entry: p.t,
       small: p.a,
-      href: `https://www.aozora.gr.jp/cards/${p.c}/card${p.w}.html`,
+      href: bookPage(p),
       locator: `§${p.n}`,
       match: s.whole ? "" : "≈",
       snippet: s.html,
     };
   });
   return {
-    used: [f.aozora],
+    used: [book],
     rows,
     note: found.matched
       ? t(
@@ -445,10 +496,10 @@ async function answerText(q, f, limit) {
           `一致した節は ${found.matched.toLocaleString()} 件、BM25 で上位 ${rows.length} 件。`,
         ) +
         (rows.some((r) => r.match)
-          ? t(" ≈: the passage has every pair of its characters, but not the words as typed.", "≈ は、2文字ずつの組をすべて含むが、打ったとおりの並びはない節。")
+          ? t(" ≈: the passage has every word, but not as typed.", "≈ は、2文字ずつの組をすべて含むが、打ったとおりの並びはない節。")
           : "")
       : t("No passage matches.", "一致する節はありません。"),
-    code: `const index = await MokujiIndex.open("${f.aozora.source.url}");\nawait index.search(${JSON.stringify(q)}, { limit: ${Math.min(limit, 6)} });`,
+    code: `const index = await MokujiIndex.open("${book.source.url}");\nawait index.search(${JSON.stringify(q)}, { limit: ${Math.min(limit, 6)} });`,
   };
 }
 
@@ -462,10 +513,14 @@ const MODES = {
     examples: ["東京都千代田区丸の内", "100-0005", "和光市", "大阪市北区梅田"],
   },
   text: {
-    open: (f) => [f.aozora],
+    open: (f) => [library(f)],
     answer: answerText,
-    placeholder: () => t("Words from a Japanese novel", "小説の一節"),
-    examples: ["メロスは激怒した", "銀河鉄道", "恥の多い生涯", "檸檬", "月夜"],
+    placeholder: () => t("Words from a classic", "小説の一節"),
+    get examples() {
+      return lang() === "ja"
+        ? ["メロスは激怒した", "銀河鉄道", "恥の多い生涯", "檸檬", "月夜"]
+        : ["call me ishmael", "elementary", "baker street", "curiouser and curiouser", "a truth universally acknowledged"];
+    },
   },
   world: {
     open: (f) => [f.planet],

@@ -8,7 +8,7 @@ published site: the page at `/` in English, and at `/ja/` in Japanese.
 python3 site/build.py _site && python3 -m http.server -d _site
 ```
 
-The 青空文庫 tab and routing read their files from this server by range
+The full-text tab and routing read their files from this server by range
 requests, which `python3 -m http.server` does not answer: they say the
 server answered 200. Serve `_site` with a server that does to try them.
 
@@ -29,8 +29,10 @@ searching anyway.
   shows what it cost: the reads, the bytes, the time, and the requests
   themselves. Nothing on the page is a recording or a mock. Two searches
   are the exception to whose files, and read the demos' served beside the
-  page; rebuild each there and copy it in. The hero's 青空文庫 tab reads
-  `aozora.mokuji`, demo/aozora's passages, and credits 青空文庫. Routing,
+  page; rebuild each there and copy it in. The hero's full-text tab reads
+  books in the page's language: on the English page `classics.mokuji`,
+  demo/classics' passages, crediting Standard Ebooks, and on the Japanese
+  page `aozora.mokuji`, demo/aozora's, crediting 青空文庫. Routing,
   on the map beside reverse geocoding, reads `roads-ch.mokuji`,
   demo/routing's contraction hierarchies over Overture's roads around
   和光市, whose roads are credited, with ODbL, wherever they are drawn.

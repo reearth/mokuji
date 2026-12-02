@@ -1,8 +1,9 @@
 # The full text of 青空文庫
 
 `../documents` searches a specification; this searches literature, a
-library's worth of it, and is the file the landing page searches live, in
-its 青空文庫 tab. After a rebuild, `cp aozora.mokuji ../../site/`. The
+library's worth of it, and is the file the Japanese landing page searches
+live, in its full-text tab (the English page searches
+[`../classics`](../classics)). After a rebuild, `cp aozora.mokuji ../../site/`. The
 works of nine authors in 青空文庫 (Aozora Bunko), out of copyright: 夏目漱石,
 森鴎外, 樋口一葉, 芥川竜之介, 宮沢賢治, 梶井基次郎, 太宰治, 中島敦 and 新美南吉.
 

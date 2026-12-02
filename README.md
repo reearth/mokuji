@@ -180,7 +180,9 @@ All three are reproducible: [demo/addresses](demo/addresses),
 works of nine authors in 青空文庫, 24,659 passages of about 400 characters in a
 28.7 MB file, and the landing page searches it live. `メロスは激怒した` finds
 the two passages that have its every pair of characters in **14 reads** and
-60 KB.
+60 KB. [demo/classics](demo/classics) is the same in English, for the English
+page: 103 books from Standard Ebooks, 62,471 passages, 35.9 MB, where `call me
+ishmael` reads 8 times and 52 KB.
 
 [demo/postal](demo/postal) is a fourth arrangement rather than a fourth shape:
 postal codes and addresses in **one** dictionary, answering in both directions,
