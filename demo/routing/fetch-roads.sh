@@ -8,9 +8,9 @@
 # The box is graph.py's BBOX; change both together.
 #
 # One line a segment: its class, the connectors along it (where it meets
-# other segments, as a fraction of its length) and its points. Only the
-# classes of road a car takes are kept, without service roads; access
-# restrictions are not read.
+# other segments, as a fraction of its length), its access restrictions
+# (graph.py reads the one-way streets from them) and its points. Only the
+# classes of road a car takes are kept, without service roads.
 #
 # Overture's transportation theme is derived from OpenStreetMap and published
 # under ODbL 1.0: © OpenStreetMap contributors, Overture Maps Foundation.
@@ -38,6 +38,7 @@ COPY (
   SELECT
     class,
     connectors AS c,
+    access_restrictions AS a,
     ST_AsGeoJSON(geometry)::JSON -> 'coordinates' AS g
   FROM read_parquet('${URI}*', hive_partitioning = 1)
   WHERE subtype = 'road'

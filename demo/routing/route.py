@@ -4,6 +4,7 @@ a cell at a time, and check it against Dijkstra over the whole graph.
 
     python3 route.py roads.mokuji 139.6123 35.7881 139.7209 35.7778
     python3 route.py roads.mokuji --table
+    python3 route.py roads.mokuji --sample 60
 
 Only two kinds of read touch the file after it is opened:
 
@@ -13,7 +14,8 @@ Only two kinds of read touch the file after it is opened:
 2. A* over the vertices. When an edge that would improve on the best time
    known leads into a cell not read yet, that cell's payload is read by its
    document ID, which the edge's key carries. With `--ring`, the cells around
-   the one the search is in come in the same round.
+   the one the search is in come in the same round; with `--levels` too,
+   only around street cells near the ends.
 
 With `--levels`, the search takes streets only within `--near` km (1.5) of either
 end, and further out only the main roads, from their own cells a precision
@@ -29,12 +31,13 @@ import argparse
 import heapq
 import json
 import pathlib
+import random
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "python"))
-from graph import FASTEST_KMH, PRECISION, cell_size, cells_of, geohash, load, metres  # noqa: E402
+from graph import BBOX, FASTEST_KMH, PRECISION, cell_size, cells_of, geohash, load, metres  # noqa: E402
 from mokuji import MokujiIndex  # noqa: E402
 
 
@@ -116,6 +119,9 @@ class Roads:
                 continue
             self.load([other // 65536 for other, _ in better], cell["r"] if ring else ())
             for other, ng in better:
+                # Two edges to one vertex: only the quicker counts.
+                if ng >= best.get(other, float("inf")):
+                    continue
                 best[other] = ng
                 prev[other] = key
                 heapq.heappush(heap, (ng + bound(other), ng, other))
@@ -126,7 +132,7 @@ class Roads:
             path.append(prev[path[-1]])
         return {"from": a, "to": b, "tenths": best[b], "path": path[::-1]}
 
-    def route_levels(self, start, end, near_km=1.5):
+    def route_levels(self, start, end, near_km=1.5, ring=False):
         """As route, with streets only near the ends (see the top). The
         landing page (site/app.js, Roads.route) runs this in the browser;
         change the two together."""
@@ -160,10 +166,15 @@ class Roads:
             if key == b:
                 break
             moves = []
+            around = ()
             if near(key):
                 self.load([key // 65536])
                 cell = self.cells[key // 65536]
                 moves = [(other, g + t, None) for other, t in cell["out"].get(key % 65536, ())]
+                # With the ring, a street cell's neighbours come with the
+                # cells its moves land in, as in route.
+                if ring:
+                    around = cell["r"]
             else:
                 if key not in main_key:
                     # Reached by a street: on a main road, if its cell says so.
@@ -180,8 +191,11 @@ class Roads:
                 continue
             # The cells the moves land in, for their points: the streets' for
             # a street, the main roads' for a main road.
-            self.load([(other if other_main is None else other_main) // 65536 for other, _, other_main in moves])
+            self.load([(other if other_main is None else other_main) // 65536 for other, _, other_main in moves], around)
             for other, ng, other_main in moves:
+                # Two edges to one vertex: only the quicker counts.
+                if ng >= best.get(other, float("inf")):
+                    continue
                 if other_main is None:
                     pos[other] = self.point(other)
                 else:
@@ -194,7 +208,10 @@ class Roads:
                 heapq.heappush(heap, (ng + bound(other), ng, other))
         if b not in best:
             return None
-        return {"from": a, "to": b, "tenths": best[b]}
+        path = [b]
+        while path[-1] in prev:
+            path.append(prev[path[-1]])
+        return {"from": a, "to": b, "tenths": best[b], "line": [pos[k] for k in path[::-1]]}
 
 
 # Stations in the box, for routes of growing length from 和光市.
@@ -215,7 +232,6 @@ def dijkstra(points, edges, key, a, b):
     adj = {}
     for x, y, t, _ in edges:
         adj.setdefault(x, []).append((y, t))
-        adj.setdefault(y, []).append((x, t))
     best = {vertex[a]: 0}
     heap = [(0, vertex[a])]
     while heap:
@@ -234,7 +250,10 @@ def dijkstra(points, edges, key, a, b):
 def run(path, start, end, how, check, near_km=1.5):
     roads = Roads(path)
     opened = roads.index.stats.bytes
-    found = roads.route_levels(start, end, near_km) if how == "levels" else roads.route(start, end, how == "ring")
+    if how.startswith("levels"):
+        found = roads.route_levels(start, end, near_km, ring=how == "levels-ring")
+    else:
+        found = roads.route(start, end, how == "ring")
     stats = roads.index.stats
     row = {
         "km": metres(*start, *end) / 1000,
@@ -255,34 +274,60 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("index")
     parser.add_argument("coords", nargs="*", type=float, help="lon lat lon lat")
-    parser.add_argument("--ring", action="store_true", help="read the cells around each cell in the same round")
+    parser.add_argument("--ring", action="store_true", help="read the cells around each street cell in the same round")
     parser.add_argument("--levels", action="store_true", help="streets near the ends, main roads further out")
     parser.add_argument("--near", type=float, default=1.5, help="with --levels, km from either end within which streets are taken")
-    parser.add_argument("--table", action="store_true", help="routes of growing length, both ways of reading")
+    parser.add_argument("--sample", type=int, default=0, help="this many random routes, with levels and the ring against the quickest")
+    parser.add_argument("--table", action="store_true", help="routes of growing length, each way of reading")
     parser.add_argument("--segments", default=str(HERE / "segments.jsonl"), help="as given to graph.py, for the check")
     args = parser.parse_args()
     points, edges = load(args.segments)
     check = (points, edges, cells_of(points, edges)[2])
 
     if args.table:
-        print("| Route | Straight line | Quickest | Cells only: rounds, cells, KB | With the ring | With levels | Levels' route |")
-        print("|---|---|---|---|---|---|---|")
+        print("| Route | Straight line | Quickest | Cells only: rounds, cells, KB | With the ring | With levels | Levels and the ring | Levels' route |")
+        print("|---|---|---|---|---|---|---|---|")
         for a, b in TABLE:
             start, end = STATIONS[a], STATIONS[b]
-            plain, ring, levels = (run(args.index, start, end, how, check, args.near) for how in ("plain", "ring", "levels"))
+            plain, ring, levels, both = (
+                run(args.index, start, end, how, check, args.near) for how in ("plain", "ring", "levels", "levels-ring")
+            )
+            assert both["minutes"] == levels["minutes"] or both["found"] != levels["found"], (levels, both)
             # A* with a bound that never overestimates finds the quickest.
             for r in (plain, ring):
                 assert abs(r["minutes"] - r["dijkstra_minutes"]) < 1e-9, r
             cost = lambda r: f"{r['rounds']}, {r['cells']}, {r['kb']:.0f}"
             slower = (levels["minutes"] / plain["minutes"] - 1) * 100
-            print(f"| {a} → {b} | {plain['km']:.1f} km | {plain['minutes']:.1f} min | {cost(plain)} | {cost(ring)} | {cost(levels)} | "
+            print(f"| {a} → {b} | {plain['km']:.1f} km | {plain['minutes']:.1f} min | {cost(plain)} | {cost(ring)} | {cost(levels)} | {cost(both)} | "
                   f"{levels['minutes']:.1f} min{f' (+{slower:.1f}%)' if slower > 0.05 else ''} |")
         print(f"\nOpening the file read {plain['opened_kb']:.0f} KB, not counted above.")
         return
 
+    if args.sample:
+        # Pairs of points drawn at random in the box, the same at every run:
+        # how much slower the route with levels and the ring is than the quickest.
+        rng = random.Random(3)
+        x0, y0, x1, y1 = BBOX
+        roads = Roads(args.index)
+        slower = []
+        for _ in range(args.sample):
+            start = (rng.uniform(x0 + 0.02, x1 - 0.02), rng.uniform(y0 + 0.02, y1 - 0.02))
+            end = (rng.uniform(x0 + 0.02, x1 - 0.02), rng.uniform(y0 + 0.02, y1 - 0.02))
+            roads.cells, roads.rounds = {}, 0
+            levels = roads.route_levels(start, end, args.near, ring=True)
+            roads.cells, roads.rounds = {}, 0
+            quickest = roads.route(start, end)
+            if levels and quickest:
+                slower.append(levels["tenths"] / quickest["tenths"] - 1)
+        n = len(slower)
+        print(f"{n} routes found of {args.sample}: {sum(x < 1e-9 for x in slower)} the quickest, "
+              f"{sum(1e-9 <= x <= 0.01 for x in slower)} up to 1% slower, {sum(0.01 < x <= 0.1 for x in slower)} up to 10%, "
+              f"{sum(x > 0.1 for x in slower)} more, at most {max(slower) * 100:.1f}%")
+        return
+
     if len(args.coords) != 4:
         parser.error("give lon lat lon lat, or --table")
-    how = "levels" if args.levels else "ring" if args.ring else "plain"
+    how = ("levels-ring" if args.ring else "levels") if args.levels else "ring" if args.ring else "plain"
     row = run(args.index, tuple(args.coords[:2]), tuple(args.coords[2:]), how, check, args.near)
     print(json.dumps(row, indent=1))
 

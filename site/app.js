@@ -398,14 +398,14 @@ function defaultMode() {
 }
 
 function orderTabs() {
-  const modes = document.querySelector(".modes");
+  const modes = document.querySelector("#hero-search .modes");
   const order = lang() === "ja" ? ["jp", "world"] : ["world", "jp"];
   for (const m of order) modes.append(modes.querySelector(`[data-mode="${m}"]`));
 }
 
 async function setMode(mode) {
   hero.mode = mode;
-  document.querySelectorAll(".modes button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.mode === mode)));
+  document.querySelectorAll("#hero-search .modes button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.mode === mode)));
   const m = MODES[mode];
   $("q").placeholder = m.placeholder();
   $("examples").innerHTML = m.examples.map((e) => `<button type="button">${escape(e)}</button>`).join("");
@@ -559,7 +559,7 @@ async function startHero() {
   await setMode(defaultMode());
   demo();
 
-  document.querySelector(".modes").addEventListener("click", async (e) => {
+  document.querySelector("#hero-search .modes").addEventListener("click", async (e) => {
     const b = e.target.closest("button[data-mode]");
     if (!b || b.dataset.mode === hero.mode) return;
     stopDemo();
@@ -707,7 +707,7 @@ function addLayers(map) {
 
 // demo/routing's file: Overture's roads around 和光市, a geohash cell a
 // document. What this reads and how mirrors demo/routing/route.py's
-// route_levels; change the two together. The constants are graph.py's,
+// route_levels, with ring=True; change the two together. The constants are graph.py's,
 // which the file's attrs confirm.
 const ROADS = new URL("./roads.mokuji", import.meta.url).href;
 const ROADS_BOX = [139.52, 35.71, 139.73, 35.86];
@@ -804,10 +804,11 @@ class Roads {
     this.onRound = onRound;
   }
 
-  /** Reads the cells of `docs` not read yet, in one round; none if all are. */
-  async load(docs) {
-    const want = [...new Set(docs.filter((d) => d !== null && !this.cells.has(d)))].sort((a, b) => a - b);
-    if (!want.length) return;
+  /** Reads the cells of `docs` not read yet, and with them those of
+   * `extra`, in one round; none if `docs` are all read. */
+  async load(docs, extra = []) {
+    if (docs.every((d) => d === null || this.cells.has(d))) return;
+    const want = [...new Set([...docs, ...extra].filter((d) => d !== null && !this.cells.has(d)))].sort((a, b) => a - b);
     this.rounds += 1;
     const texts = await this.index.payloadSpan(want);
     want.forEach((d, i) => {
@@ -859,7 +860,8 @@ class Roads {
     return best?.[1] ?? null;
   }
 
-  /** Streets near the ends, main roads further out, as route.py --levels. */
+  /** Streets near the ends, main roads further out, and a street cell's
+   * neighbours read with it: route.py --levels --ring. */
   async route(start, end) {
     const [aroundA, aroundB] = [await this.docsAround(start), await this.docsAround(end)];
     await this.load([...aroundA, ...aroundB]);
@@ -887,9 +889,12 @@ class Roads {
       if (g > best.get(key)) continue;
       if (key === b) break;
       let moves;
+      let around = [];
       if (near(key)) {
         await this.load([doc(key)]);
-        moves = (this.cells.get(doc(key)).out.get(slot(key)) ?? []).map(([other, t]) => [other, g + t, null]);
+        const cell = this.cells.get(doc(key));
+        moves = (cell.out.get(slot(key)) ?? []).map(([other, t]) => [other, g + t, null]);
+        around = cell.r;
       } else {
         if (!mainKey.has(key)) {
           // Reached by a street: on a main road, if its cell says so.
@@ -905,8 +910,13 @@ class Roads {
       if (!moves.length) continue;
       // The cells the moves land in, for their points: the streets' for a
       // street, the main roads' for a main road.
-      await this.load(moves.map(([other, , otherMain]) => doc(otherMain ?? other)));
+      await this.load(
+        moves.map(([other, , otherMain]) => doc(otherMain ?? other)),
+        around,
+      );
       for (const [other, ng, otherMain] of moves) {
+        // Two edges to one vertex: only the quicker counts.
+        if (ng >= (best.get(other) ?? Infinity)) continue;
         if (otherMain === null) pos.set(other, this.point(other));
         else {
           mainKey.set(other, otherMain);

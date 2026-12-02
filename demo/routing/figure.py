@@ -17,7 +17,7 @@ import math
 import pathlib
 import re
 
-from graph import MAIN, cell_size, geohash, stretches
+from graph import MAIN, cell_size, closed, geohash, stretches
 from route import STATIONS, Roads
 
 FROM, TO = "和光市", "成増"
@@ -112,10 +112,14 @@ def main():
             ys = [y for _, y in seg["g"]]
             if min(xs) <= x1 and max(xs) >= x0 and min(ys) <= y1 and max(ys) >= y0:
                 (mains if seg["class"] in MAIN else streets).append(seg["g"])
-                for _, pa, _, pb, _, stretch in stretches(seg):
+                for _, pa, _, pb, _, stretch, (lo, hi) in stretches(seg):
                     ends = (round(pa[0], 6), round(pa[1], 6)), (round(pb[0], 6), round(pb[1], 6))
-                    lines.setdefault(ends, stretch)
-                    lines.setdefault(ends[::-1], stretch[::-1])
+                    # Each way it may be driven, as graph.py keeps it.
+                    shut = closed(seg.get("a"), lo, hi)
+                    if "forward" not in shut:
+                        lines.setdefault(ends, stretch)
+                    if "backward" not in shut:
+                        lines.setdefault(ends[::-1], stretch[::-1])
     route = [roads.point(found["path"][0])]
     for a, b in zip(found["path"], found["path"][1:]):
         pa, pb = roads.point(a), roads.point(b)
