@@ -1486,7 +1486,7 @@ it.
 
 ## Appendix B. A worked example
 
-`conformance/fixtures/tiny.mokuji` is 863 bytes and indexes four documents:
+`conformance/fixtures/tiny.mokuji` is 930 bytes and indexes four documents:
 
 ```
 tokyo chiyoda    35.694,139.754
@@ -1499,99 +1499,144 @@ Its full annotated hex dump is in `conformance/fixtures/tiny.hex`, and
 `dict.mokuji` alongside it is the same walk for a dictionary index — postings
 implied throughout, payload stored as delta-coded integers. The fixture
 is stored raw, so that it can be read against §5 by hand. What follows walks one
-query through it, `chuo`.
+query through it, `chuo`, and then the others the conformance cases ask of it.
 
 **Header**, at offset 0:
 
 ```
-00000000  4d 4f 4b 55 4a 49 00 00 00 01 0e 00 09 00 00 00  |MOKUJI..........|
+00000000  4d 4f 4b 55 4a 49 00 00 00 01 0e 00 0a 00 00 00  |MOKUJI..........|
 00000010  04 00 00 00 00 00 00 00 08 00 00 00 00 00 00 00  |................|
-00000020  40 00 00 00 00 00 00 00 d8 00 00 00 00 00 00 00  |@...............|
+00000020  40 00 00 00 00 00 00 00 f0 00 00 00 00 00 00 00  |@...............|
 ```
 
 Magic `MOKUJI` and two zero bytes; version 0.1; flags `0x000e`, so
-`HAS_PAYLOAD`, `HAS_FREQS` and `HAS_POSITIONS`; nine sections; four documents
-totalling eight tokens; the section table is 0xd8 bytes at offset 0x40.
+`HAS_PAYLOAD`, `HAS_FREQS` and `HAS_POSITIONS`; ten sections; four documents
+totalling eight tokens; the section table is 0xf0 bytes at offset 0x40.
 
-**Term index** (`0x0010`), at offset 600:
+**Section table**, 24 bytes a section, in ID order:
+
+| ID | Section | Offset | Length |
+|---|---|---|---|
+| `0x0001` | metadata | 304 | 337 |
+| `0x0002` | digest | 641 | 33 |
+| `0x0010` | term index | 674 | 27 |
+| `0x0011` | term blocks | 787 | 81 |
+| `0x0012` | term block offsets | 701 | 32 |
+| `0x0020` | postings | 771 | 4 |
+| `0x0030` | payload | 868 | 62 |
+| `0x0031` | payload offsets | 733 | 36 |
+| `0x0032` | document lengths | 769 | 2 |
+| `0x0060` | positions | 775 | 12 |
+
+Everything from 0 to 771 is the resident set (§4), so an opening read that
+asks for more than the file holds gets all of it at once, and none of the rest
+is read until a query asks.
+
+**Metadata** (`0x0001`), 337 bytes of CBOR: the source corpus and its hash, the
+generator and its parameters, the tokenizer `space-split`, generation 1.
+
+**Digest** (`0x0002`), at 641: algorithm 1, then the SHA-256 of header bytes 8
+to 31 and every other section (§5.9).
+
+**Term index** (`0x0010`), at 674:
 
 ```
-00000258  03 00 00 00 00 07 63 68 69 79 6f 64 61 00 05 6f  |......chiyoda..o|
-00000268  73 61 6b 61 00 05 74 6f 6b 79 6f                 |saka..tokyo|
+000002a2  03 00 00 00 00 07 63 68 69 79 6f 64 61 00 05 6f  |......chiyoda..o|
+000002b2  73 61 6b 61 00 05 74 6f 6b 79 6f                 |saka..tokyo|
 ```
 
 Three blocks, then three front-coded keys: `chiyoda`, `osaka`, `tokyo`, each
 with `shared_len` zero because they share no prefix. The greatest key not
 exceeding `chuo` is `chiyoda`, so block 0 is the only block that can hold it.
 
-**Term block offsets** (`0x0012`), at 627: block 0 spans `0x2d8..0x2f3`.
+**Term block offsets** (`0x0012`), at 701: blocks start at 787, 818 and 852,
+and the last ends at 868. Block 0 spans `0x313..0x332`.
 
-**Term block 0**, at 728, 27 bytes:
+**Term block 0**, at 787, 31 bytes:
 
 ```
-000002d8  02 00 00 07 63 68 69 79 6f 64 61 01 b9 05 00 cc  |....chiyoda.....|
-000002e8  05 02 02 02 75 6f 02 00 05 02 04                 |....uo.....|
+00000313  02 00 00 07 63 68 69 79 6f 64 61 01 83 06 00 87  |....chiyoda.....|
+00000323  06 02 02 02 75 6f 02 00 01 00 01 00 00 02 04     |....uo.........|
 ```
 
 Two entries, first term ID 0. Each carries two more fields than it would
 otherwise, because `HAS_POSITIONS` is set.
 
 Entry 0: `shared_len` 0, `suffix_len` 7, `chiyoda`; `doc_freq` 1;
-`postings_offset` `b9 05`, the first entry so absolute — 0x39 plus 5 shifted by
-seven is 697; `postings_len` **0**, so this term's postings are implied
-(§5.3.4); `positions_offset` `cc 05`, again absolute, 716; `positions_len` 2.
+`postings_offset` `83 06`, the first entry so absolute — 3 plus 6 shifted by
+seven is 771; `postings_len` **0**, so this term's postings are implied
+(§5.3.4): document 0, its own term ID; `positions_offset` `87 06`, again
+absolute, 775; `positions_len` 2.
 
 Entry 1: `shared_len` 2, `suffix_len` 2, `uo`; `doc_freq` 2; postings offset
-delta 0, because the entry before it consumed no bytes, so 697 again;
-`postings_len` 5; positions offset delta 2, so 718; `positions_len` 4.
+delta 0, so 771 again; `postings_len` **1**, so its postings follow in the
+entry itself (§5.3.4). The documents are `00 01`: the first is the zigzag of
+its distance from the document expected, one past entry 0's document 0, so
+1 + 0 = 1; the second is a gap less one, so 1 + 1 + 1 = 3. The frequencies are
+`00 00`, each one less than 1. Then positions offset delta 2, so 777, and
+`positions_len` 4.
 
-**Postings** for `chuo`, at 697, 5 bytes:
+No postings run is read for `chuo`, and none for `chiyoda`.
 
-```
-000002b9  00 02 01 03 00                                   |.....|
-```
-
-Codec 0; two documents. The document group has `bit_width` 1 and one byte,
-`0x03`, which is the bits `1, 1`. The first value is a document ID and the rest
-are gaps less one, so the documents are 1 and 1 + 1 + 1 = 3. The frequency
-group has `bit_width` 0 and therefore no bytes at all: every frequency is 1,
-stored as 0.
-
-**Positions** for `chuo`, at 718, 4 bytes:
+**Positions** for `chuo`, at 777, 4 bytes:
 
 ```
-000002ce  01 01 01 01                                      |....|
+00000309  01 01 01 01                                      |....|
 ```
 
 Two documents, one occurrence each, so two groups of one value. Each is
 `bit_width` 1 and one byte holding `1`: `chuo` is the second word of both
 documents, at position 1.
 
-**Document lengths** (`0x0032`), at 695, two bytes:
+**Payload offsets** (`0x0031`), at 733:
 
 ```
-000002b7  02 aa                                            |..|
+000002dd  00 00 00 00 02 00 00 00 02 00 00 00 64 03 00 00  |............d...|
+000002ed  00 00 00 00 83 03 00 00 00 00 00 00 a2 03 00 00  |................|
+000002fd  00 00 00 00                                      |....|
+```
+
+Payload codec 0, opaque, so no value count and no scale; two documents to a
+block; two blocks; then the offsets 868, 899 and 930. Documents 1 and 3 are in
+blocks 0 and 1.
+
+**Payload block 1**, at 899:
+
+```
+00000383  02 0e 33 35 2e 36 36 34 2c 31 33 39 2e 36 39 38  |..35.664,139.698|
+00000393  0e 33 34 2e 36 38 31 2c 31 33 35 2e 35 31 33     |.34.681,135.513|
+```
+
+Two entries, each a length and its bytes; document 3 is the second.
+
+**Document lengths** (`0x0032`), at 769, two bytes:
+
+```
+00000301  02 aa                                            |..|
 ```
 
 One bit-packed group of four values at `bit_width` 2, then one byte holding
 them least significant bit first: `0xaa` is `10 10 10 10`, so every document is
 two tokens long. Four documents, two bytes, and a scorer can normalize.
 
-**Payload offsets** (`0x0031`), at 659:
+**Term block 2 and a run.** `tokyo` is the only term in block 2, at 852: three
+documents, `postings_offset` 771 and `postings_len` 4, the one run in the file:
 
 ```
-00000293  00 00 00 00 02 00 00 00 02 00 00 00              |............|
+00000303  00 03 00 00                                      |....|
 ```
 
-Payload codec 0, opaque, so no value count and no scale; two documents to a
-block; two blocks; then the offsets.
+Codec 0; three documents. The document group has `bit_width` 0 and so no
+bytes: the first document is 0 and each gap less one is 0, so 0, 1, 2. The
+frequency group is `bit_width` 0 too: every frequency is 1, stored as 0.
 
-**Cost.** One term block read, one postings read, and one payload read per
-distinct payload block. For `tokyo AND chuo`, which matches document 1: four
-reads plus one, against a bound of `2k + m` = 5.
+**Cost.** For `chuo`: one term block read and one read per distinct payload
+block, two — three reads against a bound of `2k + m` = 4, because the postings
+read does not happen: the postings are in the entry. For `tokyo AND chuo`, which matches
+document 1: two term block reads, `tokyo`'s run, and one payload block — four
+reads against a bound of `2k + m` = 5. For `chiyoda` alone: one term block read
+and one payload read.
 
-For `chiyoda` alone: one term block read and one payload read. The postings
-read does not happen, because there were no postings to read. Nor does the
-positions read, because nothing asked for a phrase — the section is 12 bytes of
-a 863 byte file that most queries never touch, which is the shape the argument
-in §5.6a is about.
+The positions read happens only when something asks for a phrase — the
+section is 12 bytes of a 930 byte file that most queries never touch, which is
+the shape the argument in §5.6a is about.
