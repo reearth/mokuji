@@ -1,15 +1,16 @@
 // The landing page's live parts. Every query here is answered in this page,
-// by mokuji reading .mokuji files on object storage with range
-// requests. The only other request is /v1/datasets, once, to learn the
-// files' current URLs.
+// by mokuji reading .mokuji files with range requests: Whereabouts' on its
+// object storage, and routing's beside this page. The only other request is
+// /v1/datasets, once, to learn Whereabouts' files' current URLs.
 //
-// The files are Re:Earth Whereabouts' (https://whereabouts.reearth.land). They are
+// The files are Re:Earth Whereabouts' (https://whereabouts.reearth.land), but
+// for routing's, which is demo/routing's, beside this page. Whereabouts' are
 // asked with mokuji's lookupPrefix and locate, as Whereabouts asks them; the
 // Japanese readings of what is typed (a postal code's separators, `1-9-1` as
 // `1丁目9-1`) and the names of a 町丁目 are Whereabouts', in @reearth/whereabouts, and
 // repeated here in a few lines.
 
-import { MokujiIndex, jaAddress, locate, lookupPrefix } from "./mokuji/index.js";
+import { MokujiIndex, geohash, jaAddress, locate, lookupPrefix } from "./mokuji/index.js";
 
 const ORIGIN = "https://whereabouts.reearth.land";
 const DATASETS = `${ORIGIN}/v1/datasets`;
@@ -68,7 +69,7 @@ class Book {
   get length() {
     return this.source.length ?? 0;
   }
-  open(log) {
+  open(log, options) {
     this.opening ??= (async () => {
       const mine = [];
       const outer = log ?? this.source.listener;
@@ -79,7 +80,7 @@ class Book {
       };
       const start = performance.now();
       try {
-        this.index = await MokujiIndex.open(this.source);
+        this.index = await MokujiIndex.open(this.source, options);
       } finally {
         this.source.listener = outer;
       }
@@ -620,7 +621,7 @@ function load(tag, attrs) {
   });
 }
 
-const rev = { file: null, last: null, map: null };
+const rev = { file: null, last: null, map: null, mode: "reverse" };
 
 function drawReverse() {
   const a = rev.last;
@@ -641,6 +642,7 @@ async function reverseAt(lat, lon) {
   const located = await locate(file.index, lat, lon);
   const found = { ...located, inside: located.inside.map((p) => ({ ...p, label: areaName(p) })) };
   const ms = performance.now() - start;
+  if (rev.mode !== "reverse") return;
   age(file);
   for (const r of log) file.slices.push({ offset: r.offset, length: r.length, kind: "query" });
   rev.last = {
@@ -659,14 +661,21 @@ async function reverseAt(lat, lon) {
     properties: {},
     geometry: { type: "Polygon", coordinates: c.rings },
   }));
-  rev.map.getSource("found")?.setData({ type: "FeatureCollection", features });
-  rev.map.getSource("point")?.setData({ type: "Point", coordinates: [lon, lat] });
+  rev.lastFeatures = features;
+  setData("found", features);
+  setData("point", [feature({ type: "Point", coordinates: [lon, lat] })]);
+}
+
+function setData(source, features) {
+  rev.map?.getSource(source)?.setData({ type: "FeatureCollection", features });
 }
 
 function addLayers(map) {
-  const shu = getComputedStyle(html).getPropertyValue("--shu").trim();
-  map.addSource("found", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
-  map.addSource("point", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+  const css = getComputedStyle(html);
+  const shu = css.getPropertyValue("--shu").trim();
+  const ink = css.getPropertyValue("--ink").trim();
+  const empty = { type: "geojson", data: { type: "FeatureCollection", features: [] } };
+  for (const id of ["found", "point", "box", "cells", "route", "ends"]) map.addSource(id, structuredClone(empty));
   map.addLayer({ id: "found-fill", type: "fill", source: "found", paint: { "fill-color": shu, "fill-opacity": 0.14 } });
   map.addLayer({ id: "found-line", type: "line", source: "found", paint: { "line-color": shu, "line-width": 2 } });
   map.addLayer({
@@ -675,45 +684,467 @@ function addLayers(map) {
     source: "point",
     paint: { "circle-radius": 5, "circle-color": shu, "circle-stroke-color": "#fff", "circle-stroke-width": 2 },
   });
+  // Routing: where the roads are, the cells the search read, and the route.
+  map.addLayer({ id: "box", type: "line", source: "box", paint: { "line-color": ink, "line-opacity": 0.35, "line-width": 1, "line-dasharray": [3, 3] } });
+  map.addLayer({ id: "cells-fill", type: "fill", source: "cells", paint: { "fill-color": shu, "fill-opacity": 0.07 } });
+  map.addLayer({ id: "cells-line", type: "line", source: "cells", paint: { "line-color": shu, "line-opacity": 0.2, "line-width": 0.6 } });
+  map.addLayer({
+    id: "route",
+    type: "line",
+    source: "route",
+    layout: { "line-join": "round", "line-cap": "round" },
+    paint: { "line-color": shu, "line-width": 4 },
+  });
+  map.addLayer({
+    id: "ends",
+    type: "circle",
+    source: "ends",
+    paint: { "circle-radius": 5, "circle-color": ink, "circle-stroke-color": "#fff", "circle-stroke-width": 2 },
+  });
 }
 
-async function startReverse() {
+// --- routing -------------------------------------------------------------------
+
+// demo/routing's file: Overture's roads around 和光市, a geohash cell a
+// document. What this reads and how mirrors demo/routing/route.py's
+// route_levels; change the two together. The constants are graph.py's,
+// which the file's attrs confirm.
+const ROADS = new URL("./roads.mokuji", import.meta.url).href;
+const ROADS_BOX = [139.52, 35.71, 139.73, 35.86];
+const FASTEST = 80 / 3.6; // m/s, the motorway's: the bound never overestimates
+const NEAR = 1500; // m from either end within which streets are taken
+const EXAMPLE = [
+  [139.6123, 35.7881], // 和光市駅
+  [139.7209, 35.7778], // 赤羽駅
+];
+
+function metres([lon1, lat1], [lon2, lat2]) {
+  const r = Math.PI / 180;
+  const h = Math.sin(((lat2 - lat1) * r) / 2) ** 2 + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(((lon2 - lon1) * r) / 2) ** 2;
+  return 2 * 6371008.8 * Math.asin(Math.sqrt(h));
+}
+
+/** A geohash cell's bounds, [west, south, east, north]. */
+function cellBounds(hash) {
+  const lo = [-180, -90];
+  const hi = [180, 90];
+  let axis = 0;
+  for (const ch of hash) {
+    const v = "0123456789bcdefghjkmnpqrstuvwxyz".indexOf(ch);
+    for (let bit = 4; bit >= 0; bit--) {
+      const mid = (lo[axis] + hi[axis]) / 2;
+      if ((v >> bit) & 1) lo[axis] = mid;
+      else hi[axis] = mid;
+      axis = 1 - axis;
+    }
+  }
+  return [lo[0], lo[1], hi[0], hi[1]];
+}
+
+const doc = (key) => Math.floor(key / 65536);
+const slot = (key) => key % 65536;
+
+/** Whether a sorts before b, as Python's tuples do: by each item in turn. */
+function before(a, b) {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i];
+  return false;
+}
+
+/** A heap of tuples, least first, as route.py's heapq. */
+class Heap {
+  constructor() {
+    this.a = [];
+  }
+  get size() {
+    return this.a.length;
+  }
+  push(x) {
+    const a = this.a;
+    a.push(x);
+    for (let i = a.length - 1; i > 0; ) {
+      const p = (i - 1) >> 1;
+      if (!before(a[i], a[p])) break;
+      [a[p], a[i]] = [a[i], a[p]];
+      i = p;
+    }
+  }
+  pop() {
+    const a = this.a;
+    const top = a[0];
+    const last = a.pop();
+    if (a.length) {
+      a[0] = last;
+      for (let i = 0; ; ) {
+        const l = 2 * i + 1;
+        const r = l + 1;
+        let m = i;
+        if (l < a.length && before(a[l], a[m])) m = l;
+        if (r < a.length && before(a[r], a[m])) m = r;
+        if (m === i) break;
+        [a[m], a[i]] = [a[i], a[m]];
+        i = m;
+      }
+    }
+    return top;
+  }
+}
+
+class Roads {
+  constructor(index, onRound) {
+    this.index = index;
+    // What graph.py wrote, as the file says it (mokuji build --meta), as
+    // route.py checks it.
+    const attrs = index.attrs ?? {};
+    this.precision = Number(attrs["cell-precision"]);
+    if (!(this.precision >= 2) || Number(attrs["main-cell-precision"]) !== this.precision - 1 || Number(attrs["place-bits"]) !== 16) {
+      throw new Error(`${ROADS.split("/").pop()} is not a file of demo/routing's cells`);
+    }
+    this.cells = new Map(); // doc -> { n, e, r?, m?, out, up?, hash }
+    this.rounds = 0;
+    this.onRound = onRound;
+  }
+
+  /** Reads the cells of `docs` not read yet, in one round; none if all are. */
+  async load(docs) {
+    const want = [...new Set(docs.filter((d) => d !== null && !this.cells.has(d)))].sort((a, b) => a - b);
+    if (!want.length) return;
+    this.rounds += 1;
+    const texts = await this.index.payloadSpan(want);
+    want.forEach((d, i) => {
+      const cell = JSON.parse(texts[i]);
+      // A street cell's edges come in threes, a main road cell's in fours,
+      // and its points in threes, each with its key among the streets.
+      const street = "r" in cell;
+      const width = street ? 3 : 4;
+      cell.out = new Map();
+      for (let j = 0; j < cell.e.length; j += width) {
+        const at = cell.e[j];
+        if (!cell.out.has(at)) cell.out.set(at, []);
+        cell.out.get(at).push(cell.e.slice(j + 1, j + width));
+      }
+      if (street) {
+        cell.up = new Map();
+        for (let j = 0; j < cell.m.length; j += 2) cell.up.set(cell.m[j], cell.m[j + 1]);
+      }
+      cell.hash = geohash(cell.n[1] / 1e6, cell.n[0] / 1e6, street ? this.precision : this.precision - 1);
+      this.cells.set(d, cell);
+    });
+    this.onRound?.(this);
+  }
+
+  async docsAround([lon, lat]) {
+    const sx = 360 / 2 ** Math.ceil((this.precision * 5) / 2);
+    const sy = 180 / 2 ** Math.floor((this.precision * 5) / 2);
+    const terms = [];
+    for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) terms.push(geohash(lat + dy * sy, lon + dx * sx, this.precision));
+    return (await this.index.exactMany(terms)).map((e) => (e ? this.index.implied(e).docs[0] : null));
+  }
+
+  point(key) {
+    const n = this.cells.get(doc(key)).n;
+    const i = slot(key) * 2;
+    return [n[i] / 1e6, n[i + 1] / 1e6];
+  }
+
+  nearest(at, docs) {
+    let best = null;
+    for (const d of new Set(docs)) {
+      if (d === null) continue;
+      const n = this.cells.get(d).n;
+      for (let i = 0; i < n.length; i += 2) {
+        const m = metres(at, [n[i] / 1e6, n[i + 1] / 1e6]);
+        if (!best || m < best[0]) best = [m, d * 65536 + i / 2];
+      }
+    }
+    return best?.[1] ?? null;
+  }
+
+  /** Streets near the ends, main roads further out, as route.py --levels. */
+  async route(start, end) {
+    const [aroundA, aroundB] = [await this.docsAround(start), await this.docsAround(end)];
+    await this.load([...aroundA, ...aroundB]);
+    const a = this.nearest(start, aroundA);
+    const b = this.nearest(end, aroundB);
+    if (a === null || b === null) return null;
+    const goal = this.point(b);
+    const origin = this.point(a);
+    // Vertices are named by their keys among the streets; a main-road vertex
+    // reached by a main road has its point and main key from there.
+    const pos = new Map([
+      [a, origin],
+      [b, goal],
+    ]);
+    const mainKey = new Map();
+    const bound = (key) => (metres(pos.get(key), goal) / FASTEST) * 10;
+    const near = (key) => Math.min(metres(pos.get(key), origin), metres(pos.get(key), goal)) <= NEAR;
+
+    const best = new Map([[a, 0]]);
+    const prev = new Map();
+    const heap = new Heap();
+    heap.push([bound(a), 0, a]);
+    while (heap.size) {
+      const [, g, key] = heap.pop();
+      if (g > best.get(key)) continue;
+      if (key === b) break;
+      let moves;
+      if (near(key)) {
+        await this.load([doc(key)]);
+        moves = (this.cells.get(doc(key)).out.get(slot(key)) ?? []).map(([other, t]) => [other, g + t, null]);
+      } else {
+        if (!mainKey.has(key)) {
+          // Reached by a street: on a main road, if its cell says so.
+          const cell = this.cells.get(doc(key));
+          if (!cell?.up.has(slot(key))) continue;
+          mainKey.set(key, cell.up.get(slot(key)));
+        }
+        const mk = mainKey.get(key);
+        await this.load([doc(mk)]);
+        moves = (this.cells.get(doc(mk)).out.get(slot(mk)) ?? []).map(([other, otherMain, t]) => [other, g + t, otherMain]);
+      }
+      moves = moves.filter(([other, ng]) => ng < (best.get(other) ?? Infinity));
+      if (!moves.length) continue;
+      // The cells the moves land in, for their points: the streets' for a
+      // street, the main roads' for a main road.
+      await this.load(moves.map(([other, , otherMain]) => doc(otherMain ?? other)));
+      for (const [other, ng, otherMain] of moves) {
+        if (otherMain === null) pos.set(other, this.point(other));
+        else {
+          mainKey.set(other, otherMain);
+          const n = this.cells.get(doc(otherMain)).n;
+          const i = slot(otherMain) * 3;
+          pos.set(other, [n[i] / 1e6, n[i + 1] / 1e6]);
+        }
+        best.set(other, ng);
+        prev.set(other, key);
+        heap.push([ng + bound(other), ng, other]);
+      }
+    }
+    if (!best.has(b)) return null;
+    const path = [b];
+    while (prev.has(path[path.length - 1])) path.push(prev.get(path[path.length - 1]));
+    return { tenths: best.get(b), line: path.reverse().map((k) => pos.get(k)) };
+  }
+}
+
+const route = { file: null, ends: [], last: null, run: 0, drawn: { cells: [], line: [] } };
+
+function inBox([lon, lat]) {
+  const [w, s, e, n] = ROADS_BOX;
+  return lon >= w && lon <= e && lat >= s && lat <= n;
+}
+
+const feature = (geometry) => ({ type: "Feature", properties: {}, geometry });
+
+function cellFeatures(roads) {
+  return [...roads.cells.values()].map((c) => {
+    const [w, s, e, n] = cellBounds(c.hash);
+    return feature({ type: "Polygon", coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]] });
+  });
+}
+
+/** Puts routing's state on the map: the box, the ends, the cells, the route. */
+function drawRouteMap() {
+  const [w, s, e, n] = ROADS_BOX;
+  setData("box", [feature({ type: "LineString", coordinates: [[w, s], [e, s], [e, n], [w, n], [w, s]] })]);
+  setData("ends", route.ends.map((p) => feature({ type: "Point", coordinates: p })));
+  setData("cells", route.drawn.cells);
+  setData("route", route.drawn.line);
+}
+
+const HINT = () => t("Within the dashed box around 和光市", "和光市のまわり、点線の枠の中で");
+
+function drawRoute() {
+  const a = route.last;
+  if (!a) {
+    $("reverse-answer").innerHTML =
+      `${escape(route.ends.length ? t("Now the end", "次に終点") : t("Click a start", "始点をクリック"))}<small>${escape(HINT())}</small>`;
+    return;
+  }
+  const km = (metres(a.from, a.to) / 1000).toFixed(1);
+  $("reverse-answer").innerHTML = a.found
+    ? `${escape(t(`${(a.found.tenths / 600).toFixed(1)} min by car`, `車で ${(a.found.tenths / 600).toFixed(1)} 分`))}` +
+      `<small>${escape(t(`${km} km apart · ${plural(a.rounds, "round")} of reads · ${plural(a.cells, "cell")}`, `直線 ${km} km · ${a.rounds} 往復 · ${a.cells} セル`))}</small>`
+    : `${escape(t("No route between them", "この2点を結ぶ道がありません"))}<small>${escape(t(`${plural(a.rounds, "round")}`, `${a.rounds} 往復`))}</small>`;
+  drawReceipt($("reverse-receipt"), { reads: a.reads, bytes: a.bytes, of: route.file.length, ms: a.ms, opened: a.opened });
+  drawShelf($("reverse-shelf"), [route.file]);
+}
+
+/** Searches between two points. A search started later, or a switch away
+ * from routing, makes this one's answer stale: it is then not drawn. */
+async function routeBetween(from, to) {
+  const run = ++route.run;
+  const live = () => run === route.run && rev.mode === "route";
+  const file = route.file;
+  const log = [];
+  file.source.listener = (r) => log.push(r);
+  route.drawn = { cells: [], line: [] };
+  drawRouteMap();
+  const start = performance.now();
+  let roads;
+  let found = null;
   try {
-    const f = await files();
-    rev.file = f.reverse;
+    // Each round shows as it comes: the cells read so far, and how many rounds.
+    roads = new Roads(file.index, (r) => {
+      if (!live()) return;
+      route.drawn.cells = cellFeatures(r);
+      setData("cells", route.drawn.cells);
+      $("reverse-answer").innerHTML = `${escape(t("Searching…", "探索中…"))}<small>${escape(t(plural(r.rounds, "round"), `${r.rounds} 往復`))}</small>`;
+    });
+    found = await roads.route(from, to);
+  } catch (err) {
+    if (live()) $("reverse-answer").textContent = err.message;
+    return;
+  }
+  const ms = performance.now() - start;
+  if (!live()) return;
+  age(file);
+  for (const r of log) file.slices.push({ offset: r.offset, length: r.length, kind: "query" });
+  route.last = {
+    from,
+    to,
+    found,
+    ms,
+    rounds: roads.rounds,
+    cells: roads.cells.size,
+    reads: log.length,
+    bytes: log.reduce((n, r) => n + r.length, 0),
+    opened: route.opened ? [] : [file],
+  };
+  route.opened = true;
+  route.drawn = {
+    cells: cellFeatures(roads),
+    line: found ? [feature({ type: "LineString", coordinates: found.line })] : [],
+  };
+  drawRouteMap();
+  drawRoute();
+}
+
+function routeClick(p) {
+  if (!route.file?.index) return; // still opening
+  if (!inBox(p)) {
+    $("reverse-answer").innerHTML = `${escape(t("Outside the roads", "道路データの外です"))}<small>${escape(HINT())}</small>`;
+    return;
+  }
+  route.ends = route.ends.length === 1 ? [route.ends[0], p] : [p];
+  if (route.ends.length === 2) {
+    routeBetween(...route.ends);
+    return;
+  }
+  route.run += 1; // whatever is still searching is no longer wanted
+  route.last = null;
+  route.drawn = { cells: [], line: [] };
+  drawRouteMap();
+  $("reverse-receipt").innerHTML = "";
+  drawRoute();
+}
+
+const MAP_SOURCES = ["found", "point", "box", "cells", "route", "ends"];
+
+async function setMapMode(mode) {
+  rev.mode = mode;
+  document.querySelectorAll(".map-modes button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.map === mode)));
+  $("reverse-credit-line").hidden = mode !== "reverse";
+  $("route-credit-line").hidden = mode !== "route";
+  for (const id of MAP_SOURCES) setData(id, []);
+  $("reverse-answer").innerHTML = "";
+  $("reverse-receipt").innerHTML = "";
+  $("reverse-shelf").innerHTML = "";
+  if (mode === "reverse") {
+    rev.map?.flyTo({ center: REVERSE_START, zoom: 13.5 });
+    if (rev.last) {
+      drawReverse();
+      setData("found", rev.lastFeatures ?? []);
+      setData("point", [feature({ type: "Point", coordinates: [rev.last.lon, rev.last.lat] })]);
+    } else if (rev.file?.index) reverseAt(REVERSE_START[1], REVERSE_START[0]);
+    else if (rev.error) $("reverse-answer").textContent = rev.error;
+    return;
+  }
+  const [w, s, e, n] = ROADS_BOX;
+  rev.map?.fitBounds([[w, s], [e, n]], { padding: 16 });
+  drawRouteMap();
+  if (!route.file?.index) {
+    $("reverse-answer").textContent = t("Opening the roads…", "道路のファイルを開いています…");
+    route.file ??= new Book(ROADS);
+    try {
+      await route.file.open(null, { residentDictionary: true });
+    } catch (err) {
+      route.file = null; // to try again on the next visit to the tab
+      if (rev.mode === "route") $("reverse-answer").textContent = err.message;
+      return;
+    }
+    if (rev.mode !== "route") return;
+  }
+  if (route.last) {
+    // Back to the tab: what was found, as it was.
+    route.ends = [route.last.from, route.last.to];
+    drawRouteMap();
+    drawRoute();
+    return;
+  }
+  route.ends = [...EXAMPLE];
+  routeBetween(...EXAMPLE);
+}
+
+const REVERSE_START = [139.7671, 35.6812];
+
+async function startReverse() {
+  // The map and the tabs come first: routing needs nothing from Whereabouts.
+  try {
     await Promise.all([
-      rev.file.open(),
       load("link", { rel: "stylesheet", href: `${MAPLIBRE}/maplibre-gl.css` }),
       load("script", { src: `${MAPLIBRE}/maplibre-gl.js` }),
     ]);
   } catch (err) {
-    $("reverse-answer").textContent = err.message;
+    $("reverse-answer").textContent = err.message ?? String(err);
     return;
   }
-  $("reverse-credit").textContent = rev.file.index.attribution ?? "";
-  const start = [139.7671, 35.6812];
   const map = new maplibregl.Map({
     container: "map",
     style: mapStyle(),
-    center: start,
+    center: REVERSE_START,
     zoom: 13.5,
     attributionControl: { compact: true },
     cooperativeGestures: matchMedia("(pointer: coarse)").matches,
   });
   rev.map = map;
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
-  map.on("load", () => {
+  document.querySelector(".map-modes").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-map]");
+    if (b && b.dataset.map !== rev.mode) setMapMode(b.dataset.map);
+  });
+  const opened = (async () => {
+    try {
+      const f = await files();
+      rev.file = f.reverse;
+      await rev.file.open();
+      $("reverse-credit").textContent = rev.file.index.attribution ?? "";
+    } catch (err) {
+      rev.error = err.message;
+      if (rev.mode === "reverse") $("reverse-answer").textContent = err.message;
+    }
+  })();
+  map.on("load", async () => {
     // Compact attribution starts open; on a phone it covers the map.
     map.getContainer().querySelector(".maplibregl-compact-show")?.classList.remove("maplibregl-compact-show");
     addLayers(map);
-    reverseAt(start[1], start[0]);
+    await opened;
+    if (rev.mode === "reverse" && rev.file?.index && !rev.last) reverseAt(REVERSE_START[1], REVERSE_START[0]);
+    if (rev.mode === "route") drawRouteMap();
   });
-  map.on("click", (e) => reverseAt(e.lngLat.lat, e.lngLat.lng));
+  map.on("click", (e) => {
+    if (rev.mode === "route") routeClick([e.lngLat.lng, e.lngLat.lat]);
+    else if (rev.file?.index) reverseAt(e.lngLat.lat, e.lngLat.lng);
+  });
   dark.addEventListener("change", () => {
     map.setStyle(mapStyle());
     map.once("style.load", () => {
+      // The new style has none of the layers: put them back, and what they showed.
       addLayers(map);
-      if (rev.last) reverseAt(rev.last.lat, rev.last.lon);
+      if (rev.mode === "route") drawRouteMap();
+      else if (rev.last) {
+        setData("found", rev.lastFeatures ?? []);
+        setData("point", [feature({ type: "Point", coordinates: [rev.last.lon, rev.last.lat] })]);
+      }
     });
   });
 }

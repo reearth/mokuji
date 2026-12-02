@@ -127,7 +127,9 @@ class Roads:
         return {"from": a, "to": b, "tenths": best[b], "path": path[::-1]}
 
     def route_levels(self, start, end, near_km=1.5):
-        """As route, with streets only near the ends (see the top)."""
+        """As route, with streets only near the ends (see the top). The
+        landing page (site/app.js, Roads.route) runs this in the browser;
+        change the two together."""
         around_a, around_b = self.docs_around(*start), self.docs_around(*end)
         self.load(around_a + around_b)
         a, b = self.nearest(*start, around_a), self.nearest(*end, around_b)

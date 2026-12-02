@@ -836,6 +836,10 @@ html[data-lang="ja"] .title {
   gap: clamp(20px, 3vw, 40px);
   align-items: start;
 }
+.map-modes {
+  grid-column: 1 / -1;
+  margin-bottom: calc(-1 * clamp(4px, 1vw, 16px));
+}
 .map {
   aspect-ratio: 4 / 3;
   border-radius: 4px;

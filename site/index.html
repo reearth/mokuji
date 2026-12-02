@@ -177,18 +177,30 @@
         </div>
         <div class="chapter-body">
           <p>
-            <span lang="en">The format does not decide what a term is or what a result carries. A geohash cell can be a term, and the polygon it falls in the result — which is reverse geocoding, with no spatial index. Click the map.</span>
-            <span lang="ja">形式は、何を語にするか、結果に何を載せるかを決めません。ジオハッシュのセルを語に、それが落ちるポリゴンを結果にすれば、空間インデックスなしの逆ジオコーディングになります。地図をクリックしてください。</span>
+            <span lang="en">The format does not decide what a term is or what a result carries. A geohash cell can be a term, and the polygon it falls in the result — which is reverse geocoding, with no spatial index. Put a cell's roads in its result instead, and following a road out of the cell is reading the next one: routing, with no routing server. Click the map.</span>
+            <span lang="ja">形式は、何を語にするか、結果に何を載せるかを決めません。ジオハッシュのセルを語に、それが落ちるポリゴンを結果にすれば、空間インデックスなしの逆ジオコーディングになります。セルの道路を結果に載せれば、道をたどってセルを出ることが次のセルを読むことになり、経路探索のサーバーなしで経路が見つかります。地図をクリックしてください。</span>
           </p>
         </div>
 
         <div class="reverse instrument" id="reverse">
+          <div class="modes map-modes" role="tablist" aria-label="Map">
+            <button type="button" role="tab" data-map="reverse" aria-selected="true">
+              <span lang="en">Reverse geocoding</span><span lang="ja">逆ジオコーディング</span>
+            </button>
+            <button type="button" role="tab" data-map="route" aria-selected="false">
+              <span lang="en">Routing</span><span lang="ja">経路探索</span>
+            </button>
+          </div>
           <div class="map" id="map"></div>
           <div class="reverse-side">
-            <p class="reverse-answer" id="reverse-answer"></p>
+            <p class="reverse-answer" id="reverse-answer" aria-live="polite"></p>
             <div class="receipt" id="reverse-receipt" aria-live="polite"></div>
             <div class="shelf" id="reverse-shelf" aria-hidden="true"></div>
-            <p class="credit"><span id="reverse-credit"></span><a href="https://whereabouts.reearth.land/" lang="en">Re:Earth Whereabouts</a><a href="https://whereabouts.reearth.land/ja/" lang="ja">Re:Earth Whereabouts</a></p>
+            <!-- Reverse geocoding reads Re:Earth Whereabouts' file; routing reads
+                 demo/routing's, built from Overture's roads, which ODbL asks
+                 to credit wherever they are shown. -->
+            <p class="credit" id="reverse-credit-line"><span id="reverse-credit"></span><a href="https://whereabouts.reearth.land/" lang="en">Re:Earth Whereabouts</a><a href="https://whereabouts.reearth.land/ja/" lang="ja">Re:Earth Whereabouts</a></p>
+            <p class="credit credit-roads" id="route-credit-line" hidden><a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>, <a href="https://overturemaps.org/">Overture Maps Foundation</a> (<a href="https://opendatacommons.org/licenses/odbl/">ODbL</a>) · <a href="https://github.com/reearth/mokuji/tree/main/demo/routing">demo/routing</a></p>
           </div>
         </div>
 

@@ -79,8 +79,16 @@ waiting costs rounds × the round trip. The routes run between stations.
 Opening the file reads 256 KB more, in 2 reads: the Python reader's first
 read of 256 KiB, then the dictionary, which is a few hundred bytes here.
 
-`figure.py` draws the first route's search for the landing page:
-`python3 figure.py roads.mokuji ../../site/routing.json`.
+The landing page searches this file live, on its map, and draws the first
+route's search in its list of examples. After a rebuild, give it both:
+
+```sh
+cp roads.mokuji ../../site/roads.mokuji
+python3 figure.py roads.mokuji ../../site/routing.json
+```
+
+The page's search is `route.py --levels` in JavaScript (`site/app.js`,
+`Roads`); a change to one is a change to both.
 
 ## What this demonstrates
 
