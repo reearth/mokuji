@@ -6,6 +6,7 @@ export {
   MokujiIndex,
   MokujiCollection,
   SECTION_COMPLETIONS,
+  SECTION_DIGEST,
   SECTION_DOC_ATTRIBUTES,
   SECTION_DOC_LENGTHS,
   SECTION_META,
@@ -20,7 +21,7 @@ export {
 } from "./mokuji.js";
 export { BuildError, MokujiError, NoColumnError } from "./errors.js";
 export { MANIFEST_VERSION, checkManifest, manifestToJson, parseManifest, within } from "./manifest.js";
-export type { Manifest, ManifestSegment } from "./manifest.js";
+export type { Manifest, ManifestCompanion, ManifestSegment } from "./manifest.js";
 export type {
   CborValue,
   CollectionCompletion,

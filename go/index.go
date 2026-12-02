@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"io"
 	"math"
 	"slices"
@@ -35,6 +36,11 @@ const (
 	payloadOpaque    = 0
 	payloadDeltaInts = 1
 
+	// The digest section (SPEC.md §5.9): the algorithm, then 32 bytes. SHA-256
+	// is the one algorithm this version defines.
+	digestLen    = 33
+	digestSHA256 = 1
+
 	// How much to ask for when opening. The resident set is sized to be
 	// fetched in one request; this is a reader's guess at how large that is,
 	// not a property of the format.
@@ -44,6 +50,7 @@ const (
 // Section identifiers (SPEC.md §5).
 const (
 	SectionMeta             uint16 = 0x0001
+	SectionDigest           uint16 = 0x0002
 	SectionTermIndex        uint16 = 0x0010
 	SectionTermBlocks       uint16 = 0x0011
 	SectionTermBlockOffsets uint16 = 0x0012
@@ -120,6 +127,12 @@ type Provenance struct {
 	Retrieved string
 	// When its publisher last changed it, RFC 3339: how current the data is.
 	Modified string
+	// When the source is a Mokuji file this one names the documents of, the
+	// file it was built against (SPEC.md §6.1): its digest, as
+	// `sha2-256:<lowercase hex>`, and its length in bytes. Empty and zero
+	// when the source is not such a file.
+	Digest string
+	Length uint64
 }
 
 // Column is one named column of per-document numbers (SPEC.md §5.8). Value
@@ -145,6 +158,9 @@ type Completions struct {
 // The exported fields describe the file and are set by Open; treat them as
 // read-only. Queries may run from several goroutines at once.
 type Index struct {
+	// The file's length when the opening read came back short, which says
+	// it; -1 otherwise.
+	shortLength int64
 	// Header fields (SPEC.md §5.1).
 	Flags     uint16
 	NumDocs   uint64
@@ -197,6 +213,10 @@ type Index struct {
 	numDocs  int
 	tokenize tokenizer
 
+	// The SHA-256 of the digest section, nil when the file has none this
+	// reader knows.
+	digest []byte
+
 	termBlockOffsets []byte
 	// The term blocks section, as stored, when OpenOptions held it.
 	termBlocks     []byte
@@ -233,7 +253,7 @@ type OpenOptions struct {
 
 // OpenWith is Open, holding what options say.
 func OpenWith(ctx context.Context, src Source, options OpenOptions) (*Index, error) {
-	ix := &Index{source: src, Coalesce: true}
+	ix := &Index{source: src, Coalesce: true, shortLength: -1}
 	if err := ix.open(ctx); err != nil {
 		return nil, err
 	}
@@ -307,14 +327,71 @@ func (ix *Index) ResetStats() {
 
 // FileLength is the file's length, once the source has said it: a path
 // always does, a URL after the first response, and any other source if it
-// implements Sizer.
+// implements Sizer, or if the file is shorter than the opening read.
 func (ix *Index) FileLength() (int64, bool) {
 	if sized, ok := ix.source.(Sizer); ok {
 		if n := sized.Size(); n >= 0 {
 			return n, true
 		}
 	}
+	if ix.shortLength >= 0 {
+		return ix.shortLength, true
+	}
 	return 0, false
+}
+
+// Digest is the file's digest (SPEC.md §5.9), as `sha2-256:<lowercase hex>`;
+// false for a file written before files had one, or with an algorithm this
+// reader does not know.
+func (ix *Index) Digest() (string, bool) {
+	if ix.digest == nil {
+		return "", false
+	}
+	return "sha2-256:" + hex.EncodeToString(ix.digest), true
+}
+
+// BoundTo is whether this file may be read together with source, as the file
+// it was built against (SPEC.md §6.1): whether one of its source entries
+// states source's digest and, when source's length is known, its length. A
+// file bound to nothing is bound to no file, and no file is bound to one
+// without a digest. It is an error for a source entry to state a digest that
+// is not `<algorithm>:<lowercase hex>`, or to state one without a length.
+//
+// Both are held once the files are open, so this costs no read.
+func (ix *Index) BoundTo(source *Index) (bool, error) {
+	// Asked first, as the Rust reader does, so that a pair with no digest to
+	// compare is refused the same way whatever the metadata holds.
+	digest, ok := source.Digest()
+	if !ok {
+		return false, nil
+	}
+	entries, _ := field(ix.Meta, "source").([]any)
+	var bound []Provenance
+	for _, entry := range entries {
+		// Absent is no binding; present and null is a digest that is not
+		// text, as the other readers take it.
+		m, _ := entry.(map[any]any)
+		value, present := m["digest"]
+		if !present {
+			continue
+		}
+		stated, ok := value.(string)
+		if !ok {
+			return false, malformed("a metadata source's digest is not text")
+		}
+		if !validContentHash(stated) {
+			return false, malformed("a metadata source's digest is not <algorithm>:<hex>")
+		}
+		length, ok := field(entry, "length").(uint64)
+		if !ok {
+			return false, malformed("a metadata source with a digest has no length")
+		}
+		bound = append(bound, Provenance{Digest: stated, Length: length})
+	}
+	size, sized := source.FileLength()
+	return slices.ContainsFunc(bound, func(b Provenance) bool {
+		return b.Digest == digest && (!sized || b.Length == uint64(size))
+	}), nil
 }
 
 // A per-call count of requests, carried in the context, so that a query can
@@ -387,6 +464,10 @@ func (ix *Index) open(ctx context.Context) error {
 	prefix, err := ix.read(ctx, 0, openPrefix)
 	if err != nil {
 		return err
+	}
+	// Fewer bytes than asked for is the whole file.
+	if len(prefix) < openPrefix {
+		ix.shortLength = int64(len(prefix))
 	}
 	if len(prefix) < headerLen || string(prefix[:8]) != magic && string(prefix[:8]) != magicV0 {
 		return malformed("not a Mokuji file")
@@ -466,6 +547,14 @@ func (ix *Index) open(ctx context.Context) error {
 			wanted = append(wanted, id)
 		}
 	}
+	// Resident when present, so that a pair of files can be checked without
+	// reading anything more (SPEC.md §6.1).
+	if s, ok := ix.Sections[SectionDigest]; ok {
+		if s.Codec != codecRaw || s.Length == 0 {
+			return malformed("the digest section is empty or not stored raw")
+		}
+		wanted = append(wanted, SectionDigest)
+	}
 
 	// The recommended layout puts everything resident at the head of the
 	// file, so when the opening prefix does not reach far enough the remedy
@@ -506,6 +595,21 @@ func (ix *Index) open(ctx context.Context) error {
 		return malformed("trailing bytes after the metadata")
 	}
 	ix.readMeta()
+
+	// A digest by an algorithm this reader does not know is no digest to it,
+	// and does not make the file unreadable (SPEC.md §5.9).
+	if _, ok := ix.Sections[SectionDigest]; ok {
+		data, err := resident(SectionDigest)
+		if err != nil {
+			return err
+		}
+		if data[0] == digestSHA256 {
+			if len(data) != digestLen {
+				return malformed("a SHA-256 digest section is not 33 bytes")
+			}
+			ix.digest = slices.Clone(data[1:])
+		}
+	}
 
 	if _, ok := ix.Sections[SectionDocLengths]; ok {
 		data, err := resident(SectionDocLengths)
@@ -621,11 +725,14 @@ func (ix *Index) readMeta() {
 	ix.Attrs = textKeys(field(ix.Meta, "attrs"))
 	if sources, ok := field(ix.Meta, "source").([]any); ok {
 		for _, s := range sources {
+			length, _ := field(s, "length").(uint64)
 			ix.Sources = append(ix.Sources, Provenance{
 				ContentHash: text(field(s, "content_hash")),
 				URI:         text(field(s, "uri")),
 				Retrieved:   text(field(s, "retrieved")),
 				Modified:    text(field(s, "modified")),
+				Digest:      text(field(s, "digest")),
+				Length:      length,
 			})
 		}
 	}

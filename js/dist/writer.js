@@ -31,8 +31,17 @@ const FLAG_HAS_POSITIONS = 1 << 3;
 const INLINE = 1;
 const CODEC_RAW = 0;
 const CODEC_DEFLATE = 1;
+/** The digest section's length: the algorithm, then 32 bytes (SPEC.md §5.9). */
+const DIGEST_LEN = 33;
+/** The bytes of the fixed header the digest covers (SPEC.md §5.9): the
+ * version, the flags, the section count and the statistics. */
+const DIGEST_HEADER_START = 8;
+const DIGEST_HEADER_END = 32;
+/** The digest algorithm SHA-256, the one this version defines. */
+const DIGEST_SHA2_256 = 1;
 const SECTION = {
     META: 0x0001,
+    DIGEST: 0x0002,
     TERM_INDEX: 0x0010,
     TERM_BLOCKS: 0x0011,
     TERM_BLOCK_OFFSETS: 0x0012,
@@ -183,6 +192,8 @@ function compareBytes(a, b) {
 function startsWith(key, prefix) {
     return key.length >= prefix.length && compareBytes(key.subarray(0, prefix.length), prefix) === 0;
 }
+/** How many units `pack` compresses at once. */
+const COMPRESSING_AT_ONCE = 16;
 /** The deflate codec: the length, then raw deflate from the runtime's CompressionStream. */
 async function compress(unit) {
     const out = new Out();
@@ -265,6 +276,13 @@ export function encodeMetadata(meta) {
                 entry.retrieved = s.retrieved;
             if (s.modified)
                 entry.modified = s.modified;
+            if (s.bound) {
+                if (!/^[^:]+:[0-9a-f]+$/.test(s.bound.digest)) {
+                    throw new BuildError("a bound source's digest is not <algorithm>:<lowercase hex>");
+                }
+                entry.digest = s.bound.digest;
+                entry.length = s.bound.length;
+            }
             return entry;
         }),
         generator: {
@@ -516,7 +534,19 @@ export class MokujiBuilder {
     async pack(units) {
         if (!this.options.compress)
             return [units, CODEC_RAW];
-        const packed = await Promise.all(units.map(compress));
+        // A bounded number at a time: each compression in flight holds a deflate
+        // state, and a file of hundreds of thousands of blocks started them all
+        // at once and ran out of memory. Which order they finish in does not
+        // change the bytes, since each unit lands at its own index.
+        const packed = new Array(units.length);
+        let next = 0;
+        const worker = async () => {
+            while (next < units.length) {
+                const at = next++;
+                packed[at] = await compress(units[at]);
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(COMPRESSING_AT_ONCE, units.length) }, worker));
         const size = (list) => list.reduce((n, u) => n + u.length, 0);
         return size(packed) < size(units) ? [packed, CODEC_DEFLATE] : [units, CODEC_RAW];
     }
@@ -599,7 +629,7 @@ export class MokujiBuilder {
         // that a cold start fetches them in one read; postings and positions go
         // before the term blocks that point into them, so that an offset is known
         // before any block is built.
-        const order = [SECTION.META, SECTION.TERM_INDEX];
+        const order = [SECTION.META, SECTION.DIGEST, SECTION.TERM_INDEX];
         if (completions)
             order.push(SECTION.COMPLETIONS);
         order.push(SECTION.TERM_BLOCK_OFFSETS, SECTION.PAYLOAD_OFFSETS);
@@ -619,11 +649,12 @@ export class MokujiBuilder {
         const positionsLen = sum(this.terms.map((t) => t.positions));
         const termBlockOffsetsLen = 8 * (chunks.length + 1);
         const payloadOffsetsLen = 12 + 8 * (payloadBlocks.length + 1);
-        const postingsAt = HEADER_LEN + tableLen + meta.length + termIndex.length + (completions?.length ?? 0) +
+        const postingsAt = HEADER_LEN + tableLen + meta.length + DIGEST_LEN + termIndex.length + (completions?.length ?? 0) +
             termBlockOffsetsLen + payloadOffsetsLen + (docLengths?.length ?? 0) + (attributes?.length ?? 0);
         const [blocks, termBlocksCodec] = await this.pack(this.termBlocks(chunks, postingsAt, postingsAt + postingsLen));
         const lengthOf = new Map([
             [SECTION.META, meta.length],
+            [SECTION.DIGEST, DIGEST_LEN],
             [SECTION.TERM_INDEX, termIndex.length],
             [SECTION.COMPLETIONS, completions?.length ?? 0],
             [SECTION.TERM_BLOCK_OFFSETS, termBlockOffsetsLen],
@@ -669,7 +700,8 @@ export class MokujiBuilder {
         out.push(new Uint8Array(HEADER_LEN - out.length));
         // The table is sorted by identifier, which is not the order the sections
         // are written in.
-        for (const id of [...order].sort((a, b) => a - b)) {
+        const sorted = [...order].sort((a, b) => a - b);
+        for (const id of sorted) {
             out.push(Uint8Array.of(id & 0xff, id >> 8, codecOf.get(id) ?? CODEC_RAW, 0, 0, 0, 0, 0));
             out.u64(offsetOf.get(id));
             out.u64(lengthOf.get(id));
@@ -678,6 +710,10 @@ export class MokujiBuilder {
             switch (id) {
                 case SECTION.META:
                     out.push(meta);
+                    break;
+                case SECTION.DIGEST:
+                    // Filled in below, once every section it covers is written.
+                    out.push(new Uint8Array(DIGEST_LEN));
                     break;
                 case SECTION.TERM_INDEX:
                     out.push(termIndex);
@@ -722,7 +758,36 @@ export class MokujiBuilder {
                     out.push(this.sections.get(id));
             }
         }
-        return out.done();
+        // The header from the version to the statistics, then every other section
+        // as the table states it, in the table's order, and its bytes (SPEC.md
+        // §5.9). WebCrypto hashes one buffer and not a stream, so the bytes are
+        // gathered into one, sized once: the file again, and not several times.
+        const file = out.done();
+        const covers = sorted.filter((id) => id !== SECTION.DIGEST);
+        let size = DIGEST_HEADER_END - DIGEST_HEADER_START;
+        for (const id of covers)
+            size += 11 + lengthOf.get(id);
+        const covered = new Uint8Array(size);
+        const view = new DataView(covered.buffer);
+        covered.set(file.subarray(DIGEST_HEADER_START, DIGEST_HEADER_END), 0);
+        let pos = DIGEST_HEADER_END - DIGEST_HEADER_START;
+        for (const id of covers) {
+            const offset = offsetOf.get(id);
+            const length = lengthOf.get(id);
+            view.setUint16(pos, id, true);
+            covered[pos + 2] = codecOf.get(id) ?? CODEC_RAW;
+            view.setBigUint64(pos + 3, BigInt(length), true);
+            covered.set(file.subarray(offset, offset + length), pos + 11);
+            pos += 11 + length;
+        }
+        if (!globalThis.crypto?.subtle) {
+            throw new BuildError("writing a file's digest needs WebCrypto (crypto.subtle), which this runtime does not offer");
+        }
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", covered));
+        const at = offsetOf.get(SECTION.DIGEST);
+        file[at] = DIGEST_SHA2_256;
+        file.set(digest, at + 1);
+        return file;
     }
     termBlocks(chunks, postingsAt, positionsAt) {
         let termId = 0;

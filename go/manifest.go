@@ -25,9 +25,10 @@ func segmentError(path, detail string) error {
 // ParseManifest reads and checks a manifest (MANIFEST.md §2): JSON of the
 // shape the specification gives, a major version this reader implements, at
 // least one segment, and for each a path, a content hash in
-// `<algorithm>:<lowercase hex>`, strictly increasing deletes, and a region,
-// if any, of distinct ISO 3166-1 alpha-2 codes. Keys it does not know are
-// ignored.
+// `<algorithm>:<lowercase hex>`, strictly increasing deletes, a region, if
+// any, of distinct ISO 3166-1 alpha-2 codes, and companions, if any, each with
+// a path, a content hash, a length and a kind (MANIFEST.md §3.4). Keys it does
+// not know are ignored.
 func ParseManifest(data []byte) (*Manifest, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(data, &top); err != nil || top == nil {
@@ -92,6 +93,31 @@ func ParseManifest(data []byte) (*Manifest, error) {
 			}
 			if s.Region.Countries == nil {
 				s.Region.Countries = []string{}
+			}
+		}
+		if raw, ok := fields["companions"]; ok {
+			var companions []map[string]json.RawMessage
+			if isNull(raw) || json.Unmarshal(raw, &companions) != nil {
+				return nil, manifestError("`companions` is not a list of objects")
+			}
+			for _, fields := range companions {
+				if fields == nil {
+					return nil, manifestError("`companions` is not a list of objects")
+				}
+				var c Companion
+				if c.Path, err = jsonString(fields, "path", true); err != nil {
+					return nil, err
+				}
+				if c.ContentHash, err = jsonString(fields, "content_hash", true); err != nil {
+					return nil, err
+				}
+				if c.Length, err = jsonCount(fields, "length"); err != nil {
+					return nil, err
+				}
+				if c.Kind, err = jsonString(fields, "kind", true); err != nil {
+					return nil, err
+				}
+				s.Companions = append(s.Companions, c)
 			}
 		}
 		m.Segments = append(m.Segments, s)
@@ -166,6 +192,20 @@ func (m *Manifest) check() error {
 				return segmentError(s.Path, "deletes are not strictly increasing")
 			}
 		}
+		for _, c := range s.Companions {
+			if c.Path == "" {
+				return segmentError(s.Path, "a companion has no path")
+			}
+			if !validContentHash(c.ContentHash) {
+				return segmentError(s.Path, "a companion's content_hash is not <algorithm>:<hex>")
+			}
+			if c.Length < 0 {
+				return manifestError("`length` is not a non-negative integer")
+			}
+			if c.Kind == "" {
+				return segmentError(s.Path, "a companion has no kind")
+			}
+		}
 		if s.Region != nil {
 			if len(s.Region.Countries) == 0 {
 				return segmentError(s.Path, "a region names no country")
@@ -217,6 +257,7 @@ func (m *Manifest) Within(countries []string) *Manifest {
 			// A copy all the way down, so that changing one manifest does
 			// not change the other.
 			s.Deletes = slices.Clone(s.Deletes)
+			s.Companions = slices.Clone(s.Companions)
 			if s.Region != nil {
 				s.Region = &Region{Countries: slices.Clone(s.Region.Countries)}
 			}
@@ -272,6 +313,22 @@ func (m *Manifest) JSON() []byte {
 					b.WriteString("        ]")
 				}
 				b.WriteString("\n      }")
+			}
+			if len(s.Companions) > 0 {
+				b.WriteString(",\n      \"companions\": [\n")
+				for j, c := range s.Companions {
+					b.WriteString("        {\n")
+					b.WriteString(`          "path": ` + jsonQuote(c.Path) + ",\n")
+					b.WriteString(`          "content_hash": ` + jsonQuote(c.ContentHash) + ",\n")
+					b.WriteString(`          "length": ` + strconv.FormatInt(c.Length, 10) + ",\n")
+					b.WriteString(`          "kind": ` + jsonQuote(c.Kind) + "\n")
+					b.WriteString("        }")
+					if j < len(s.Companions)-1 {
+						b.WriteString(",")
+					}
+					b.WriteString("\n")
+				}
+				b.WriteString("      ]")
 			}
 			b.WriteString("\n    }")
 			if i < len(m.Segments)-1 {

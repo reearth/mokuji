@@ -9,6 +9,22 @@ export interface ManifestSegment {
     region?: {
         countries: string[];
     };
+    /** Files bound to this segment (MANIFEST.md §3.4), which are no part of the collection. */
+    companions?: ManifestCompanion[];
+}
+/**
+ * A file bound to a segment (MANIFEST.md §3.4): one that names the segment's
+ * documents by their IDs, and so is right only beside it.
+ */
+export interface ManifestCompanion {
+    /** Where the file is, relative to the manifest. */
+    path: string;
+    /** `<algorithm>:<lowercase hex>` of the whole file. */
+    content_hash: string;
+    /** The file's length in bytes. */
+    length: number;
+    /** What the companion is, in the application's terms. */
+    kind: string;
 }
 /** A collection's manifest (MANIFEST.md §2). */
 export interface Manifest {
@@ -21,7 +37,8 @@ type Json = unknown;
  * A manifest already decoded from JSON, checked: its shape, a version this
  * reader implements, at least one segment, and for each a path, a content
  * hash of the form `<algorithm>:<lowercase hex>`, deletes strictly
- * increasing, and a region of distinct ISO 3166-1 alpha-2 codes. Keys this
+ * increasing, a region of distinct ISO 3166-1 alpha-2 codes, and companions
+ * each with a path, a content hash, a length and a kind. Keys this
  * version does not define are left out of what is returned, as a later
  * version may add some and the rest still reads.
  */

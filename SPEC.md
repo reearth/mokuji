@@ -136,15 +136,20 @@ the writer that made it, and the file says which one that was.
 This section is the core of the specification.
 
 A reader is assumed to cache the fixed header, the section table, the metadata
-section, the term index, and the completions section if there is one (§5.3.5).
-Together these are the *resident set*; they are sized to be small enough to hold
-permanently (tens of kilobytes for a typical index) and to be fetched in a
-single range request on a cold start.
+section, the term index, the term block offsets, the payload offsets
+(§5.5.1) if `HAS_PAYLOAD`, and, where the file has them, the digest (§5.9), the completions
+(§5.3.5), the document lengths (§5.7) and the document attributes (§5.8). Together these
+are the *resident set*; they are sized to be small enough to hold
+permanently and to be fetched in a single range request on a cold start. For
+a typical index that is tens of kilobytes. The offsets grow with the number of
+blocks, 8 bytes each, and the document lengths and attributes with the number
+of documents, so a file of hundreds of thousands of small payload blocks, or of
+millions of documents with lengths, holds megabytes resident (Appendix A).
 
 For a query of `k` terms returning `m` documents whose payload is retrieved:
 
 ```
-reads = 0                      resident set (header, section table, meta, term index)
+reads = 0                      resident set
       + k                      term blocks
       + k                      postings blocks
       + m'                     payload blocks
@@ -163,6 +168,20 @@ exceed the bound above.
 
 The bound is `O(k)`, linear in the number of query terms. It is not better than
 linear, and deliberately so; see Appendix A.
+
+**Payload by document ID.** A reader asked for the payload of a set `D` of
+document IDs, without a term, MUST read no dictionary or postings bytes for it
+and at most one payload block per distinct block holding a document of `D`:
+
+```
+reads <= blocks(D)             distinct payload blocks the documents fall in
+```
+
+Which block a document is in is arithmetic on the resident payload offsets
+(§5.5.1), so nothing is read to find it. Coalescing, as above, lowers the
+count further. A reader needs this when a file's payload holds document IDs as
+values — a neighbour, an edge of a graph — and one following them has a bound
+on each step, though how many steps it takes is its own business.
 
 ### 4.1 Prefix and range queries
 
@@ -226,7 +245,7 @@ deployment choice rather than a format one:
 
 | | resident set | term lookup | typical query |
 |---|---|---|---|
-| Fetched dictionary | tens to hundreds of KB | 1 read per block | 2 reads |
+| Fetched dictionary | tens to hundreds of KB, more for many blocks or documents (§4) | 1 read per block | 2 reads |
 | Resident dictionary | plus the dictionary's stored size | 0 reads | 1 read |
 
 On 1,744,962 Tokyo addresses at 1024 terms a block, the dictionary is 864 KB
@@ -255,10 +274,12 @@ makes an index safe to publish as a static file.
 | Fixed header (64 bytes)                          |
 | Section table                                    |
 | Metadata (provenance, tokenizer, parameters)     |  resident
+| Digest                                           |
 | Term index (block boundary keys)                 |
 | Completions, if any                              |
 | Term block offsets                               |
 | Payload offsets                                  |
+| Document lengths and attributes, if any          |
 +--------------------------------------------------+
 | Postings                                         |
 +--------------------------------------------------+
@@ -353,6 +374,7 @@ Section IDs:
 | ID | Name | Required |
 |---|---|---|
 | `0x0001` | Metadata | yes |
+| `0x0002` | Digest | no; a writer MUST write it (§5.9) |
 | `0x0010` | Term index | yes |
 | `0x0011` | Term blocks | yes |
 | `0x0012` | Term block offsets | yes |
@@ -662,7 +684,8 @@ compression without saying what the picture is of.
 
 Document `d` lives in block `d / docs_per_block` at index `d mod docs_per_block`.
 A fixed block size means the mapping is arithmetic rather than a lookup, so this
-section stays resident even for a large corpus.
+section is held whole and resident. It costs 8 bytes a block, which for a large
+corpus of small blocks is megabytes (§4).
 
 | Codec | Name | Status |
 |---|---|---|
@@ -910,6 +933,45 @@ over 2,521 documents. A column of small integers costs less; a column of
 timestamps costs about five bytes a document, and is still resident for a corpus
 of millions.
 
+### 5.9 Digest (`0x0002`)
+
+| Field | Encoding |
+|---|---|
+| `algorithm` | `u8`: `1` is SHA-256 (FIPS 180-4) |
+| `digest` | the rest of the section: 32 bytes for SHA-256 |
+
+The digest is SHA-256 over bytes 8 to 31 of the fixed header — the version,
+the flags, the section count and the statistics, which say how the sections
+are read — and then every other section in the section table, in the table's
+order, each as its `section_id` (`u16`), its `codec` (`u8`), its `length`
+(`u64`), then its bytes as stored. The magic, the table's offsets and any
+bytes outside the sections are not in it, and neither is the digest section,
+which cannot hold its own hash. The magic says only which spelling of the
+format a file has (Appendix A), and a file read the same under either has
+the same digest.
+
+Metadata writes a SHA-256 digest as `sha2-256:` and its 32 bytes in lowercase
+hexadecimal, the form a content hash has (§6).
+
+A writer MUST write this section, with `algorithm` `1` and `codec` `0`. A file
+written before it existed has none and is read as before; what it costs such a
+file is that no other file can be bound to it (§6.1). A reader MUST reject a
+digest section that is empty or whose `codec` is not `0`, and one whose
+`algorithm` is `1` and whose length is not 33. It MUST NOT reject a file for an
+`algorithm` it does not know, whatever its length, and treats such a file as
+having no digest.
+
+A reader is not asked to check the digest, since doing so means reading the
+whole file. One that holds the whole file anyway MAY.
+
+The section is for telling two files apart without reading them, which a
+content hash of the whole file cannot do for a reader that reads in ranges.
+Two files with the same sections, byte for byte, under the same header bytes 8
+to 31 have the same digest, and any difference in those, however small and
+wherever it is, gives a different one. Sections that point at other sections do so by
+absolute offset (§5.3.3, §5.5.1), so the same content placed differently is a
+different digest as well.
+
 ## 6. Metadata (`0x0001`)
 
 Canonical CBOR (RFC 8949 §4.2). A reader MUST tolerate unknown keys.
@@ -922,6 +984,8 @@ Canonical CBOR (RFC 8949 §4.2). A reader MUST tolerate unknown keys.
 | `source[].uri` | text | no | Where the source can be obtained |
 | `source[].modified` | text | no | When the source's publisher last changed it, in RFC 3339 |
 | `source[].retrieved` | text | no | When the builder obtained it, in RFC 3339 |
+| `source[].digest` | text | no | The source's digest (§5.9), as `sha2-256:<lowercase hex>`; present only on a Mokuji file this one is bound to (§6.1) |
+| `source[].length` | uint | with `digest` | The source's length in bytes |
 | `generator.name` | text | yes | Writer implementation |
 | `generator.version` | text | yes | Writer version |
 | `generator.params` | map | yes | Full build parameters |
@@ -973,6 +1037,34 @@ files, and their credits combined by whatever queries them together.
 specification. That registry standardizes identifiers; it does not standardize
 which tokenizer an index must use. Identifiers beginning `x-` are private and
 will never be registered.
+
+### 6.1 Bound sources
+
+A file can name another Mokuji file's documents: a precomputed shortcut between
+two vertices of a graph whose cells are documents of another file, say, or a
+neighbour's document ID. Such a file is right only beside the very file it was
+built against. Rebuilt, that file can number its documents differently, and
+the first then names other documents without anything being malformed: it
+answers, wrongly.
+
+A source entry with a `digest` says that this file is *bound* to that source.
+A reader that reads the file together with a file it takes to be that source
+MUST, before answering anything from the two together, compare the source's
+digest section with the entry's `digest`, and its length with the entry's
+`length` where the reader knows the source's length. Both are in the resident
+sets (§4), so the check costs no read.
+
+A file may be bound to several sources. The pair holds if one entry with a
+digest matches, and does not if none does or if the source has no digest; a
+reader MUST NOT answer from a pair that does not hold.
+
+An entry whose `digest` is not text of the form `<algorithm>:<lowercase hex>`,
+or that has a `digest` and no unsigned `length`, is malformed. A reader asked
+whether a pair holds answers no, without looking further, when the source has
+no digest; otherwise it MUST answer with an error rather than yes or no when
+any entry of the file is malformed, whatever the others say. It MAY refuse the
+file when it opens it. A well-formed entry naming an algorithm other than SHA-256
+matches no digest of this version.
 
 ## 7. Conformance
 
@@ -1355,9 +1447,46 @@ As with flag bit 0, the value is left unassigned rather than reused, so that it
 cannot collide with an implementation that read the earlier draft. A bitmap
 codec can come in a later minor version, defined.
 
+**Payload offsets are resident, and reading payload by document ID is
+bounded.** §5.5.1 called the payload offsets resident, and every reader held
+them so, but §4's list of the resident set left them out, along with the term
+block offsets, the document lengths and the document attributes, which every
+reader also holds and their own sections call resident. All of them are now
+listed, and §4 no longer says the set is always tens of kilobytes. The bound on
+payload by document ID was what the readers already did; stating it lets a file
+whose payload names other documents — a graph cut into cells, one cell a
+document and a block — count on one read per cell it follows. The resident
+payload offsets cost 8 bytes a block, which for hundreds of thousands of small
+blocks is megabytes at every open; a layout that does not hold them all can
+come later as a new section, without changing this one.
+
+**Files are bound by a digest of their sections, not by a hash of the whole
+file.** A file that names another file's documents, a precomputed shortcut
+between vertices of a graph whose cells are another file's documents, is
+right only beside the bytes it was built against, and a reader that reads in
+ranges cannot hash a whole file to check that it has them. The first proposal
+hashed the source's metadata: with a deterministic build (§3.4), the same
+metadata gives the same bytes. But determinism is a property of the writer and
+not of what is handed to it, and building a road network nationwide met
+exactly that: a preprocessing step that ordered rows differently on each run,
+so that the same sources, the same parameters and the same metadata gave
+differently numbered vertices. Hashing the resident set as well catches most
+such changes, through the payload offsets, but not a change that leaves every
+compressed block the length it was, such as vertices reordered within a cell.
+A digest of every section's bytes, and of the header fields that say how they
+are read, written by the writer once it has them all, catches every change to
+what a reader reads and costs a reader nothing it does not already read.
+
+The digest takes section `0x0002` without a new minor version. A reader written
+before it ignores the section, as §5.2 has every reader ignore a section it
+does not know, and reads the file as before; files written before it have no
+such section, and a reader of this version reads them as files with no digest.
+The one thing that changes for an earlier file is that nothing can be bound to
+it.
+
 ## Appendix B. A worked example
 
-`conformance/fixtures/tiny.mokuji` is 863 bytes and indexes four documents:
+`conformance/fixtures/tiny.mokuji` is 930 bytes and indexes four documents:
 
 ```
 tokyo chiyoda    35.694,139.754
@@ -1370,99 +1499,144 @@ Its full annotated hex dump is in `conformance/fixtures/tiny.hex`, and
 `dict.mokuji` alongside it is the same walk for a dictionary index — postings
 implied throughout, payload stored as delta-coded integers. The fixture
 is stored raw, so that it can be read against §5 by hand. What follows walks one
-query through it, `chuo`.
+query through it, `chuo`, and then the others the conformance cases ask of it.
 
 **Header**, at offset 0:
 
 ```
-00000000  4d 4f 4b 55 4a 49 00 00 00 01 0e 00 09 00 00 00  |MOKUJI..........|
+00000000  4d 4f 4b 55 4a 49 00 00 00 01 0e 00 0a 00 00 00  |MOKUJI..........|
 00000010  04 00 00 00 00 00 00 00 08 00 00 00 00 00 00 00  |................|
-00000020  40 00 00 00 00 00 00 00 d8 00 00 00 00 00 00 00  |@...............|
+00000020  40 00 00 00 00 00 00 00 f0 00 00 00 00 00 00 00  |@...............|
 ```
 
 Magic `MOKUJI` and two zero bytes; version 0.1; flags `0x000e`, so
-`HAS_PAYLOAD`, `HAS_FREQS` and `HAS_POSITIONS`; nine sections; four documents
-totalling eight tokens; the section table is 0xd8 bytes at offset 0x40.
+`HAS_PAYLOAD`, `HAS_FREQS` and `HAS_POSITIONS`; ten sections; four documents
+totalling eight tokens; the section table is 0xf0 bytes at offset 0x40.
 
-**Term index** (`0x0010`), at offset 600:
+**Section table**, 24 bytes a section, in ID order:
+
+| ID | Section | Offset | Length |
+|---|---|---|---|
+| `0x0001` | metadata | 304 | 337 |
+| `0x0002` | digest | 641 | 33 |
+| `0x0010` | term index | 674 | 27 |
+| `0x0011` | term blocks | 787 | 81 |
+| `0x0012` | term block offsets | 701 | 32 |
+| `0x0020` | postings | 771 | 4 |
+| `0x0030` | payload | 868 | 62 |
+| `0x0031` | payload offsets | 733 | 36 |
+| `0x0032` | document lengths | 769 | 2 |
+| `0x0060` | positions | 775 | 12 |
+
+Everything from 0 to 771 is the resident set (§4), so an opening read that
+asks for more than the file holds gets all of it at once, and none of the rest
+is read until a query asks.
+
+**Metadata** (`0x0001`), 337 bytes of CBOR: the source corpus and its hash, the
+generator and its parameters, the tokenizer `space-split`, generation 1.
+
+**Digest** (`0x0002`), at 641: algorithm 1, then the SHA-256 of header bytes 8
+to 31 and every other section (§5.9).
+
+**Term index** (`0x0010`), at 674:
 
 ```
-00000258  03 00 00 00 00 07 63 68 69 79 6f 64 61 00 05 6f  |......chiyoda..o|
-00000268  73 61 6b 61 00 05 74 6f 6b 79 6f                 |saka..tokyo|
+000002a2  03 00 00 00 00 07 63 68 69 79 6f 64 61 00 05 6f  |......chiyoda..o|
+000002b2  73 61 6b 61 00 05 74 6f 6b 79 6f                 |saka..tokyo|
 ```
 
 Three blocks, then three front-coded keys: `chiyoda`, `osaka`, `tokyo`, each
 with `shared_len` zero because they share no prefix. The greatest key not
 exceeding `chuo` is `chiyoda`, so block 0 is the only block that can hold it.
 
-**Term block offsets** (`0x0012`), at 627: block 0 spans `0x2d8..0x2f3`.
+**Term block offsets** (`0x0012`), at 701: blocks start at 787, 818 and 852,
+and the last ends at 868. Block 0 spans `0x313..0x332`.
 
-**Term block 0**, at 728, 27 bytes:
+**Term block 0**, at 787, 31 bytes:
 
 ```
-000002d8  02 00 00 07 63 68 69 79 6f 64 61 01 b9 05 00 cc  |....chiyoda.....|
-000002e8  05 02 02 02 75 6f 02 00 05 02 04                 |....uo.....|
+00000313  02 00 00 07 63 68 69 79 6f 64 61 01 83 06 00 87  |....chiyoda.....|
+00000323  06 02 02 02 75 6f 02 00 01 00 01 00 00 02 04     |....uo.........|
 ```
 
 Two entries, first term ID 0. Each carries two more fields than it would
 otherwise, because `HAS_POSITIONS` is set.
 
 Entry 0: `shared_len` 0, `suffix_len` 7, `chiyoda`; `doc_freq` 1;
-`postings_offset` `b9 05`, the first entry so absolute — 0x39 plus 5 shifted by
-seven is 697; `postings_len` **0**, so this term's postings are implied
-(§5.3.4); `positions_offset` `cc 05`, again absolute, 716; `positions_len` 2.
+`postings_offset` `83 06`, the first entry so absolute — 3 plus 6 shifted by
+seven is 771; `postings_len` **0**, so this term's postings are implied
+(§5.3.4): document 0, its own term ID; `positions_offset` `87 06`, again
+absolute, 775; `positions_len` 2.
 
 Entry 1: `shared_len` 2, `suffix_len` 2, `uo`; `doc_freq` 2; postings offset
-delta 0, because the entry before it consumed no bytes, so 697 again;
-`postings_len` 5; positions offset delta 2, so 718; `positions_len` 4.
+delta 0, so 771 again; `postings_len` **1**, so its postings follow in the
+entry itself (§5.3.4). The documents are `00 01`: the first is the zigzag of
+its distance from the document expected, one past entry 0's document 0, so
+1 + 0 = 1; the second is a gap less one, so 1 + 1 + 1 = 3. The frequencies are
+`00 00`, each one less than 1. Then positions offset delta 2, so 777, and
+`positions_len` 4.
 
-**Postings** for `chuo`, at 697, 5 bytes:
+No postings run is read for `chuo`, and none for `chiyoda`.
 
-```
-000002b9  00 02 01 03 00                                   |.....|
-```
-
-Codec 0; two documents. The document group has `bit_width` 1 and one byte,
-`0x03`, which is the bits `1, 1`. The first value is a document ID and the rest
-are gaps less one, so the documents are 1 and 1 + 1 + 1 = 3. The frequency
-group has `bit_width` 0 and therefore no bytes at all: every frequency is 1,
-stored as 0.
-
-**Positions** for `chuo`, at 718, 4 bytes:
+**Positions** for `chuo`, at 777, 4 bytes:
 
 ```
-000002ce  01 01 01 01                                      |....|
+00000309  01 01 01 01                                      |....|
 ```
 
 Two documents, one occurrence each, so two groups of one value. Each is
 `bit_width` 1 and one byte holding `1`: `chuo` is the second word of both
 documents, at position 1.
 
-**Document lengths** (`0x0032`), at 695, two bytes:
+**Payload offsets** (`0x0031`), at 733:
 
 ```
-000002b7  02 aa                                            |..|
+000002dd  00 00 00 00 02 00 00 00 02 00 00 00 64 03 00 00  |............d...|
+000002ed  00 00 00 00 83 03 00 00 00 00 00 00 a2 03 00 00  |................|
+000002fd  00 00 00 00                                      |....|
+```
+
+Payload codec 0, opaque, so no value count and no scale; two documents to a
+block; two blocks; then the offsets 868, 899 and 930. Documents 1 and 3 are in
+blocks 0 and 1.
+
+**Payload block 1**, at 899:
+
+```
+00000383  02 0e 33 35 2e 36 36 34 2c 31 33 39 2e 36 39 38  |..35.664,139.698|
+00000393  0e 33 34 2e 36 38 31 2c 31 33 35 2e 35 31 33     |.34.681,135.513|
+```
+
+Two entries, each a length and its bytes; document 3 is the second.
+
+**Document lengths** (`0x0032`), at 769, two bytes:
+
+```
+00000301  02 aa                                            |..|
 ```
 
 One bit-packed group of four values at `bit_width` 2, then one byte holding
 them least significant bit first: `0xaa` is `10 10 10 10`, so every document is
 two tokens long. Four documents, two bytes, and a scorer can normalize.
 
-**Payload offsets** (`0x0031`), at 659:
+**Term block 2 and a run.** `tokyo` is the only term in block 2, at 852: three
+documents, `postings_offset` 771 and `postings_len` 4, the one run in the file:
 
 ```
-00000293  00 00 00 00 02 00 00 00 02 00 00 00              |............|
+00000303  00 03 00 00                                      |....|
 ```
 
-Payload codec 0, opaque, so no value count and no scale; two documents to a
-block; two blocks; then the offsets.
+Codec 0; three documents. The document group has `bit_width` 0 and so no
+bytes: the first document is 0 and each gap less one is 0, so 0, 1, 2. The
+frequency group is `bit_width` 0 too: every frequency is 1, stored as 0.
 
-**Cost.** One term block read, one postings read, and one payload read per
-distinct payload block. For `tokyo AND chuo`, which matches document 1: four
-reads plus one, against a bound of `2k + m` = 5.
+**Cost.** For `chuo`: one term block read and one read per distinct payload
+block, two — three reads against a bound of `2k + m` = 4, because the postings
+read does not happen: the postings are in the entry. For `tokyo AND chuo`, which matches
+document 1: two term block reads, `tokyo`'s run, and one payload block — four
+reads against a bound of `2k + m` = 5. For `chiyoda` alone: one term block read
+and one payload read.
 
-For `chiyoda` alone: one term block read and one payload read. The postings
-read does not happen, because there were no postings to read. Nor does the
-positions read, because nothing asked for a phrase — the section is 12 bytes of
-a 863 byte file that most queries never touch, which is the shape the argument
-in §5.6a is about.
+The positions read happens only when something asks for a phrase — the
+section is 12 bytes of a 930 byte file that most queries never touch, which is
+the shape the argument in §5.6a is about.

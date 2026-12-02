@@ -14,6 +14,7 @@ package mokuji
 import (
 	"bytes"
 	"compress/flate"
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -647,7 +648,7 @@ func (b *Builder) Finish(meta []byte) ([]byte, error) {
 	// that a cold start fetches them in one read; postings and positions go
 	// before the term blocks that point into them, so that an offset is known
 	// before any block is built and the file is written in one pass.
-	order := []uint16{SectionMeta, SectionTermIndex}
+	order := []uint16{SectionMeta, SectionDigest, SectionTermIndex}
 	if completions != nil {
 		order = append(order, SectionCompletions)
 	}
@@ -679,7 +680,7 @@ func (b *Builder) Finish(meta []byte) ([]byte, error) {
 	}
 	termBlockOffsetsLen := 8 * uint64(len(chunks)+1)
 	payloadOffsetsLen := 12 + 8*uint64(len(payloadBlocks)+1)
-	postingsAt := headerLen + tableLen + uint64(len(meta)) + uint64(len(termIndex)) +
+	postingsAt := headerLen + tableLen + uint64(len(meta)) + digestLen + uint64(len(termIndex)) +
 		uint64(len(completions)) + termBlockOffsetsLen + payloadOffsetsLen +
 		uint64(len(docLengths)) + uint64(len(attributes))
 	positionsAt := postingsAt + postingsLen
@@ -690,6 +691,7 @@ func (b *Builder) Finish(meta []byte) ([]byte, error) {
 
 	lengthOf := map[uint16]uint64{
 		SectionMeta:             uint64(len(meta)),
+		SectionDigest:           digestLen,
 		SectionTermIndex:        uint64(len(termIndex)),
 		SectionCompletions:      uint64(len(completions)),
 		SectionTermBlockOffsets: termBlockOffsetsLen,
@@ -763,6 +765,9 @@ func (b *Builder) Finish(meta []byte) ([]byte, error) {
 		switch id {
 		case SectionMeta:
 			out = append(out, meta...)
+		case SectionDigest:
+			// Filled in below, once every section it covers is written.
+			out = append(out, make([]byte, digestLen)...)
 		case SectionTermIndex:
 			out = append(out, termIndex...)
 		case SectionCompletions:
@@ -795,6 +800,26 @@ func (b *Builder) Finish(meta []byte) ([]byte, error) {
 			out = append(out, b.sections[id]...)
 		}
 	}
+
+	// The header from the version to the statistics, then every other section
+	// as the table states it, in the table's order, and its bytes (SPEC.md
+	// §5.9).
+	digest := sha256.New()
+	digest.Write(out[8:32])
+	for _, id := range sorted {
+		if id == SectionDigest {
+			continue
+		}
+		var entry [11]byte
+		binary.LittleEndian.PutUint16(entry[:], id)
+		entry[2] = codecOf[id]
+		binary.LittleEndian.PutUint64(entry[3:], lengthOf[id])
+		digest.Write(entry[:])
+		digest.Write(out[offsetOf[id] : offsetOf[id]+lengthOf[id]])
+	}
+	at := offsetOf[SectionDigest]
+	out[at] = digestSHA256
+	copy(out[at+1:at+digestLen], digest.Sum(nil))
 	return out, nil
 }
 

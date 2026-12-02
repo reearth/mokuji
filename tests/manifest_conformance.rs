@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use mokuji::manifest::{Collection, Manifest};
-use mokuji::read::{block_on::block_on, CountingReader, OpenOptions, SliceReader};
+use mokuji::read::{block_on::block_on, CountingReader, Index, OpenOptions, SliceReader};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -92,4 +92,24 @@ fn the_manifest_describes_its_fixtures() {
         let bytes = std::fs::read(fixtures().join(&segment.path)).unwrap();
         assert_eq!(bytes.len() as u64, segment.length, "{}", segment.path);
     }
+}
+
+#[test]
+fn a_companion_is_bound_to_its_segment() {
+    let manifest =
+        Manifest::parse(&std::fs::read_to_string(fixtures().join("collection.json")).unwrap())
+            .unwrap();
+    let (segment, companion) = manifest
+        .segments
+        .iter()
+        .flat_map(|s| s.companions.iter().map(move |c| (s, c)))
+        .next()
+        .expect("the collection lists a companion");
+    assert_eq!(companion.kind, "ids");
+    let bytes = std::fs::read(fixtures().join(&companion.path)).unwrap();
+    assert_eq!(bytes.len() as u64, companion.length);
+    let segment = std::fs::read(fixtures().join(&segment.path)).unwrap();
+    let companion = block_on(Index::open(SliceReader::new(bytes))).unwrap();
+    let segment = block_on(Index::open(SliceReader::new(segment))).unwrap();
+    assert!(companion.bound_to(&segment).unwrap());
 }

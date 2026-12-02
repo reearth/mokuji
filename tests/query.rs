@@ -199,6 +199,7 @@ fn coverings() -> MokujiIndex<SliceReader> {
             uri: None,
             retrieved: None,
             modified: None,
+            bound: None,
         }],
         generator: Generator {
             name: "test".to_string(),

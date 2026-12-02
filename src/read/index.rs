@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use crate::codec::{bitpack, block, varint};
 use crate::format::{
     parse_section_table, unzigzag, Error, Flags, Header, PayloadCodec, Result, SectionCodec,
-    SectionEntry, SectionId,
+    SectionEntry, SectionId, DIGEST_LEN, DIGEST_SHA2_256,
 };
 
+use crate::meta::ContentHash;
 use crate::read::term::{self, find_in_block, TermEntry, TermIndex};
 use crate::read::{postings, Completions, RangeReader};
 
@@ -17,14 +18,9 @@ use crate::read::{postings, Completions, RangeReader};
 /// but its size is only known after the section table has been parsed — which
 /// is itself part of it. Reading a prefix optimistically resolves that: for any
 /// file whose resident set fits, opening costs exactly one read. The value is a
-/// reader's choice, not a property of the format.
-const OPEN_PREFIX: u32 = 64 * 1024;
-
-/// How wide a single read may grow when gathering the resident set.
-///
-/// Beyond this, reading the gaps between sections would cost more than the
-/// reads it saves, and the reader falls back to fetching each on its own.
-const MAX_RESIDENT_SPAN: u64 = 8 * 1024 * 1024;
+/// reader's choice, not a property of the format; it is the one the readers in
+/// the other languages make, so that a file costs the same reads in each.
+const OPEN_PREFIX: u32 = 256 * 1024;
 
 /// One column of per-document numbers (`SPEC.md` §5.8).
 ///
@@ -240,6 +236,7 @@ pub struct Index<R> {
     term_index: Vec<u8>,
     term_block_offsets: Vec<u8>,
     payload_offsets: Vec<u8>,
+    digest: Option<[u8; 32]>,
     doc_lengths: Option<Vec<u64>>,
     columns: Vec<Column>,
     completions: Option<Completions>,
@@ -295,29 +292,51 @@ impl<R: RangeReader> Index<R> {
         if let Some(s) = sections.iter().find(|s| s.id == SectionId::COMPLETIONS) {
             wanted.push((s.id, s.offset, s.length, s.codec));
         }
+        // Resident when present, so that a pair of files can be checked
+        // without reading anything more (SPEC.md §6.1).
+        if let Some(s) = sections.iter().find(|s| s.id == SectionId::DIGEST) {
+            if s.codec != SectionCodec::Raw || s.length == 0 {
+                return Err(Error::Malformed {
+                    detail: "the digest section is empty or not stored raw",
+                });
+            }
+            wanted.push((s.id, s.offset, s.length, s.codec));
+        }
 
         // The recommended layout puts the resident sections together at the
         // head of the file, so when the opening prefix does not reach far
         // enough the remedy is to extend it once rather than to fetch each
         // section on its own. Extending rather than re-reading also keeps a
         // section that straddles the boundary from costing a read of its own.
+        // The document lengths and attributes are read whole at open too
+        // (below), so the span reaches them as well: they are part of the
+        // resident set (SPEC.md §4). However far it reaches, it is one read,
+        // as in the other languages, so that opening a file costs the same
+        // in each; a layout that scatters the resident sections pays for the
+        // gaps in bytes rather than in reads.
         let span_end = wanted
             .iter()
             .map(|(_, o, l, _)| o + l)
+            .chain(
+                sections
+                    .iter()
+                    .filter(|s| s.id == SectionId::DOC_LENGTHS || s.id == SectionId::DOC_ATTRIBUTES)
+                    .map(|s| s.offset + s.length),
+            )
             .max()
             .expect("non-empty");
         let mut head = prefix;
         let held = head.len() as u64;
-        if span_end > held && span_end - held <= MAX_RESIDENT_SPAN {
-            let len = u32::try_from(span_end - held).expect("bounded above");
+        if span_end > held {
+            let len = u32::try_from(span_end - held).map_err(|_| Error::Malformed {
+                detail: "the resident sections span more than one read can hold",
+            })?;
             let tail = reader.read_range(held, len).await?;
             head.extend_from_slice(&tail);
         }
 
         let mut resident = BTreeMap::new();
         for (id, offset, length, codec) in wanted {
-            // A file whose resident sections are scattered too widely to gather
-            // is still readable; it just costs a read each.
             let bytes = fetch(&reader, &head, offset, length).await?;
             // A resident section is read whole, so the whole of it is one unit.
             resident.insert(id, decode_unit(codec, bytes)?);
@@ -373,6 +392,20 @@ impl<R: RangeReader> Index<R> {
             None => Vec::new(),
         };
 
+        // A digest by an algorithm this reader does not know is no digest to
+        // it, and does not make the file unreadable (SPEC.md §5.9).
+        let digest = match resident.remove(&SectionId::DIGEST) {
+            Some(bytes) if bytes[0] == DIGEST_SHA2_256 => {
+                if bytes.len() != DIGEST_LEN {
+                    return Err(Error::Malformed {
+                        detail: "a SHA-256 digest section is not 33 bytes",
+                    });
+                }
+                Some(bytes[1..].try_into().expect("checked to be 33 bytes"))
+            }
+            _ => None,
+        };
+
         let completions = match resident.remove(&SectionId::COMPLETIONS) {
             Some(bytes) => Some(Completions::decode(&bytes, header.num_docs)?),
             None => None,
@@ -412,6 +445,7 @@ impl<R: RangeReader> Index<R> {
             payload_offsets: resident
                 .remove(&SectionId::PAYLOAD_OFFSETS)
                 .unwrap_or_default(),
+            digest,
             term_blocks_codec,
             payload_codec,
             term_blocks,
@@ -551,6 +585,52 @@ impl<R: RangeReader> Index<R> {
     /// that only answers queries has no reason to interpret it.
     pub fn meta(&self) -> &[u8] {
         &self.meta
+    }
+
+    /// The file's digest (`SPEC.md` §5.9), or `None` for a file written
+    /// before files had one, or with an algorithm this reader does not know.
+    pub fn digest(&self) -> Option<ContentHash> {
+        self.digest.as_ref().map(|d| ContentHash::sha2_256(d))
+    }
+
+    /// Whether this file may be read together with `source`, as the file it
+    /// was built against (`SPEC.md` §6.1): whether one of its source entries
+    /// states `source`'s digest and length. A file bound to nothing is bound
+    /// to no file, and no file is bound to one without a digest.
+    ///
+    /// Both are held once the files are open, so this costs no read.
+    pub fn bound_to<S: RangeReader>(&self, source: &Index<S>) -> Result<bool> {
+        let Some(digest) = source.digest() else {
+            return Ok(false);
+        };
+        let length = source.reader.file_len();
+        // Only what a binding states is looked at here, as the other
+        // languages look at it: the rest of the metadata is no business of
+        // this question. Decoding it is, and Rust's decoder refuses metadata
+        // that is not canonical CBOR of the types SPEC.md §6 uses
+        // (CONTRIBUTING.md).
+        let meta = crate::meta::decode(&self.meta)?;
+        let Some(crate::meta::Value::Array(entries)) = meta.get("source") else {
+            return Ok(false);
+        };
+        let mut holds = false;
+        for entry in entries {
+            let Some(stated) = entry.get("digest") else {
+                continue;
+            };
+            let stated = stated.as_text().ok_or(Error::Malformed {
+                detail: "a metadata source's digest is not text",
+            })?;
+            let stated = ContentHash::parse(stated)?;
+            let bound_length = entry
+                .get("length")
+                .and_then(crate::meta::Value::as_uint)
+                .ok_or(Error::Malformed {
+                    detail: "a metadata source with a digest has no length",
+                })?;
+            holds |= stated == digest && bound_length == length;
+        }
+        Ok(holds)
     }
 
     /// The resident term index.

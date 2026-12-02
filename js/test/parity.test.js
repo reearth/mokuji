@@ -15,6 +15,7 @@ import {
   MokujiError,
   MokujiIndex,
   NoColumnError,
+  SECTION_DIGEST,
   SECTION_META,
   SECTION_PAYLOAD,
   SECTION_POSITIONS,
@@ -236,6 +237,38 @@ test("manifest: refuses what it cannot trust", async () => {
   for (const text of refusals) assert.throws(() => parseManifest(text), MokujiError, text);
 });
 
+test("manifest: reads a segment's companions, and refuses one that is not whole", async () => {
+  const text = await readFile(`${FIXTURES}collection.json`, "utf8");
+  const manifest = parseManifest(text);
+  assert.equal(manifest.segments[0].companions.length, 1);
+  const [companion] = manifest.segments[0].companions;
+  assert.equal(companion.path, "names-companion.mokuji");
+  assert.match(companion.content_hash, /^sha2-256:[0-9a-f]{64}$/);
+  assert.equal(companion.length, (await readFile(`${FIXTURES}names-companion.mokuji`)).length);
+  assert.equal(companion.kind, "ids");
+  // Not part of the collection: no segment is made of it.
+  assert.deepEqual(manifest.segments.map((s) => s.path), ["names.mokuji", "names-delta.mokuji"]);
+  assert.equal(manifest.segments[1].companions, undefined);
+
+  const good = JSON.parse(text);
+  const bad = (change) => {
+    const copy = structuredClone(good);
+    change(copy.segments[0].companions[0]);
+    return JSON.stringify(copy);
+  };
+  const refusals = [
+    bad((c) => delete c.kind),
+    bad((c) => (c.kind = "")),
+    bad((c) => (c.path = "")),
+    bad((c) => delete c.path),
+    bad((c) => (c.content_hash = "abcd")),
+    bad((c) => (c.content_hash = "sha2-256:ABCD")),
+    bad((c) => delete c.length),
+    bad((c) => (c.length = -1)),
+  ];
+  for (const refused of refusals) assert.throws(() => parseManifest(refused), MokujiError, refused);
+});
+
 test("manifest: a collection is opened only from one that parses", async () => {
   const collection = parseManifest(await readFile(`${FIXTURES}collection.json`, "utf8"));
   await assert.rejects(
@@ -371,6 +404,7 @@ test("refusals are the library's own errors", async () => {
 
 test("section identifiers are the specification's", () => {
   assert.equal(SECTION_META, 0x0001);
+  assert.equal(SECTION_DIGEST, 0x0002);
   assert.equal(SECTION_TERM_BLOCKS, 0x0011);
   assert.equal(SECTION_POSITIONS, 0x0060);
 });

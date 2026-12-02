@@ -4,6 +4,7 @@
 
 from .reader import (
     MANIFEST_VERSION,
+    Bound,
     BytesSource,
     CollectionCompletion,
     CollectionSearch,
@@ -67,6 +68,7 @@ from .writer import (
 
 __all__ = [
     "MANIFEST_VERSION",
+    "Bound",
     "BytesSource",
     "CollectionCompletion",
     "CollectionSearch",

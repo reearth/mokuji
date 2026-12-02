@@ -21,7 +21,31 @@ struct Suite {
     #[serde(default)]
     completion: Vec<Completion>,
     #[serde(default)]
+    payload: Vec<PayloadCase>,
+    #[serde(default)]
+    pair: Vec<Pair>,
+    #[serde(default)]
     malformed: Vec<Malformed>,
+}
+
+/// A file read together with another it may be bound to (`SPEC.md` §6.1).
+#[derive(Deserialize)]
+struct Pair {
+    name: String,
+    fixture: String,
+    source: String,
+    holds: bool,
+    reads: u32,
+}
+
+/// Payload asked for by document ID, with no term (`SPEC.md` §4).
+#[derive(Deserialize)]
+struct PayloadCase {
+    name: String,
+    fixture: String,
+    docs: Vec<u64>,
+    payloads: Vec<String>,
+    reads: u32,
 }
 
 /// A file with one rule broken, which a reader rejects when it opens it or
@@ -201,6 +225,118 @@ fn every_completion_comes_from_where_the_case_says_within_its_reads() {
 }
 
 #[test]
+fn payload_by_document_id_reads_one_block_each() {
+    let suite = suite();
+    assert!(!suite.payload.is_empty(), "no payload cases were loaded");
+
+    for case in &suite.payload {
+        let reader = CountingReader::new(SliceReader::new(load(&case.fixture)));
+        let index = block_on(Index::open_with(&reader, UNCOALESCED)).expect(&case.name);
+        reader.reset();
+        let payloads: Vec<String> = block_on(index.payload_span(&case.docs))
+            .expect(&case.name)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(payloads, case.payloads, "{}: payloads", case.name);
+        assert_eq!(reader.reads(), case.reads, "{}: read count", case.name);
+    }
+}
+
+#[test]
+fn a_bound_file_holds_only_with_its_source_and_reads_nothing_to_say_so() {
+    let suite = suite();
+    assert!(!suite.pair.is_empty(), "no pair cases were loaded");
+
+    for case in &suite.pair {
+        let reader = CountingReader::new(SliceReader::new(load(&case.fixture)));
+        let source_reader = CountingReader::new(SliceReader::new(load(&case.source)));
+        let index = block_on(Index::open(&reader)).expect(&case.name);
+        let source = block_on(Index::open(&source_reader)).expect(&case.name);
+        reader.reset();
+        source_reader.reset();
+        let holds = index.bound_to(&source).expect(&case.name);
+        assert_eq!(holds, case.holds, "{}", case.name);
+        assert_eq!(
+            reader.reads() + source_reader.reads(),
+            case.reads,
+            "{}: read count",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn the_digest_is_the_hash_the_specification_describes() {
+    // Recomputed here from the bytes, as SPEC.md §5.9 states it: the header
+    // from the version to the statistics, then every other section by the
+    // table, in its order. `dict-deflate` stores sections compressed, so the
+    // codec byte is not always zero.
+    use sha2::{Digest, Sha256};
+    for name in ["names", "dict-deflate"] {
+        let bytes = load(name);
+        let index = block_on(Index::open(SliceReader::new(bytes.clone()))).unwrap();
+        let mut digest = Sha256::new();
+        digest.update(&bytes[8..32]);
+        for s in index.sections() {
+            if s.id == SectionId::DIGEST {
+                continue;
+            }
+            digest.update(s.id.0.to_le_bytes());
+            digest.update([s.codec as u8]);
+            digest.update(s.length.to_le_bytes());
+            digest.update(&bytes[s.offset as usize..(s.offset + s.length) as usize]);
+        }
+        let want = mokuji::meta::ContentHash::sha2_256(&digest.finalize());
+        assert_eq!(index.digest(), Some(want), "{name}");
+    }
+    let deflate = block_on(Index::open(SliceReader::new(load("dict-deflate")))).unwrap();
+    assert!(deflate
+        .sections()
+        .iter()
+        .any(|s| s.codec != mokuji::format::SectionCodec::Raw));
+}
+
+#[test]
+fn a_digest_by_an_unknown_algorithm_is_none_whatever_its_length() {
+    let mut bytes = load("names");
+    let index = block_on(Index::open(SliceReader::new(bytes.clone()))).unwrap();
+    let at = index
+        .sections()
+        .iter()
+        .find(|s| s.id == SectionId::DIGEST)
+        .unwrap()
+        .offset as usize;
+    bytes[at] = 2;
+    // And 32 bytes long, which only SHA-256's 33 rule out: the digest is the
+    // second entry of the table, after the metadata.
+    let entry = 64 + 24;
+    assert_eq!(bytes[entry], 0x02);
+    bytes[entry + 16..entry + 24].copy_from_slice(&32u64.to_le_bytes());
+    let unknown = block_on(Index::open(SliceReader::new(bytes))).unwrap();
+    assert_eq!(unknown.digest(), None);
+    let companion = block_on(Index::open(SliceReader::new(load("names-companion")))).unwrap();
+    assert!(!companion.bound_to(&unknown).unwrap());
+}
+
+#[test]
+fn a_malformed_binding_is_refused_when_asked_about() {
+    // `names-companion` with the first digit of its bound digest made `G`,
+    // which is no hexadecimal digit: the file opens, and the pair is refused.
+    let mut bytes = load("names-companion");
+    let key = b"fdigestxIsha2-256:";
+    let at = bytes
+        .windows(key.len())
+        .position(|w| w == key)
+        .expect("the companion states a digest")
+        + key.len();
+    bytes[at] = b'G';
+    let companion = block_on(Index::open(SliceReader::new(bytes))).unwrap();
+    let names = block_on(Index::open(SliceReader::new(load("names")))).unwrap();
+    assert!(companion.bound_to(&names).is_err());
+}
+
+#[test]
 fn coalescing_never_costs_more_than_the_cases_say() {
     // Reading neighbouring blocks as one can only lower the count, and must
     // not change an answer.
@@ -228,6 +364,18 @@ fn coalescing_never_costs_more_than_the_cases_say() {
             .map(ToString::to_string)
             .collect();
         assert_eq!(docs, case.docs, "{}: documents", case.name);
+        assert_eq!(payloads, case.payloads, "{}: payloads", case.name);
+        assert!(reader.reads() <= case.reads, "{}: read count", case.name);
+    }
+    for case in &suite.payload {
+        let reader = CountingReader::new(SliceReader::new(load(&case.fixture)));
+        let index = block_on(Index::open(&reader)).expect(&case.name);
+        reader.reset();
+        let payloads: Vec<String> = block_on(index.payload_span(&case.docs))
+            .expect(&case.name)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
         assert_eq!(payloads, case.payloads, "{}: payloads", case.name);
         assert!(reader.reads() <= case.reads, "{}: read count", case.name);
     }
@@ -297,6 +445,65 @@ fn opening_the_file_costs_one_read() {
     let reader = CountingReader::new(SliceReader::new(load("tiny")));
     block_on(Index::open(&reader)).unwrap();
     assert_eq!(reader.reads(), 1);
+}
+
+/// A file of `docs` documents, one to a payload block, so that its payload
+/// offsets, which are resident, take 8 bytes a document.
+fn one_document_a_block(docs: u64) -> Vec<u8> {
+    use mokuji::meta::{cbor_map, ContentHash, Generator, Meta, Source, Tokenizer, Value};
+    use mokuji::write::{Builder, Options};
+    let mut builder = Builder::new(Options {
+        docs_per_payload_block: 1,
+        // A million blocks deflated one by one would make this the slowest
+        // test in the suite, for nothing it asks about.
+        compress: false,
+        ..Options::default()
+    })
+    .unwrap();
+    for doc in 0..docs {
+        builder.add_document(doc.to_string().into_bytes()).unwrap();
+    }
+    for doc in 0..docs {
+        builder.add_posting(b"all", doc, 1).unwrap();
+    }
+    let meta = Meta {
+        generation: 1,
+        sources: vec![Source {
+            content_hash: ContentHash::sha2_256(&[0; 32]),
+            ..Source::default()
+        }],
+        generator: Generator {
+            name: "test".into(),
+            version: "0".into(),
+            params: cbor_map(Vec::<(String, Value)>::new()),
+        },
+        tokenizer: Tokenizer {
+            id: "identity".into(),
+            params: cbor_map(Vec::<(String, Value)>::new()),
+        },
+        attrs: None,
+        license: None,
+        attribution: None,
+    };
+    builder.finish(&meta.encode()).unwrap()
+}
+
+#[test]
+fn a_resident_set_that_fits_the_opening_read_costs_that_read_alone() {
+    // 160 KB of payload offsets: past 64 KiB, within the 256 KiB every reader
+    // asks for first.
+    let reader = CountingReader::new(SliceReader::new(one_document_a_block(20_000)));
+    block_on(Index::open(&reader)).unwrap();
+    assert_eq!(reader.reads(), 1);
+}
+
+#[test]
+fn a_resident_set_of_megabytes_costs_one_read_more() {
+    // 9.6 MB of payload offsets, read in one span after the opening read,
+    // however wide, as every reader reads it.
+    let reader = CountingReader::new(SliceReader::new(one_document_a_block(1_200_000)));
+    block_on(Index::open(&reader)).unwrap();
+    assert_eq!(reader.reads(), 2);
 }
 
 #[test]

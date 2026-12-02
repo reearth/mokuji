@@ -14,7 +14,7 @@ mod collection;
 mod document;
 
 pub use collection::{Collection, Completion, Hit};
-pub use document::{Manifest, Region, Segment, VERSION};
+pub use document::{Companion, Manifest, Region, Segment, VERSION};
 
 /// What can go wrong reading a manifest or opening a collection.
 #[derive(Debug)]

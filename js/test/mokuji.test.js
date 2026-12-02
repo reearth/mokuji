@@ -117,6 +117,105 @@ for (const testCase of tables.completion ?? []) {
   });
 }
 
+for (const testCase of tables.payload ?? []) {
+  test(`payload: ${testCase.name} (${testCase.fixture})`, async () => {
+    const index = await MokujiIndex.open(await fileSource(testCase.fixture));
+    index.coalesce = false;
+    index.resetStats();
+    assert.deepEqual(await index.payloadSpan(testCase.docs), testCase.payloads);
+    assert.equal(index.stats.requests, testCase.reads);
+  });
+}
+
+test("the payload cases were read", () => {
+  assert.ok((tables.payload ?? []).length > 0);
+});
+
+for (const testCase of tables.pair ?? []) {
+  test(`pair: ${testCase.name} (${testCase.fixture} with ${testCase.source})`, async () => {
+    const index = await MokujiIndex.open(await fileSource(testCase.fixture));
+    const source = await MokujiIndex.open(await fileSource(testCase.source));
+    for (const file of [index, source]) {
+      file.coalesce = false;
+      file.resetStats();
+    }
+    assert.equal(index.boundTo(source), testCase.holds);
+    assert.equal(index.stats.requests + source.stats.requests, testCase.reads);
+  });
+}
+
+test("the pair cases were read", () => {
+  assert.ok((tables.pair ?? []).length > 0);
+});
+
+test("the malformed cases include a digest of the wrong length", () => {
+  assert.ok((tables.malformed ?? []).some((c) => c.name === "digest-length"));
+});
+
+test("gives a file's digest, and states a bound source's", async () => {
+  const names = await MokujiIndex.open(await fileSource("names"));
+  assert.match(names.digest, /^sha2-256:[0-9a-f]{64}$/);
+  const companion = await MokujiIndex.open(await fileSource("names-companion"));
+  const bound = companion.sources.filter((s) => s.bound);
+  assert.deepEqual(bound.map((s) => s.bound), [{ digest: names.digest, length: names.fileLength }]);
+  // A file bound to nothing says so in every entry.
+  const tiny = await MokujiIndex.open(await fileSource("tiny"));
+  assert.ok(tiny.sources.every((s) => s.bound === null));
+  assert.notEqual(tiny.digest, names.digest);
+});
+
+test("a digest by an algorithm the reader does not know is none, and nothing is bound to it", async () => {
+  const bytes = new Uint8Array(await readFile(`${CONFORMANCE}fixtures/names.mokuji`));
+  const names = await MokujiIndex.open({ read: (offset, length) => bytes.subarray(offset, offset + length) });
+  const at = names.sections.get(0x0002).offset;
+  const unknown = bytes.slice();
+  unknown[at] = 2;
+  // And of another length, which only SHA-256's 33 bytes rule out: the digest
+  // is the second entry of the table, after the metadata.
+  const entry = 64 + 24;
+  assert.equal(unknown[entry], 0x02);
+  new DataView(unknown.buffer).setBigUint64(entry + 16, 32n, true);
+  const index = await MokujiIndex.open({ read: (offset, length) => unknown.subarray(offset, offset + length) });
+  assert.equal(index.digest, null);
+  const companion = await MokujiIndex.open(await fileSource("names-companion"));
+  assert.equal(companion.boundTo(names), true);
+  assert.equal(companion.boundTo(index), false);
+});
+
+test("a malformed binding opens, and is refused when asked about", async () => {
+  // `names-companion` with the first digit of its bound digest made `G`, which
+  // is no hexadecimal digit.
+  const bytes = new Uint8Array(await readFile(`${CONFORMANCE}fixtures/names-companion.mokuji`));
+  const key = new TextEncoder().encode("fdigestxIsha2-256:");
+  const at = bytes.findIndex((_, i) => key.every((b, j) => bytes[i + j] === b)) + key.length;
+  assert.ok(at >= key.length, "the companion states a digest");
+  bytes[at] = "G".charCodeAt(0);
+  const companion = await MokujiIndex.open({ read: (offset, length) => bytes.subarray(offset, offset + length) });
+  const names = await MokujiIndex.open(await fileSource("names"));
+  assert.throws(() => companion.boundTo(names), MokujiError);
+});
+
+test("a source of another length is not the one a file was bound to", async () => {
+  const names = await MokujiIndex.open(await fileSource("names"));
+  const companion = await MokujiIndex.open(await fileSource("names-companion"));
+  names.fileLength += 1;
+  assert.equal(companion.boundTo(names), false);
+  // A source that cannot say its length says it all the same when the
+  // opening read comes back short, so one byte more is still told apart.
+  const bytes = new Uint8Array(await readFile(`${CONFORMANCE}fixtures/names.mokuji`));
+  const unsized = (data) => MokujiIndex.open({ read: (offset, length) => data.subarray(offset, offset + length) });
+  const longer = new Uint8Array(bytes.length + 1);
+  longer.set(bytes);
+  assert.equal(companion.boundTo(await unsized(longer)), false);
+  // Past the opening read it cannot, and the digest alone is compared: bytes
+  // after the last section leave it as it is.
+  const padded = new Uint8Array(bytes.length + 300 * 1024);
+  padded.set(bytes);
+  const far = await unsized(padded);
+  assert.equal(far.fileLength, undefined);
+  assert.equal(companion.boundTo(far), true);
+});
+
 for (const testCase of tables.collection ?? []) {
   test(`collection: ${testCase.name}`, async () => {
     const manifest = JSON.parse(
@@ -155,6 +254,13 @@ test("reading neighbouring blocks together never costs more than the cases say",
     const { docs, payloads } = await index.complete(testCase.prefix, testCase.limit);
     assert.deepEqual(docs, testCase.docs, testCase.name);
     assert.deepEqual(payloads, testCase.payloads, testCase.name);
+    assert.ok(index.stats.requests <= testCase.reads, testCase.name);
+    if (index.stats.requests < testCase.reads) fewer += 1;
+  }
+  for (const testCase of tables.payload ?? []) {
+    const index = await MokujiIndex.open(await fileSource(testCase.fixture));
+    index.resetStats();
+    assert.deepEqual(await index.payloadSpan(testCase.docs), testCase.payloads, testCase.name);
     assert.ok(index.stats.requests <= testCase.reads, testCase.name);
     if (index.stats.requests < testCase.reads) fewer += 1;
   }

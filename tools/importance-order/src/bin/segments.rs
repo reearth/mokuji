@@ -129,6 +129,7 @@ fn main() {
                     Vec::new()
                 },
                 region: None,
+                companions: Vec::new(),
             })
             .collect(),
     };

@@ -30,6 +30,7 @@ const INLINE = 1;
 
 const SECTION = {
   META: 0x0001,
+  DIGEST: 0x0002,
   TERM_INDEX: 0x0010,
   TERM_BLOCKS: 0x0011,
   TERM_BLOCK_OFFSETS: 0x0012,
@@ -45,6 +46,7 @@ const SECTION = {
 // Section identifiers (SPEC.md §5), for a caller that reads a section of its
 // own or writes one. The same names the Go module exports.
 export const SECTION_META = SECTION.META;
+export const SECTION_DIGEST = SECTION.DIGEST;
 export const SECTION_TERM_INDEX = SECTION.TERM_INDEX;
 export const SECTION_TERM_BLOCKS = SECTION.TERM_BLOCKS;
 export const SECTION_TERM_BLOCK_OFFSETS = SECTION.TERM_BLOCK_OFFSETS;
@@ -58,6 +60,11 @@ export const SECTION_POSITIONS = SECTION.POSITIONS;
 
 const CODEC_RAW = 0;
 const CODEC_DEFLATE = 1;
+
+/** The digest section's length: the algorithm, then 32 bytes (SPEC.md §5.9). */
+const DIGEST_LEN = 33;
+/** The digest algorithm SHA-256, the one this version defines. */
+const DIGEST_SHA2_256 = 1;
 
 const PAYLOAD_OPAQUE = 0;
 const PAYLOAD_DELTA_INTS = 1;
@@ -157,6 +164,12 @@ export interface Provenance {
   retrieved: string | null;
   /** When its publisher last changed it, RFC 3339 — how current the data is. */
   modified: string | null;
+  /**
+   * When the source is a Mokuji file this one names the documents of, the
+   * file it was built against (SPEC.md §6.1): its digest, `sha2-256:<hex>`,
+   * and its length in bytes. Null for any other source.
+   */
+  bound: { digest: string; length: number } | null;
 }
 
 /** One named column of per-document numbers (SPEC.md §5.8). */
@@ -536,6 +549,29 @@ const isMap = (value: CborValue | undefined): value is { [key: string]: CborValu
 const field = (value: CborValue | undefined, key: string): CborValue | undefined =>
   isMap(value) ? value[key] : undefined;
 
+/**
+ * The file a metadata source entry binds this one to (SPEC.md §6.1), null
+ * when it states none, or a reason when it states one wrongly: a digest that
+ * is not text in `<algorithm>:<lowercase hex>` form, or one without a length.
+ * `boundTo` refuses such an entry when it is asked about a pair, as Rust's
+ * `Index::bound_to` does; Rust's `MokujiIndex`, which decodes the metadata
+ * into types when it opens a file, refuses the file then.
+ */
+function boundOf(entry: CborValue | undefined): { digest: string; length: number } | string | null {
+  const digest = field(entry, "digest");
+  if (digest === undefined) return null;
+  if (typeof digest !== "string") return "a metadata source's digest is not text";
+  if (!/^[^:]+:[0-9a-f]+$/.test(digest)) return "a metadata source's digest is not <algorithm>:<lowercase hex>";
+  const length = field(entry, "length");
+  // Past 2^53 the decoder gives an integer it cannot hold exactly. No file this
+  // reader can open is that long, so such a length never matches, but it is a
+  // length all the same, as it is to the other readers.
+  if (typeof length !== "number" || !Number.isInteger(length) || length < 0) {
+    return "a metadata source with a digest has no length";
+  }
+  return { digest, length };
+}
+
 // --- a file ---------------------------------------------------------------
 
 /** One open Mokuji file: its resident set held, everything else read on demand. */
@@ -576,6 +612,12 @@ export class MokujiIndex {
   attribution!: string | null;
   /** What it was derived from, and when (SPEC.md §6). */
   sources!: Provenance[];
+  /**
+   * The file's digest (SPEC.md §5.9), `sha2-256:<lowercase hex>`, or null for
+   * a file written before files had one, or with an algorithm this reader
+   * does not know.
+   */
+  digest!: string | null;
   /** What wrote it, and how. */
   generator!: Generator;
   /** What a query goes through before it is looked up. */
@@ -653,9 +695,10 @@ export class MokujiIndex {
       );
     }
     const range = response.headers.get("Content-Range");
-    if (range && this.fileLength === undefined) {
-      this.fileLength = Number(range.split("/")[1]);
-    }
+    // `bytes 0-99/*` says the length is not known, and is left so; only a
+    // total of digits is a length, as the other languages read it.
+    const total = range?.split("/")[1]?.trim() ?? "";
+    if (/^[0-9]+$/.test(total) && this.fileLength === undefined) this.fileLength = Number(total);
     const bytes = new Uint8Array(await response.arrayBuffer());
     this.stats.requests += 1;
     this.stats.bytes += bytes.length;
@@ -729,6 +772,15 @@ export class MokujiIndex {
     for (const id of [SECTION.COMPLETIONS, SECTION.DOC_LENGTHS, SECTION.DOC_ATTRIBUTES]) {
       if (index.sections.has(id)) wanted.push(id);
     }
+    // Resident when present, so that a pair of files can be checked without
+    // reading anything more (SPEC.md §6.1).
+    const digest = index.sections.get(SECTION.DIGEST);
+    if (digest) {
+      if (digest.codec !== CODEC_RAW || digest.length === 0) {
+        throw new MokujiError("the digest section is empty or not stored raw");
+      }
+      wanted.push(SECTION.DIGEST);
+    }
     for (const id of wanted) index.section(id);
 
     // The recommended layout puts everything resident at the head of the file,
@@ -785,7 +837,18 @@ export class MokujiIndex {
       uri: text(field(entry, "uri")),
       retrieved: text(field(entry, "retrieved")),
       modified: text(field(entry, "modified")),
+      bound: ((b) => (typeof b === "string" ? null : b))(boundOf(entry)),
     }));
+    // A digest by an algorithm this reader does not know is no digest to it,
+    // and does not make the file unreadable (SPEC.md §5.9).
+    index.digest = null;
+    if (digest) {
+      const bytes = span.subarray(digest.offset, digest.offset + digest.length);
+      if (bytes[0] === DIGEST_SHA2_256) {
+        if (bytes.length !== DIGEST_LEN) throw new MokujiError("a SHA-256 digest section is not 33 bytes");
+        index.digest = `sha2-256:${Array.from(bytes.subarray(1), (b) => b.toString(16).padStart(2, "0")).join("")}`;
+      }
+    }
     const normalize = TOKENIZERS[index.tokenizerId];
     if (normalize) {
       index.normalize = normalize;
@@ -966,6 +1029,36 @@ export class MokujiIndex {
       entries.push(entry);
     }
     return entries;
+  }
+
+  /**
+   * Whether this file may be read together with `source`, as the file it was
+   * built against (SPEC.md §6.1): whether one of its source entries states
+   * `source`'s digest, and its length where `source.fileLength` is known. A
+   * file bound to nothing is bound to no file, and no file is bound to one
+   * without a digest.
+   *
+   * Both are held once the files are open, so this costs no read. A source
+   * entry whose digest is malformed is refused here, as the Rust reader
+   * refuses it.
+   */
+  boundTo(source: MokujiIndex): boolean {
+    const digest = source.digest;
+    if (digest === null) return false;
+    const entries = field(this.meta, "source");
+    let holds = false;
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      const bound = boundOf(entry);
+      if (typeof bound === "string") throw new MokujiError(bound);
+      if (
+        bound !== null &&
+        bound.digest === digest &&
+        (source.fileLength === undefined || bound.length === source.fileLength)
+      ) {
+        holds = true;
+      }
+    }
+    return holds;
   }
 
   /** One named column of per-document numbers, or undefined.

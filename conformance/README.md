@@ -2,7 +2,7 @@
 
 The suite is part of the specification, not part of the implementation.
 
-Each case in `cases.toml` names a fixture, a query, the expected result, **and
+Each case in `cases.toml` names a fixture, a question, the expected result, **and
 the expected number of range reads**. The read count is checked the same way
 the result is, because the I/O bound in `SPEC.md` §4 is the property the format
 exists to provide, and a bound that is not tested is a bound that drifts.
@@ -18,19 +18,25 @@ exists to provide, and a bound that is not tested is a bound that drifts.
 | `tiny-v0` | `tiny` again, with the magic `MOKUJIv0` that files carried before it lost its version, which a 0.x reader still reads |
 | `names-delta` | A segment added to `names` later, for the collection below |
 | `names` | A gazetteer for completion: each name one term under `name-list`, and a completions section with an entry for every prefix at least two terms begin with — including the byte prefixes that stop inside a character |
+| `names-longer` | `names` with one byte after its last section: the same digest, another length |
+| `names-companion` | A file bound to `names` (`SPEC.md` §6.1): its payload holds document IDs of `names`, and its metadata the digest and length of the `names` it was built against |
 
 ```
-fixtures/build_fixtures.py   builds tiny, tiny-extra, tiny-v0, dict, names and names-delta,
+fixtures/build_fixtures.py   builds tiny, tiny-extra, tiny-v0, dict, names, names-delta, names-longer
+                             and names-companion,
                              independently of the Rust writer, and collection.json
 fixtures/collection.json     a manifest (MANIFEST.md): names, then names-delta,
                              with one document of names deleted; names-delta
-                             states a region, Japan, and names states none
+                             states a region, Japan, and names states none;
+                             names lists names-companion as a companion
 fixtures/*.corpus.txt        the sources they are derived from
 fixtures/*.mokuji             the fixtures
 fixtures/*.hex               annotated hex dumps
 fixtures/malformed/*.mokuji  the fixtures again, each with one rule broken
 cases.toml                   query, expected result, expected read count; [[case]]
                              for term queries, [[completion]] for prefixes,
+                             [[payload]] for payload by document ID, with no term;
+                             [[pair]] for a bound file read with a source;
                              [[collection]] for prefixes across a collection;
                              [[malformed]] for files a reader has to reject
 ```

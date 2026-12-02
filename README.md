@@ -49,7 +49,8 @@ derivative of a source of truth rather than an opaque blob.
 ## Layout
 
 ```
-Header + section table + metadata + term index   resident, tens of KB
+Header, section table and the sections read      resident: tens of KB, more
+whole at open (metadata, term index, offsets…)   for many small blocks
 Term blocks           front-coded, one read per term
 Postings              delta + bit-packing, one read per term,
                       or none when a term's documents fit in its entry

@@ -43,6 +43,20 @@ type suite struct {
 		FromTable bool `toml:"from_table"`
 		Reads     int
 	}
+	Payload []struct {
+		Name     string
+		Fixture  string
+		Docs     []int
+		Payloads []string
+		Reads    int
+	}
+	Pair []struct {
+		Name    string
+		Fixture string
+		Source  string
+		Holds   bool
+		Reads   int
+	}
 	Malformed []struct {
 		Name      string
 		Fixture   string
@@ -74,7 +88,8 @@ func loadSuite(t *testing.T) suite {
 	if _, err := toml.DecodeFile(filepath.Join("..", "conformance", "cases.toml"), &s); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Case) == 0 || len(s.Completion) == 0 || len(s.Collection) == 0 {
+	if len(s.Case) == 0 || len(s.Completion) == 0 || len(s.Payload) == 0 || len(s.Pair) == 0 ||
+		len(s.Collection) == 0 {
 		t.Fatal("the suite is empty")
 	}
 	return s
@@ -264,6 +279,48 @@ func TestEveryCompletionFromWhereTheCaseSays(t *testing.T) {
 	}
 }
 
+// TestPayloadByDocumentID asks for payload with no term: no dictionary or
+// postings read, and one read per block the documents are in (SPEC.md §4).
+func TestPayloadByDocumentID(t *testing.T) {
+	for _, c := range loadSuite(t).Payload {
+		t.Run(c.Name, func(t *testing.T) {
+			index := openUncoalesced(t, c.Fixture)
+			payloads, err := index.PayloadSpan(context.Background(), orEmpty(c.Docs))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(payloads, orEmpty(c.Payloads)) {
+				t.Fatalf("got %q, want %q", payloads, c.Payloads)
+			}
+			if reads := index.Stats().Requests; reads != c.Reads {
+				t.Fatalf("%d reads, want %d", reads, c.Reads)
+			}
+		})
+	}
+}
+
+// TestEveryPairHoldsAsTheCaseSays reads a file together with another it may
+// be bound to (SPEC.md §6.1). Both files' digests and metadata are resident,
+// so the check reads nothing once they are open.
+func TestEveryPairHoldsAsTheCaseSays(t *testing.T) {
+	for _, c := range loadSuite(t).Pair {
+		t.Run(c.Name, func(t *testing.T) {
+			index := openUncoalesced(t, c.Fixture)
+			source := openUncoalesced(t, c.Source)
+			holds, err := index.BoundTo(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if holds != c.Holds {
+				t.Fatalf("holds: %v, want %v", holds, c.Holds)
+			}
+			if reads := index.Stats().Requests + source.Stats().Requests; reads != c.Reads {
+				t.Fatalf("%d reads, want %d", reads, c.Reads)
+			}
+		})
+	}
+}
+
 // fixtureSources opens a manifest's segments from the fixtures in memory.
 func fixtureSources(t *testing.T) func(context.Context, string) (Source, error) {
 	return func(_ context.Context, location string) (Source, error) {
@@ -340,6 +397,24 @@ func TestCoalescingNeverCostsMoreThanTheCasesSay(t *testing.T) {
 		}
 		if !slices.Equal(done.Payloads, orEmpty(c.Payloads)) {
 			t.Fatalf("%s: got %q, want %q", c.Name, done.Payloads, c.Payloads)
+		}
+		reads := index.Stats().Requests
+		if reads > c.Reads {
+			t.Fatalf("%s: %d reads, more than %d", c.Name, reads, c.Reads)
+		}
+		if reads < c.Reads {
+			fewer++
+		}
+	}
+	for _, c := range s.Payload {
+		index := openFixture(t, c.Fixture)
+		index.ResetStats()
+		payloads, err := index.PayloadSpan(context.Background(), orEmpty(c.Docs))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(payloads, orEmpty(c.Payloads)) {
+			t.Fatalf("%s: got %q, want %q", c.Name, payloads, c.Payloads)
 		}
 		reads := index.Stats().Requests
 		if reads > c.Reads {

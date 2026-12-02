@@ -108,6 +108,29 @@ found, err := collection.Search(ctx, "Tokyo", 10) // found.Hits, found.Payloads,
 `Within` restricts it to some countries, and `JSON` writes it as the Rust
 crate does, byte for byte, so that one collection is written down one way.
 
+### A file bound to another
+
+A file can name another file's documents by their IDs, such as shortcuts
+precomputed over a graph whose cells are another file's documents, and is
+then right only beside the very file it was built against (SPEC.md §6.1).
+`Digest` is a file's digest (SPEC.md §5.9), `sha2-256:<hex>` over its sections
+and the header fields that say how they are read, and false for a file written
+before files had one or with an algorithm this reader does not know. `BoundTo` is
+whether a file's metadata names that digest, and the length when the source
+knows it, among its sources. Both files hold what it compares once they are
+open, so it costs no request.
+
+```go
+shortcuts, err := mokuji.OpenURL(ctx, "https://example.com/roads-ch.mokuji")
+roads, err := mokuji.OpenURL(ctx, "https://example.com/roads.mokuji")
+holds, err := shortcuts.BoundTo(roads) // whether shortcuts was built against this roads
+```
+
+A manifest lists such files with the segment they are bound to, as
+`ManifestSegment.Companions` (MANIFEST.md §3.4), each with its `Path`,
+`ContentHash`, `Length` and `Kind`. They are no part of the collection, and
+no query of a collection opens them.
+
 ### An address typed past its key
 
 `LookupPrefix` gives the terms a prefix begins, and, when none does, the
@@ -208,7 +231,9 @@ file, err := builder.Finish(meta)
 
 The metadata is the caller's to compose: it names the source the index was
 derived from, which the writer never sees (SPEC.md §6). `ExampleBuilder` in
-`example_test.go` is a whole build.
+`example_test.go` is a whole build. A file built against another Mokuji file
+names that file's `Digest()` and `FileLength()` in the source's `Digest` and
+`Length`, and is then bound to it. The writer writes every file's own digest.
 
 Stored raw (`Compress: false`), a file is the Rust writer's byte for byte, and
 the tests rebuild the conformance fixtures to show it. Compressed, it is not:

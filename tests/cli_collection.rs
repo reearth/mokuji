@@ -160,6 +160,45 @@ fn a_manifest_that_misdescribes_a_file_is_refused() {
 }
 
 #[test]
+fn verify_checks_a_companion_against_its_segment() {
+    // The conformance collection, whose `names` lists `names-companion`, which
+    // is bound to it (MANIFEST.md §3.4).
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("conformance/fixtures");
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["names", "names-delta", "names-companion", "names-longer"] {
+        let file = format!("{name}.mokuji");
+        std::fs::copy(fixtures.join(&file), dir.path().join(&file)).unwrap();
+    }
+    let text = std::fs::read_to_string(fixtures.join("collection.json")).unwrap();
+    let manifest = dir.path().join("collection.json");
+    std::fs::write(&manifest, &text).unwrap();
+    let m = manifest.to_str().unwrap();
+    ok(mokuji(&["verify", m]));
+
+    // The companion's segment replaced by a file it is not bound to, and the
+    // manifest updated to match it: everything but the binding is in order.
+    let longer = std::fs::read(dir.path().join("names-longer.mokuji")).unwrap();
+    std::fs::write(dir.path().join("names.mokuji"), &longer).unwrap();
+    let names = std::fs::read(fixtures.join("names.mokuji")).unwrap();
+    let hash = |bytes: &[u8]| {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let text = text.replace(&hash(&names), &hash(&longer)).replacen(
+        &format!("\"length\": {}", names.len()),
+        &format!("\"length\": {}", longer.len()),
+        1,
+    );
+    std::fs::write(&manifest, text).unwrap();
+    let output = mokuji(&["verify", m]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("is not bound to"));
+}
+
+#[test]
 fn compaction_refuses_to_mix_licenses() {
     let dir = tempfile::tempdir().unwrap();
     let base = build(dir.path(), "base", BASE);

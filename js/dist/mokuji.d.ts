@@ -1,6 +1,7 @@
 import { type Manifest } from "./manifest.js";
 import { type Normalize } from "./tokenizers.js";
 export declare const SECTION_META: 1;
+export declare const SECTION_DIGEST: 2;
 export declare const SECTION_TERM_INDEX: 16;
 export declare const SECTION_TERM_BLOCKS: 17;
 export declare const SECTION_TERM_BLOCK_OFFSETS: 18;
@@ -86,6 +87,15 @@ export interface Provenance {
     retrieved: string | null;
     /** When its publisher last changed it, RFC 3339 — how current the data is. */
     modified: string | null;
+    /**
+     * When the source is a Mokuji file this one names the documents of, the
+     * file it was built against (SPEC.md §6.1): its digest, `sha2-256:<hex>`,
+     * and its length in bytes. Null for any other source.
+     */
+    bound: {
+        digest: string;
+        length: number;
+    } | null;
 }
 /** One named column of per-document numbers (SPEC.md §5.8). */
 export interface Column {
@@ -211,6 +221,12 @@ export declare class MokujiIndex {
     attribution: string | null;
     /** What it was derived from, and when (SPEC.md §6). */
     sources: Provenance[];
+    /**
+     * The file's digest (SPEC.md §5.9), `sha2-256:<lowercase hex>`, or null for
+     * a file written before files had one, or with an algorithm this reader
+     * does not know.
+     */
+    digest: string | null;
     /** What wrote it, and how. */
     generator: Generator;
     /** What a query goes through before it is looked up. */
@@ -261,6 +277,18 @@ export declare class MokujiIndex {
      * lies within the section. */
     private heldBlock;
     private decodeTermBlock;
+    /**
+     * Whether this file may be read together with `source`, as the file it was
+     * built against (SPEC.md §6.1): whether one of its source entries states
+     * `source`'s digest, and its length where `source.fileLength` is known. A
+     * file bound to nothing is bound to no file, and no file is bound to one
+     * without a digest.
+     *
+     * Both are held once the files are open, so this costs no read. A source
+     * entry whose digest is malformed is refused here, as the Rust reader
+     * refuses it.
+     */
+    boundTo(source: MokujiIndex): boolean;
     /** One named column of per-document numbers, or undefined.
      *
      * Resident, so this costs no read: the point of the section is that a scorer
