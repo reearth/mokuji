@@ -20,8 +20,9 @@ mokuji build roads.tsv roads.mokuji --tokenizer space-split \
     --meta cell-precision=6 --meta main-cell-precision=5 --meta place-bits=16 \
     --license ODbL-1.0 --attribution "© OpenStreetMap contributors, Overture Maps Foundation" \
     $(python3 ../provenance.py args segments.jsonl)
-python3 route.py roads.mokuji --table
-python3 route.py roads.mokuji 139.6123 35.7881 139.7209 35.7778 --levels --ring
+python3 ch.py segments.jsonl roads.mokuji roads-ch.mokuji
+python3 route.py roads.mokuji --table --ch roads-ch.mokuji
+python3 route.py roads.mokuji 139.6123 35.7881 139.7209 35.7778 --ch roads-ch.mokuji
 ```
 
 The roads are Overture Maps' (release 2026-11-18.0), in a 19 × 17 km box
@@ -70,28 +71,32 @@ an edge that would improve on the best time known leads into a cell not read
 yet, that cell is read. A *round* is the reads made at once: over a network,
 waiting costs rounds × the round trip. The routes run between stations.
 
-| Route | Straight line | Quickest | Cells only: rounds, cells, KB | With the ring | With levels | Levels and the ring | Levels' route |
-|---|---|---|---|---|---|---|---|
-| 和光市 → 成増 | 2.1 km | 4.6 min | 3, 19, 86 | 3, 22, 92 | 3, 19, 86 | 3, 22, 92 | 4.6 min |
-| 和光市 → 朝霞台 | 3.7 km | 10.4 min | 71, 90, 313 | 32, 112, 388 | 26, 43, 248 | 16, 50, 266 | 10.4 min |
-| 和光市 → 志木 | 6.1 km | 12.2 min | 101, 120, 405 | 43, 140, 487 | 24, 41, 259 | 16, 51, 290 | 12.2 min |
-| 和光市 → 練馬 | 6.8 km | 13.0 min | 107, 127, 594 | 46, 149, 681 | 28, 45, 307 | 17, 57, 364 | 13.0 min (+0.1%) |
-| 和光市 → 赤羽 | 9.9 km | 18.4 min | 247, 267, 1113 | 92, 290, 1221 | 33, 50, 341 | 22, 64, 387 | 18.4 min |
-| 志木 → 赤羽 | 14.2 km | 24.0 min | 331, 353, 1244 | 112, 374, 1327 | 37, 54, 374 | 27, 62, 405 | 24.0 min |
+| Route | Straight line | Quickest | Cells only: rounds, cells, KB | With the ring | With levels | Levels and the ring | Levels' route | Hierarchy: rounds (searching), cells, KB |
+|---|---|---|---|---|---|---|---|---|
+| 和光市 → 成増 | 2.1 km | 4.6 min | 3, 19, 86 | 3, 22, 92 | 3, 19, 86 | 3, 22, 92 | 4.6 min | 1 (1), 17, 228 |
+| 和光市 → 朝霞台 | 3.7 km | 10.4 min | 71, 90, 313 | 32, 112, 388 | 26, 43, 248 | 16, 50, 266 | 10.4 min | 2 (1), 19, 219 |
+| 和光市 → 志木 | 6.1 km | 12.2 min | 101, 120, 405 | 43, 140, 487 | 24, 41, 259 | 16, 51, 290 | 12.2 min | 3 (1), 24, 249 |
+| 和光市 → 練馬 | 6.8 km | 13.0 min | 107, 127, 594 | 46, 149, 681 | 28, 45, 307 | 17, 57, 364 | 13.0 min (+0.1%) | 4 (1), 26, 319 |
+| 和光市 → 赤羽 | 9.9 km | 18.4 min | 247, 267, 1113 | 92, 290, 1221 | 33, 50, 341 | 22, 64, 387 | 18.4 min | 4 (1), 27, 283 |
+| 志木 → 赤羽 | 14.2 km | 24.0 min | 331, 353, 1244 | 112, 374, 1327 | 37, 54, 374 | 27, 62, 405 | 24.0 min | 6 (1), 35, 300 |
+
+The hierarchy's columns are of `roads-ch.mokuji` alone (see Contraction
+hierarchies below), and its route is the quickest on all six.
 
 Opening the file reads 256 KB more, in 2 reads: the Python reader's first
 read of 256 KiB, then the dictionary, which is a few hundred bytes here.
 
-The landing page searches this file live, on its map, and draws the first
-route's search in its list of examples. After a rebuild, give it both:
+The landing page searches the hierarchy live, on its map, and draws the
+first route's search in its list of examples. After a rebuild,
+give it both:
 
 ```sh
-cp roads.mokuji ../../site/roads.mokuji
-python3 figure.py roads.mokuji ../../site/routing.json
+cp roads-ch.mokuji ../../site/roads-ch.mokuji
+python3 figure.py roads.mokuji roads-ch.mokuji ../../site/routing.json
 ```
 
-The page's search is `route.py --levels --ring` in JavaScript (`site/app.js`,
-`Roads`); a change to one is a change to both.
+The page's search is `route.py --ch` in JavaScript (`site/app.js`,
+`Hierarchy`); a change to one is a change to both.
 
 ## What this demonstrates
 
@@ -134,13 +139,61 @@ vertex keeps its street key, and its street cell says what its main-road key
 is (`m`). A main-road edge names the far end's key in both. Going up a level,
 and back down near the end, is a lookup in a payload already read.
 
+## Contraction hierarchies
+
+Levels leave a round for each main-road cell the search crosses, and a
+route that misses a street far from both ends. `ch.py` writes a second
+file, `roads-ch.mokuji` (3.1 MB), that has neither problem, in about 20 s:
+
+- **Contraction.** The vertices are taken out one at a time, least
+  important first (the shortcuts it would add, less the edges it takes
+  away, and how many of its neighbours have gone). Where a vertex lay on
+  the only quickest way between two of its neighbours, a shortcut joins
+  them, as quick. The edges a vertex has when it goes, all to vertices
+  ranked above it, are its edges in the hierarchy. A shortcut is kept
+  once, at whichever of its ends went first: 294,063 of them.
+- **The core.** The last 2,000 vertices are not taken out. They and the
+  12,726 edges between them, 12,693 of them shortcuts, are one document,
+  `top`, of 123 KB, read whole.
+- **The cells.** The other documents are roads.mokuji's 577 street cells,
+  in its order, so a vertex has the same key in both. A cell holds its
+  vertices' points, the edges up from each to a vertex ranked higher, and
+  the edges down into each from one. A shortcut names its middle vertex.
+- **Bound to roads.mokuji.** Its keys mean nothing against another build,
+  so the file records roads.mokuji's digest (`bound`, SPEC.md §6.1), and
+  `route.py` refuses the pair if they do not match.
+
+The search reads only this file. The first round has the cells around both
+ends, and `top`. Then two searches run upwards: from the start by the
+edges up, and from the end by the edges down, backwards. Neither needs a
+bound or a radius, and where they meet at the least time is the quickest
+route. A vertex whose cell is not read waits, and when neither search can go
+on, the cells of all those waiting are read in one round. Then each shortcut
+on the route is unpacked into its two halves, both edges of its middle
+vertex, a round for each depth of shortcuts.
+
+On all six routes the searching is the first round alone: the cells
+around the ends hold the climb up to the core. The rounds after it unpack
+the route, and read the points along it, which only draws it: its time is
+known when the searching ends. Over the 60 random pairs of points of
+What this demonstrates (`route.py --sample 60 --ch roads-ch.mokuji`), all
+60 routes are the quickest, in 1 to 8 rounds (median 4), of which the
+searching is 1 to 3 (median 1), and 159 to 409 KB (median 288). The core costs bytes on a short
+route: 228 KB from 和光市 to 成増, where the cells alone read 86.
+
+The core's size is the trade. With 500 vertices, searching takes 2 or 3
+rounds on the six routes, and the route up to 7. With 4,000, every route
+reads about 100 KB more, and only 志木 → 赤羽 takes a round fewer.
+
 ## Where it stops
 
 - **Speeds are guesses by class.** The routes are quickest by the table
   above, not by the roads' limits or their traffic.
-- **Nothing here bounds the rounds.** Levels make them fewer, but a longer
-  route still takes more. The contraction hierarchies below make them
-  nearly constant, and are too much for a demo.
+- **The hierarchy's rounds are measured, not bounded.** A climb that
+  leaves the cells around an end waits a round for each cell it enters,
+  and unpacking takes a round for each depth of shortcuts. Here neither
+  is more than a few; a larger area needs Re:Earth Whereabouts' answer
+  below, unpack documents, and a core read whole grows with it.
 - **Turns are free and allowed everywhere.** One-way streets are kept to,
   but a turn ban changes what a vertex is, a state of the search rather
   than a junction. Overture has them; the prototypes below keep to them;

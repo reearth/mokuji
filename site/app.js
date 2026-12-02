@@ -705,14 +705,13 @@ function addLayers(map) {
 
 // --- routing -------------------------------------------------------------------
 
-// demo/routing's file: Overture's roads around 和光市, a geohash cell a
-// document. What this reads and how mirrors demo/routing/route.py's
-// route_levels, with ring=True; change the two together. The constants are graph.py's,
-// which the file's attrs confirm.
-const ROADS = new URL("./roads.mokuji", import.meta.url).href;
+// demo/routing's hierarchy: contraction hierarchies over Overture's roads
+// around 和光市, a geohash cell a document, as demo/routing/ch.py writes it.
+// What this reads and how mirrors demo/routing/route.py's Hierarchy; change
+// the two together. The constants are graph.py's, which the file's attrs
+// confirm.
+const ROADS = new URL("./roads-ch.mokuji", import.meta.url).href;
 const ROADS_BOX = [139.52, 35.71, 139.73, 35.86];
-const FASTEST = 80 / 3.6; // m/s, the motorway's: the bound never overestimates
-const NEAR = 1500; // m from either end within which streets are taken
 const EXAMPLE = [
   [139.6123, 35.7881], // 和光市駅
   [139.7209, 35.7778], // 赤羽駅
@@ -789,45 +788,50 @@ class Heap {
   }
 }
 
-class Roads {
+class Hierarchy {
   constructor(index, onRound) {
     this.index = index;
-    // What graph.py wrote, as the file says it (mokuji build --meta), as
-    // route.py checks it.
     const attrs = index.attrs ?? {};
     this.precision = Number(attrs["cell-precision"]);
-    if (!(this.precision >= 2) || Number(attrs["main-cell-precision"]) !== this.precision - 1 || Number(attrs["place-bits"]) !== 16) {
-      throw new Error(`${ROADS.split("/").pop()} is not a file of demo/routing's cells`);
+    if (!(this.precision >= 2) || Number(attrs["place-bits"]) !== 16 || !("core" in attrs)) {
+      throw new Error(`${ROADS.split("/").pop()} is not a file of demo/routing/ch.py's`);
     }
-    this.cells = new Map(); // doc -> { n, e, r?, m?, out, up?, hash }
+    this.cells = new Map(); // doc -> { n, up, down, hash }, and the core's
     this.rounds = 0;
     this.onRound = onRound;
   }
 
-  /** Reads the cells of `docs` not read yet, and with them those of
-   * `extra`, in one round; none if `docs` are all read. */
-  async load(docs, extra = []) {
-    if (docs.every((d) => d === null || this.cells.has(d))) return;
-    const want = [...new Set([...docs, ...extra].filter((d) => d !== null && !this.cells.has(d)))].sort((a, b) => a - b);
+  async open() {
+    const top = await this.index.exact("top");
+    this.top = this.index.implied(top).docs[0];
+  }
+
+  /** Reads the cells of `docs` not read yet, in one round. */
+  async load(docs) {
+    const want = [...new Set(docs.filter((d) => !this.cells.has(d)))].sort((a, b) => a - b);
+    if (!want.length) return;
     this.rounds += 1;
     const texts = await this.index.payloadSpan(want);
     want.forEach((d, i) => {
       const cell = JSON.parse(texts[i]);
-      // A street cell's edges come in threes, a main road cell's in fours,
-      // and its points in threes, each with its key among the streets.
-      const street = "r" in cell;
-      const width = street ? 3 : 4;
-      cell.out = new Map();
-      for (let j = 0; j < cell.e.length; j += width) {
-        const at = cell.e[j];
-        if (!cell.out.has(at)) cell.out.set(at, []);
-        cell.out.get(at).push(cell.e.slice(j + 1, j + width));
+      const add = (m, key, edge) => {
+        if (!m.has(key)) m.set(key, []);
+        m.get(key).push(edge);
+      };
+      cell.up = new Map();
+      cell.down = new Map();
+      if (d === this.top) {
+        const { k, n, e } = cell;
+        cell.point = new Map(k.map((key, j) => [key, [n[2 * j] / 1e6, n[2 * j + 1] / 1e6]]));
+        for (let j = 0; j < e.length; j += 4) {
+          add(cell.up, k[e[j]], [k[e[j + 1]], e[j + 2], e[j + 3]]);
+          add(cell.down, k[e[j + 1]], [k[e[j]], e[j + 2], e[j + 3]]);
+        }
+      } else {
+        for (let j = 0; j < cell.u.length; j += 4) add(cell.up, d * 65536 + cell.u[j], cell.u.slice(j + 1, j + 4));
+        for (let j = 0; j < cell.d.length; j += 4) add(cell.down, d * 65536 + cell.d[j], cell.d.slice(j + 1, j + 4));
+        cell.hash = geohash(cell.n[1] / 1e6, cell.n[0] / 1e6, this.precision);
       }
-      if (street) {
-        cell.up = new Map();
-        for (let j = 0; j < cell.m.length; j += 2) cell.up.set(cell.m[j], cell.m[j + 1]);
-      }
-      cell.hash = geohash(cell.n[1] / 1e6, cell.n[0] / 1e6, street ? this.precision : this.precision - 1);
       this.cells.set(d, cell);
     });
     this.onRound?.(this);
@@ -841,10 +845,23 @@ class Roads {
     return (await this.index.exactMany(terms)).map((e) => (e ? this.index.implied(e).docs[0] : null));
   }
 
+  isCore(key) {
+    return this.cells.get(this.top).point.has(key);
+  }
+
   point(key) {
+    const core = this.cells.get(this.top).point.get(key);
+    if (core) return core;
     const n = this.cells.get(doc(key)).n;
     const i = slot(key) * 2;
     return [n[i] / 1e6, n[i + 1] / 1e6];
+  }
+
+  /** The edges up from `key` ("up"), or down into it ("down"); null while
+   * its cell is not read. */
+  edges(key, way) {
+    const cell = this.isCore(key) ? this.cells.get(this.top) : this.cells.get(doc(key));
+    return cell ? (cell[way].get(key) ?? []) : null;
   }
 
   nearest(at, docs) {
@@ -860,79 +877,95 @@ class Roads {
     return best?.[1] ?? null;
   }
 
-  /** Streets near the ends, main roads further out, and a street cell's
-   * neighbours read with it: route.py --levels --ring. */
+  /** The quickest route: two searches upwards, from each end, then the
+   * shortcuts on the way unpacked, a round for each depth. */
   async route(start, end) {
+    if (this.top === undefined) await this.open();
     const [aroundA, aroundB] = [await this.docsAround(start), await this.docsAround(end)];
-    await this.load([...aroundA, ...aroundB]);
+    await this.load([...aroundA, ...aroundB].filter((d) => d !== null).concat([this.top]));
     const a = this.nearest(start, aroundA);
     const b = this.nearest(end, aroundB);
     if (a === null || b === null) return null;
-    const goal = this.point(b);
-    const origin = this.point(a);
-    // Vertices are named by their keys among the streets; a main-road vertex
-    // reached by a main road has its point and main key from there.
-    const pos = new Map([
-      [a, origin],
-      [b, goal],
-    ]);
-    const mainKey = new Map();
-    const bound = (key) => (metres(pos.get(key), goal) / FASTEST) * 10;
-    const near = (key) => Math.min(metres(pos.get(key), origin), metres(pos.get(key), goal)) <= NEAR;
-
-    const best = new Map([[a, 0]]);
-    const prev = new Map();
-    const heap = new Heap();
-    heap.push([bound(a), 0, a]);
-    while (heap.size) {
-      const [, g, key] = heap.pop();
-      if (g > best.get(key)) continue;
-      if (key === b) break;
-      let moves;
-      let around = [];
-      if (near(key)) {
-        await this.load([doc(key)]);
-        const cell = this.cells.get(doc(key));
-        moves = (cell.out.get(slot(key)) ?? []).map(([other, t]) => [other, g + t, null]);
-        around = cell.r;
-      } else {
-        if (!mainKey.has(key)) {
-          // Reached by a street: on a main road, if its cell says so.
-          const cell = this.cells.get(doc(key));
-          if (!cell?.up.has(slot(key))) continue;
-          mainKey.set(key, cell.up.get(slot(key)));
+    const best = [new Map([[a, 0]]), new Map([[b, 0]])];
+    const prev = [new Map(), new Map()];
+    const heaps = [new Heap(), new Heap()];
+    heaps[0].push([0, a]);
+    heaps[1].push([0, b]);
+    let meet = null;
+    let mu = Infinity;
+    if (a === b) [meet, mu] = [a, 0];
+    for (;;) {
+      let waiting = [];
+      for (const [side, way] of [
+        [0, "up"],
+        [1, "down"],
+      ]) {
+        const heap = heaps[side];
+        const dist = best[side];
+        const held = [];
+        while (heap.size) {
+          const [g, key] = heap.pop();
+          if (g > dist.get(key) || g >= mu) continue;
+          const out = this.edges(key, way);
+          if (out === null) {
+            held.push([g, key]);
+            continue;
+          }
+          for (const [other, t, mid] of out) {
+            if (g + t < (dist.get(other) ?? Infinity)) {
+              dist.set(other, g + t);
+              prev[side].set(other, [key, mid]);
+              heap.push([g + t, other]);
+              const there = best[1 - side].get(other);
+              if (there !== undefined && g + t + there < mu) [meet, mu] = [other, g + t + there];
+            }
+          }
         }
-        const mk = mainKey.get(key);
-        await this.load([doc(mk)]);
-        moves = (this.cells.get(doc(mk)).out.get(slot(mk)) ?? []).map(([other, otherMain, t]) => [other, g + t, otherMain]);
+        waiting = waiting.concat(held);
+        for (const x of held) heap.push(x);
       }
-      moves = moves.filter(([other, ng]) => ng < (best.get(other) ?? Infinity));
-      if (!moves.length) continue;
-      // The cells the moves land in, for their points: the streets' for a
-      // street, the main roads' for a main road.
-      await this.load(
-        moves.map(([other, , otherMain]) => doc(otherMain ?? other)),
-        around,
-      );
-      for (const [other, ng, otherMain] of moves) {
-        // Two edges to one vertex: only the quicker counts.
-        if (ng >= (best.get(other) ?? Infinity)) continue;
-        if (otherMain === null) pos.set(other, this.point(other));
-        else {
-          mainKey.set(other, otherMain);
-          const n = this.cells.get(doc(otherMain)).n;
-          const i = slot(otherMain) * 3;
-          pos.set(other, [n[i] / 1e6, n[i + 1] / 1e6]);
-        }
-        best.set(other, ng);
-        prev.set(other, key);
-        heap.push([ng + bound(other), ng, other]);
-      }
+      waiting = waiting.filter(([g]) => g < mu);
+      if (!waiting.length) break;
+      await this.load(waiting.map(([, key]) => doc(key)));
     }
-    if (!best.has(b)) return null;
-    const path = [b];
-    while (prev.has(path[path.length - 1])) path.push(prev.get(path[path.length - 1]));
-    return { tenths: best.get(b), line: path.reverse().map((k) => pos.get(k)) };
+    if (meet === null) return null;
+    const back = [];
+    for (let key = meet; prev[0].has(key); ) {
+      const [p, mid] = prev[0].get(key);
+      back.push([p, mid]);
+      key = p;
+    }
+    back.reverse();
+    let path = back.map(([p]) => p).concat([meet]);
+    let mids = back.map(([, m]) => m);
+    for (let key = meet; prev[1].has(key); ) {
+      const [next, mid] = prev[1].get(key);
+      path.push(next);
+      mids.push(mid);
+      key = next;
+    }
+    // path[i] -> path[i + 1] by an edge whose middle vertex is mids[i].
+    while (mids.some((m) => m >= 0)) {
+      await this.load(mids.filter((m) => m >= 0).map(doc));
+      const nextPath = [path[0]];
+      const nextMids = [];
+      mids.forEach((m, i) => {
+        const y = path[i + 1];
+        if (m < 0) {
+          nextMids.push(m);
+          nextPath.push(y);
+          return;
+        }
+        const into = new Map(this.edges(m, "down").map(([other, , mm]) => [other, mm]));
+        const out = new Map(this.edges(m, "up").map(([other, , mm]) => [other, mm]));
+        nextMids.push(into.get(path[i]), out.get(y));
+        nextPath.push(m, y);
+      });
+      path = nextPath;
+      mids = nextMids;
+    }
+    await this.load(path.filter((k) => !this.isCore(k)).map(doc));
+    return { tenths: mu, line: path.map((k) => this.point(k)) };
   }
 }
 
@@ -946,7 +979,7 @@ function inBox([lon, lat]) {
 const feature = (geometry) => ({ type: "Feature", properties: {}, geometry });
 
 function cellFeatures(roads) {
-  return [...roads.cells.values()].map((c) => {
+  return [...roads.cells.values()].filter((c) => c.hash).map((c) => {
     const [w, s, e, n] = cellBounds(c.hash);
     return feature({ type: "Polygon", coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]] });
   });
@@ -994,7 +1027,7 @@ async function routeBetween(from, to) {
   let found = null;
   try {
     // Each round shows as it comes: the cells read so far, and how many rounds.
-    roads = new Roads(file.index, (r) => {
+    roads = new Hierarchy(file.index, (r) => {
       if (!live()) return;
       route.drawn.cells = cellFeatures(r);
       setData("cells", route.drawn.cells);
@@ -1015,7 +1048,7 @@ async function routeBetween(from, to) {
     found,
     ms,
     rounds: roads.rounds,
-    cells: roads.cells.size,
+    cells: cellFeatures(roads).length,
     reads: log.length,
     bytes: log.reduce((n, r) => n + r.length, 0),
     opened: route.opened ? [] : [file],

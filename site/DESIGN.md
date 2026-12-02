@@ -29,9 +29,10 @@ searching anyway.
   shows what it cost: the reads, the bytes, the time, and the requests
   themselves. Nothing on the page is a recording or a mock. Routing, on the
   map beside reverse geocoding, is the exception to whose files: it reads
-  `roads.mokuji`, demo/routing's file of Overture's roads around 和光市,
-  served beside the page; rebuild it there and copy it in. Its roads are
-  credited, with ODbL, wherever they are drawn.
+  `roads-ch.mokuji`, demo/routing's contraction hierarchies over
+  Overture's roads around 和光市, served beside the page; rebuild it there
+  and copy it in. Its roads are credited, with ODbL, wherever they are
+  drawn.
 - **A file is drawn as a book's fore-edge.** Fine vertical lines are its
   pages, to scale; vermilion is what a query read; grey is what opening it read
   (the table of contents, kept). That is the only visual metaphor. Do not add a

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Draw what route.py reads, for the landing page's figure of this demo.
 
-    python3 figure.py roads.mokuji ../../site/routing.json
+    python3 figure.py roads.mokuji roads-ch.mokuji ../../site/routing.json
 
-Runs route.py's search from 和光市 to 成増 without levels and writes, in the
-figure's own coordinates, the cells it read, the route it found and the
-roads around, for site/figures.js to draw. The roads are Overture's
+Runs route.py's search from 和光市 to 成増 by the hierarchy, as the landing
+page does, and writes, in the figure's own coordinates, the cells it read,
+the route it found and the roads around, for site/figures.js to draw. The roads are Overture's
 (© OpenStreetMap contributors, Overture Maps Foundation, ODbL 1.0), as
 fetch-roads.sh fetched them, thinned to what a figure 320 units wide shows;
 the file says so too, in `license` and `attribution`.
@@ -18,10 +18,11 @@ import pathlib
 import re
 
 from graph import MAIN, cell_size, closed, geohash, stretches
-from route import STATIONS, Roads
+from route import STATIONS, Hierarchy, Roads
 
 FROM, TO = "和光市", "成増"
-HEIGHT = 172  # of the figure's 320 × 200; the count goes to the right
+HEIGHT = 172  # of the figure's 320 × 200, at most; the count goes to the right
+WIDTH = 240  # at most, to leave the count room
 TOP = 14
 LEFT = 16
 STEP = 1.5  # a point closer than this to the one before it is dropped
@@ -30,26 +31,30 @@ STEP = 1.5  # a point closer than this to the one before it is dropped
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("index")
+    parser.add_argument("ch", help="ch.py's file, bound to the index")
     parser.add_argument("out")
     parser.add_argument("--segments", default=str(pathlib.Path(__file__).resolve().parent / "segments.jsonl"))
     args = parser.parse_args()
 
-    roads = Roads(args.index)
+    roads = Hierarchy(args.ch, Roads(args.index))
     found = roads.route(STATIONS[FROM], STATIONS[TO])
     sx, sy = cell_size()
-    # A cell's name is that of any vertex in it.
-    read = sorted({geohash(c["n"][1] / 1e6, c["n"][0] / 1e6) for c in roads.cells.values()})
+    # A cell's name is that of any vertex in it; the core is no cell.
+    read = sorted({geohash(c["n"][1] / 1e6, c["n"][0] / 1e6) for d, c in roads.cells.items() if d != roads.top})
     boxes = [cell_box(name) for name in read]
     # The window: the cells read and one more cell all round.
     x0 = min(b[0] for b in boxes) - sx
     x1 = max(b[2] for b in boxes) + sx
     y0 = min(b[1] for b in boxes) - sy
     y1 = max(b[3] for b in boxes) + sy
-    k = HEIGHT / (y1 - y0)
-    kx = k * math.cos(math.radians((y0 + y1) / 2))
+    squash = math.cos(math.radians((y0 + y1) / 2))
+    k = min(HEIGHT / (y1 - y0), WIDTH / ((x1 - x0) * squash))
+    kx = k * squash
+    height = (y1 - y0) * k
+    top = TOP + (HEIGHT - height) / 2
 
     def at(lon, lat):
-        return LEFT + (lon - x0) * kx, TOP + (y1 - lat) * k
+        return LEFT + (lon - x0) * kx, top + (y1 - lat) * k
 
     def path(lines):
         # Each line thinned and snapped to half units, which a figure this
@@ -131,9 +136,9 @@ def main():
         "license": "ODbL-1.0",
         "attribution": "© OpenStreetMap contributors, Overture Maps Foundation",
         "width": round((x1 - x0) * kx, 1),
-        "height": HEIGHT,
+        "height": round(height, 1),
         "left": LEFT,
-        "top": TOP,
+        "top": round(top, 1),
         "cols": cols,
         "rows": rows,
         "read": [[round(v, 1) for v in (*at(b[0], b[3]), (b[2] - b[0]) * kx, (b[3] - b[1]) * k)] for b in boxes],

@@ -6,7 +6,7 @@
 !conformance/fixtures/*.mokuji
 !conformance/fixtures/malformed/*.mokuji
 # The landing page's routing file, built in demo/routing.
-!site/roads.mokuji
+!site/roads-ch.mokuji
 .DS_Store
 
 # Working notes, kept out of the repository
