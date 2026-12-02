@@ -176,6 +176,12 @@ payload, because a place needs a name to show as well as a position to return.
 All three are reproducible: [demo/addresses](demo/addresses),
 [demo/poi](demo/poi), [demo/documents](demo/documents).
 
+[demo/aozora](demo/aozora) is the collection shape at a library's size: 1,255
+works of nine authors in 青空文庫, 24,659 passages of about 400 characters in a
+28.7 MB file, and the landing page searches it live. `メロスは激怒した` finds
+the two passages that have its every pair of characters in **14 reads** and
+60 KB.
+
 [demo/postal](demo/postal) is a fourth arrangement rather than a fourth shape:
 postal codes and addresses in **one** dictionary, answering in both directions,
 because the two key spaces sort into disjoint ranges and neither disturbs the

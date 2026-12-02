@@ -1,10 +1,10 @@
 // The landing page's live parts. Every query here is answered in this page,
 // by mokuji reading .mokuji files with range requests: Whereabouts' on its
-// object storage, and routing's beside this page. The only other request is
+// object storage, and demo/aozora's and demo/routing's beside this page. The only other request is
 // /v1/datasets, once, to learn Whereabouts' files' current URLs.
 //
 // The files are Re:Earth Whereabouts' (https://whereabouts.reearth.land), but
-// for routing's, which is demo/routing's, beside this page. Whereabouts' are
+// for the full text of 青空文庫 and routing's roads, the demos', beside this page. Whereabouts' are
 // asked with mokuji's lookupPrefix and locate, as Whereabouts asks them; the
 // Japanese readings of what is typed (a postal code's separators, `1-9-1` as
 // `1丁目9-1`) and the names of a 町丁目 are Whereabouts', in @reearth/whereabouts, and
@@ -110,7 +110,10 @@ async function files() {
         book.search = f.search ?? {};
         return book;
       };
+      const aozora = new Book(AOZORA);
+      aozora.search = {};
       return {
+        aozora,
         address: url("jp-address", "segment"),
         fuzzy: url("jp-address", "fuzzy"),
         postal: url("jp-postal", "segment"),
@@ -366,6 +369,89 @@ async function answerWorld(q, f, limit) {
   };
 }
 
+// --- answering: 青空文庫 ---------------------------------------------------------
+
+// demo/aozora's file: the works of nine authors in 青空文庫, a passage of
+// about 400 characters a document, by bigrams, ranked by BM25.
+const AOZORA = new URL("./aozora.mokuji", import.meta.url).href;
+
+/** A passage's few dozen characters around the first place the query is
+ * found, with every place marked: the query as typed, or failing that each
+ * pair of its characters, as the index matched them. Both are compared as
+ * the index compares them, after NFKC and in lower case, a character at a
+ * time, so a place found is a place in the passage as written. */
+function snippet(passage, q) {
+  const chars = Array.from(passage.replace(/\n/g, " "));
+  const fold = (c) => c.normalize("NFKC").toLowerCase();
+  let plain = "";
+  const from = []; // the passage's character each of plain's code units comes from
+  chars.forEach((c, i) => {
+    const f = fold(c);
+    plain += f;
+    for (let k = 0; k < f.length; k++) from.push(i);
+  });
+  from.push(chars.length);
+  const want = fold(q);
+  const whole = want.length > 0 && plain.includes(want);
+  const w = Array.from(want);
+  const needles = whole ? [want] : w.length < 2 ? w : w.slice(0, -1).map((c, i) => c + w[i + 1]);
+  const marks = [];
+  for (const n of needles) {
+    for (let at = plain.indexOf(n); at >= 0; at = plain.indexOf(n, at + 1)) marks.push([from[at], from[at + n.length - 1] + 1]);
+  }
+  marks.sort((x, y) => x[0] - y[0]);
+  // Pairs overlap (ほん, んと, とう): one mark for each run of them.
+  for (let i = 1; i < marks.length; ) {
+    if (marks[i][0] <= marks[i - 1][1]) {
+      marks[i - 1][1] = Math.max(marks[i - 1][1], marks[i][1]);
+      marks.splice(i, 1);
+    } else i++;
+  }
+  const start = Math.max(0, (marks[0]?.[0] ?? 0) - 24);
+  const end = Math.min(chars.length, start + 96);
+  const text = (i, j) => escape(chars.slice(i, j).join(""));
+  let out = start > 0 ? "…" : "";
+  let at = start;
+  for (const [i, j] of marks) {
+    if (j <= at || i >= end) continue;
+    out += text(at, Math.max(at, i)) + `<mark>${text(Math.max(at, i), Math.min(j, end))}</mark>`;
+    at = Math.min(j, end);
+  }
+  out += text(at, end) + (end < chars.length ? "…" : "");
+  return { html: out, whole };
+}
+
+async function answerText(q, f, limit) {
+  await f.aozora.open();
+  const found = await f.aozora.index.search(q, { limit: Math.min(limit, 6) });
+  const rows = found.results.map((r) => {
+    const p = JSON.parse(r.payload);
+    const s = snippet(p.p, q);
+    return {
+      entry: p.t,
+      small: p.a,
+      href: `https://www.aozora.gr.jp/cards/${p.c}/card${p.w}.html`,
+      locator: `§${p.n}`,
+      match: s.whole ? "" : "≈",
+      snippet: s.html,
+    };
+  });
+  return {
+    used: [f.aozora],
+    rows,
+    note: found.matched
+      ? t(
+          `${found.matched.toLocaleString()} ${found.matched === 1 ? "passage matches" : "passages match"}; the best ${rows.length} by BM25.`,
+          `一致した節は ${found.matched.toLocaleString()} 件、BM25 で上位 ${rows.length} 件。`,
+        ) +
+        (rows.some((r) => r.match)
+          ? t(" ≈: the passage has every pair of its characters, but not the words as typed.", "≈ は、2文字ずつの組をすべて含むが、打ったとおりの並びはない節。")
+          : "")
+      : t("No passage matches.", "一致する節はありません。"),
+    code: `const index = await MokujiIndex.open("${f.aozora.source.url}");\nawait index.search(${JSON.stringify(q)}, { limit: ${Math.min(limit, 6)} });`,
+  };
+}
+
 // --- the hero ------------------------------------------------------------------
 
 const MODES = {
@@ -374,6 +460,12 @@ const MODES = {
     answer: answerJapan,
     placeholder: () => t("An address, or a postal code", "住所、または郵便番号"),
     examples: ["東京都千代田区丸の内", "100-0005", "和光市", "大阪市北区梅田"],
+  },
+  text: {
+    open: (f) => [f.aozora],
+    answer: answerText,
+    placeholder: () => t("Words from a Japanese novel", "小説の一節"),
+    examples: ["メロスは激怒した", "銀河鉄道", "恥の多い生涯", "檸檬", "月夜"],
   },
   world: {
     open: (f) => [f.planet],
@@ -399,7 +491,7 @@ function defaultMode() {
 
 function orderTabs() {
   const modes = document.querySelector("#hero-search .modes");
-  const order = lang() === "ja" ? ["jp", "world"] : ["world", "jp"];
+  const order = lang() === "ja" ? ["jp", "text", "world"] : ["world", "jp", "text"];
   for (const m of order) modes.append(modes.querySelector(`[data-mode="${m}"]`));
 }
 
@@ -418,13 +510,20 @@ async function setMode(mode) {
   const opening = m.open(f);
   const opened = [];
   const log = [];
-  await Promise.all(
-    opening.map(async (file) => {
-      const fresh = !file.opening;
-      await file.open((r) => log.push(r));
-      if (fresh) opened.push(file);
-    }),
-  );
+  try {
+    await Promise.all(
+      opening.map(async (file) => {
+        const fresh = !file.opening;
+        await file.open((r) => log.push(r));
+        if (fresh) opened.push(file);
+      }),
+    );
+  } catch (err) {
+    // To try again on the next visit to the tab.
+    for (const file of opening) if (!file.index) file.opening = null;
+    if (hero.mode === mode) $("note").textContent = err.message;
+    return;
+  }
   if (hero.mode !== mode) return;
   hero.last = { reads: null, opened, shelf: [opening[0]], log, code: "" };
   draw();
@@ -434,6 +533,10 @@ async function setMode(mode) {
 function credit(used) {
   const lines = [...new Set(used.map((f) => f.index?.attribution).filter(Boolean))];
   $("credit").textContent = lines.join(" · ");
+  // Whereabouts is named only beside its own files.
+  const theirs = used.some((f) => f.source.url.startsWith(ORIGIN));
+  document.querySelectorAll("#hero-search .credit a").forEach((a) => (a.hidden = !theirs));
+  $("credit").classList.toggle("alone", !theirs);
 }
 
 function draw() {
@@ -441,12 +544,17 @@ function draw() {
   if (!a) return;
   if (a.rows) {
     $("results").innerHTML = a.rows
-      .map(
-        (r) =>
-          `<li><span class="entry">${escape(r.entry)}${r.small ? `<small>${escape(r.small)}</small>` : ""}</span>` +
+      .map((r) => {
+        const entry = r.href ? `<a href="${escape(r.href)}">${escape(r.entry)}</a>` : escape(r.entry);
+        return (
+          `<li${r.snippet ? ` class="passage"` : ""}><span class="entry">${entry}${r.small ? `<small>${escape(r.small)}</small>` : ""}</span>` +
           `<span class="leader"></span>${r.match ? `<span class="match">${escape(r.match)}</span>` : ""}` +
-          `<span class="locator">${escape(r.locator)}</span></li>`,
-      )
+          `<span class="locator">${escape(r.locator)}</span>` +
+          // Already escaped, with the marks.
+          (r.snippet ? `<span class="snippet">${r.snippet}</span>` : "") +
+          `</li>`
+        );
+      })
       .join("");
     $("note").textContent = a.note ?? "";
   }

@@ -8,9 +8,9 @@ published site: the page at `/` in English, and at `/ja/` in Japanese.
 python3 site/build.py _site && python3 -m http.server -d _site
 ```
 
-Routing reads its file from this server by range requests, which
-`python3 -m http.server` does not answer: the tab says the server answered
-200. Serve `_site` with a server that does to try it.
+The 青空文庫 tab and routing read their files from this server by range
+requests, which `python3 -m http.server` does not answer: they say the
+server answered 200. Serve `_site` with a server that does to try them.
 
 The images in `img/` are rendered from `brand/` by `brand/render.sh`, which
 needs agent-browser; run it after changing `img/favicon.svg` or
@@ -27,12 +27,13 @@ searching anyway.
 - **The search is real.** Every query on the page reads `.mokuji` files from
   Re:Earth Whereabouts (`whereabouts.reearth.land`) with range requests, and the page
   shows what it cost: the reads, the bytes, the time, and the requests
-  themselves. Nothing on the page is a recording or a mock. Routing, on the
-  map beside reverse geocoding, is the exception to whose files: it reads
-  `roads-ch.mokuji`, demo/routing's contraction hierarchies over
-  Overture's roads around 和光市, served beside the page; rebuild it there
-  and copy it in. Its roads are credited, with ODbL, wherever they are
-  drawn.
+  themselves. Nothing on the page is a recording or a mock. Two searches
+  are the exception to whose files, and read the demos' served beside the
+  page; rebuild each there and copy it in. The hero's 青空文庫 tab reads
+  `aozora.mokuji`, demo/aozora's passages, and credits 青空文庫. Routing,
+  on the map beside reverse geocoding, reads `roads-ch.mokuji`,
+  demo/routing's contraction hierarchies over Overture's roads around
+  和光市, whose roads are credited, with ODbL, wherever they are drawn.
 - **A file is drawn as a book's fore-edge.** Fine vertical lines are its
   pages, to scale; vermilion is what a query read; grey is what opening it read
   (the table of contents, kept). That is the only visual metaphor. Do not add a
@@ -43,8 +44,9 @@ searching anyway.
   roads, written to `routing.json` by its `figure.py`; rebuild it there.
   Only the point clouds and postings are seeded noise. A figure shows
   what a term is in that kind of search; it does not decorate.
-- **One accent.** Vermilion (`--shu`) marks what was read, the selected tab,
-  and the chapter numbers. Nothing else.
+- **One accent.** Vermilion (`--shu`) marks what was read, the words a
+  query found in a passage (faintly, `--shu-soft`), the selected tab, and
+  the chapter numbers. Nothing else.
 - **Numbers are measured.** The costs in the list of examples are the ones the
   repository's READMEs report; change them there first. No cost comparisons
   that were not measured.
