@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"math"
 	"slices"
@@ -1989,6 +1991,45 @@ func (ix *Index) PayloadSpan(ctx context.Context, docs []int) ([]string, error) 
 		}
 	}
 	return out, nil
+}
+
+// ErrNotApplicationSection is ApplicationSection asked for an identifier below
+// SectionApplicationMin, which this specification reserves.
+var ErrNotApplicationSection = errors.New("mokuji: not an application's section: they are 0x8000 to 0xffff")
+
+// ApplicationSection is an application-defined section (SPEC.md §5.2), as
+// AddSection wrote it: its bytes, decompressed if its codec says so, in one
+// read, which Stats counts, and no read for an empty section; nil, and no
+// error, when the file has none by that identifier. What the bytes mean is
+// the application's, or a profile's, to say. An error for an identifier below
+// SectionApplicationMin, which this specification reserves.
+func (ix *Index) ApplicationSection(ctx context.Context, id uint16) ([]byte, error) {
+	if id < SectionApplicationMin {
+		return nil, fmt.Errorf("%w: section %#06x", ErrNotApplicationSection, id)
+	}
+	s, ok := ix.Sections[id]
+	if !ok {
+		return nil, nil
+	}
+	// Refused before the read, as every reader refuses it, so that a codec
+	// this reader cannot decode costs nothing; and no read for no bytes.
+	if s.Codec != codecRaw && s.Codec != codecDeflate {
+		_, err := unit(nil, s.Codec)
+		return nil, err
+	}
+	if s.Length == 0 {
+		return []byte{}, nil
+	}
+	data, err := ix.readExact(ctx, s.Offset, s.Length)
+	if err != nil {
+		return nil, err
+	}
+	out, err := unit(data, s.Codec)
+	if err != nil {
+		return nil, err
+	}
+	// A copy, so that the caller's bytes are not the source's buffer.
+	return append([]byte{}, out...), nil
 }
 
 // PayloadBytes is the payload of each of docs as the bytes stored, for a file

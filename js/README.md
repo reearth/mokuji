@@ -91,6 +91,17 @@ from the metadata as well;
 `decodeCbor` decodes the metadata's encoding for a section of one's own, whose
 identifiers are exported as `SECTION_META` and the rest.
 
+A section an application added with `addSection`, at an identifier from
+0x8000 (SPEC.md §5.2), is read with `applicationSection(id)`: its bytes, in
+one read that `index.stats` counts (no read for an empty section), or null
+when the file has none by that identifier. An identifier below 0x8000 is
+refused. `demo/vector` keeps the centroids and codebooks of an `ivf-pq` file
+in one.
+
+```ts
+const quantizer = await index.applicationSection(0x8000); // Uint8Array | null
+```
+
 ### A file bound to another
 
 A file can name another file's documents by their IDs, and is then right only

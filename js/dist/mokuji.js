@@ -55,6 +55,9 @@ export const SECTION_DOC_ATTRIBUTES = SECTION.DOC_ATTRIBUTES;
 export const SECTION_PAYLOAD_OFFSET_INDEX = SECTION.PAYLOAD_OFFSET_INDEX;
 export const SECTION_PAYLOAD_OFFSET_CHUNKS = SECTION.PAYLOAD_OFFSET_CHUNKS;
 export const SECTION_POSITIONS = SECTION.POSITIONS;
+/** The first section identifier an application may use (SPEC.md §5.2), as
+ * the writer's `SECTION_APPLICATION_MIN` says. */
+const APPLICATION_MIN = 0x8000;
 const CODEC_RAW = 0;
 const CODEC_DEFLATE = 1;
 /** The digest section's length: the algorithm, then 32 bytes (SPEC.md §5.9). */
@@ -695,13 +698,22 @@ export class MokujiIndex {
             : await index.read(tableOffset, tableLength);
         index.sections = new Map();
         const tableView = new DataView(table.buffer, table.byteOffset);
+        let previousId = -1;
         for (let i = 0; i < count; i++) {
             const at = i * SECTION_ENTRY_LEN;
-            index.sections.set(tableView.getUint16(at, true), {
-                codec: table[at + 2],
-                offset: Number(tableView.getBigUint64(at + 8, true)),
-                length: Number(tableView.getBigUint64(at + 16, true)),
-            });
+            const id = tableView.getUint16(at, true);
+            // As the other readers check every entry at open, so that a file one
+            // of them refuses is refused here too, and not only when the section
+            // that lies outside it is read.
+            if (id <= previousId)
+                throw new MokujiError("the section table is out of order");
+            previousId = id;
+            const offset = Number(tableView.getBigUint64(at + 8, true));
+            const length = Number(tableView.getBigUint64(at + 16, true));
+            if (index.fileLength !== undefined && offset + length > index.fileLength) {
+                throw new MokujiError(`section 0x${id.toString(16).padStart(4, "0")} lies past the end of the file`);
+            }
+            index.sections.set(id, { codec: table[at + 2], offset, length });
         }
         const wanted = [SECTION.META, SECTION.TERM_INDEX, SECTION.TERM_BLOCK_OFFSETS];
         // Payload offsets are resident, or in chunks with only their index
@@ -1370,6 +1382,30 @@ export class MokujiIndex {
                 cursor.pos += length;
             }
         });
+    }
+    /** An application-defined section (SPEC.md §5.2), as `addSection` wrote
+     * it: its bytes, decompressed if its codec says so, in one read, which
+     * `stats` counts, and no read for an empty section; null when the file
+     * has none by that identifier. What the bytes mean is the application's,
+     * or a profile's, to say. Refused for an identifier below 0x8000, which
+     * this specification reserves. */
+    async applicationSection(id) {
+        if (!(Number.isInteger(id) && id >= APPLICATION_MIN && id <= 0xffff)) {
+            const shown = Number.isInteger(id) && id >= 0 ? `0x${id.toString(16).padStart(4, "0")}` : String(id);
+            throw new MokujiError(`section ${shown} is not an application's: they are 0x8000 to 0xffff`);
+        }
+        const section = this.sections.get(id);
+        if (!section)
+            return null;
+        // Refused before the read, as every reader refuses it, so that a codec
+        // this reader cannot decode costs nothing; and no read for no bytes.
+        if (section.codec !== CODEC_RAW && section.codec !== CODEC_DEFLATE)
+            await this.unit(new Uint8Array(0), section.codec);
+        if (section.length === 0)
+            return new Uint8Array(0);
+        // A copy, so that a caller may view it as wider numbers from offset 0,
+        // and keep it apart from the source's own buffer.
+        return (await this.unit(await this.read(section.offset, section.length), section.codec)).slice();
     }
     /** @internal Payload for documents, as `as` asks. */
     async payloadsAs(docs, as) {

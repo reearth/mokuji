@@ -105,10 +105,19 @@ CBOR the same way. `Normalize(id, text)` is what a query goes through for a
 tokenizer, by its identifier, without a file.
 Queries may run from several goroutines at once.
 
+A section an application added with `AddSection`, at an identifier from
+`SectionApplicationMin` (SPEC.md §5.2), is read with
+`index.ApplicationSection(ctx, id)`: its bytes, in one read that `Stats`
+counts (no read for an empty section), or nil and no error when the file has
+none by that identifier. An identifier below `SectionApplicationMin` is an
+error. `demo/vector` keeps the centroids and codebooks of an `ivf-pq` file
+in one.
+
 A refusal is a `*FormatError` for a file or a manifest that cannot be read, a
 `*NoColumnError` for a boost column the file lacks, and a `*BuildError` for
 what a `Builder` will not write; `Locate` returns `ErrNotCoverings` and
-`ErrRings`.
+`ErrRings`, and `ApplicationSection` an error that is
+`ErrNotApplicationSection`.
 
 ### A collection
 

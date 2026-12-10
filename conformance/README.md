@@ -40,6 +40,7 @@ fixtures/malformed/*.mokuji  the fixtures again, each with one rule broken
 cases.toml                   query, expected result, expected read count; [[case]]
                              for term queries, [[completion]] for prefixes,
                              [[payload]] for payload by document ID, with no term;
+                             [[section]] for an application's section;
                              [[pair]] for a bound file read with a source;
                              [[locate]] for the polygons holding a point;
                              [[collection]] for prefixes across a collection;

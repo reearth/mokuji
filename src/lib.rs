@@ -148,6 +148,9 @@ pub enum Error {
     Rings,
     /// A collection's manifest, or a segment against it, was refused.
     Collection(manifest::Error),
+    /// An application section was asked for by an identifier below 0x8000,
+    /// which this specification reserves (`SPEC.md` §5.2).
+    NotApplicationSection(u16),
 }
 
 impl std::fmt::Display for Error {
@@ -168,6 +171,10 @@ impl std::fmt::Display for Error {
             }
             Error::Rings => write!(f, "rings are not integers"),
             Error::Collection(e) => write!(f, "{e}"),
+            Error::NotApplicationSection(id) => write!(
+                f,
+                "section {id:#06x} is not an application's: they are 0x8000 to 0xffff"
+            ),
         }
     }
 }
@@ -427,6 +434,21 @@ impl<R: RangeReader> MokujiIndex<R> {
     /// The file's size in bytes.
     pub fn file_len(&self) -> u64 {
         self.index.reader().file_len()
+    }
+
+    /// An application-defined section (`SPEC.md` §5.2), as
+    /// [`write::Builder::add_section`](crate::write::Builder::add_section)
+    /// wrote it: its bytes, decompressed if its codec says so, in one read,
+    /// which [`Self::stats`] counts, and no read for an empty section; `None`
+    /// when the file has none by that identifier. What the bytes mean is the
+    /// application's, or a profile's, to say. Refused for an identifier
+    /// below 0x8000, which this specification reserves.
+    pub async fn application_section(&self, id: u16) -> Result<Option<Vec<u8>>> {
+        let id = crate::format::SectionId(id);
+        if !id.is_application() {
+            return Err(Error::NotApplicationSection(id.0));
+        }
+        Ok(self.index.read_section(id).await?)
     }
 
     /// The reader one layer down, which takes terms as bytes.

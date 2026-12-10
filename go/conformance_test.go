@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,6 +51,15 @@ type suite struct {
 		Docs     []int
 		Payloads []string
 		Reads    int
+	}
+	Section []struct {
+		Name    string
+		Fixture string
+		ID      uint16
+		Text    *string
+		Found   *bool
+		Refused bool
+		Reads   int
 	}
 	Pair []struct {
 		Name    string
@@ -99,7 +109,7 @@ func loadSuite(t *testing.T) suite {
 	if _, err := toml.DecodeFile(filepath.Join("..", "conformance", "cases.toml"), &s); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Case) == 0 || len(s.Completion) == 0 || len(s.Payload) == 0 || len(s.Pair) == 0 ||
+	if len(s.Case) == 0 || len(s.Completion) == 0 || len(s.Payload) == 0 || len(s.Section) == 0 || len(s.Pair) == 0 ||
 		len(s.Collection) == 0 || len(s.Locate) == 0 {
 		t.Fatal("the suite is empty")
 	}
@@ -327,6 +337,36 @@ func TestPayloadByDocumentID(t *testing.T) {
 			}
 			if !slices.Equal(payloads, orEmpty(c.Payloads)) {
 				t.Fatalf("got %q, want %q", payloads, c.Payloads)
+			}
+			if reads := index.Stats().Requests; reads != c.Reads {
+				t.Fatalf("%d reads, want %d", reads, c.Reads)
+			}
+		})
+	}
+}
+
+// TestAnApplicationsSection reads a section by its identifier: whole in one
+// read, none for one the file does not hold, refused below
+// SectionApplicationMin (SPEC.md §5.2).
+func TestAnApplicationsSection(t *testing.T) {
+	for _, c := range loadSuite(t).Section {
+		t.Run(c.Name, func(t *testing.T) {
+			index := openUncoalesced(t, c.Fixture)
+			got, err := index.ApplicationSection(context.Background(), c.ID)
+			if c.Refused {
+				if !errors.Is(err, ErrNotApplicationSection) {
+					t.Fatalf("got %v, want ErrNotApplicationSection", err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if found := c.Found == nil || *c.Found; (got != nil) != found {
+					t.Fatalf("got %q, found should be %v", got, found)
+				}
+				if c.Text != nil && string(got) != *c.Text {
+					t.Fatalf("got %q, want %q", got, *c.Text)
+				}
 			}
 			if reads := index.Stats().Requests; reads != c.Reads {
 				t.Fatalf("%d reads, want %d", reads, c.Reads)

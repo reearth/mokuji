@@ -718,6 +718,32 @@ impl<R: RangeReader> Index<R> {
         TermIndex::new(&self.term_index)
     }
 
+    /// Reads a section whole, decoded if its codec says so, at a cost of one
+    /// range read, and no read for an empty section; `None` when the file has
+    /// no section by that identifier. Any section, though the reader reads its
+    /// own as it needs them: this is for one an application defined
+    /// (`SPEC.md` §5.2).
+    pub async fn read_section(&self, id: SectionId) -> Result<Option<Vec<u8>>> {
+        let Some(section) = self.sections.iter().find(|s| s.id == id) else {
+            return Ok(None);
+        };
+        // Refused before the read, as the other readers refuse it, so that a
+        // codec this reader cannot decode costs nothing.
+        if section.codec == SectionCodec::Zstd {
+            return decode_unit(section.codec, Vec::new()).map(Some);
+        }
+        // No request for no bytes: a range of none cannot be asked of a
+        // server, and the other readers ask none.
+        if section.length == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let len = u32::try_from(section.length).map_err(|_| Error::Malformed {
+            detail: "a section is too large to read in one",
+        })?;
+        let bytes = self.reader.read_range(section.offset, len).await?;
+        Ok(Some(decode_unit(section.codec, bytes)?))
+    }
+
     /// Reads one term block whole, at a cost of one range read.
     pub async fn read_term_block(&self, ordinal: u32) -> Result<Vec<u8>> {
         let block_count = TermIndex::new(&self.term_index)?.block_count();

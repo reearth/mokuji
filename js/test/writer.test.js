@@ -12,11 +12,13 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import { createHash } from "node:crypto";
+import { deflateRawSync } from "node:zlib";
 
 import {
   MokujiBuilder,
   MokujiCollection,
   MokujiIndex,
+  SECTION_PAYLOAD,
   encodeCbor,
   encodeMetadata,
   lookupPrefix,
@@ -222,6 +224,61 @@ test("compressed files answer as the fixtures they rebuild do", async () => {
   // above was about deflate.
   const dict = await buildDict(await metaOf(await fixture("dict")), true);
   assert.equal((await open(dict)).sections.get(0x0010).codec, 1);
+});
+
+test("an application's section reads back as written, raw or deflated", async () => {
+  const builder = new MokujiBuilder();
+  builder.addPosting("a", builder.addDocument("x"));
+  const data = new Uint8Array(4096).map((_, i) => (i * 7) % 13);
+  builder.addSection(0x8000, new Uint8Array(0)); // before 0x8001, which stays last
+  builder.addSection(0x8001, data);
+  const file = await builder.finish(encodeMetadata({ sources: [], tokenizerId: "identity" }));
+  const index = await open(file);
+  const before = index.stats.requests;
+  assert.deepEqual(await index.applicationSection(0x8001), data);
+  assert.equal(index.stats.requests - before, 1);
+  assert.equal(await index.applicationSection(0x8002), null);
+  // An empty section reads nothing.
+  const empty = index.stats.requests;
+  assert.deepEqual(await index.applicationSection(0x8000), new Uint8Array(0));
+  assert.equal(index.stats.requests, empty);
+  await assert.rejects(index.applicationSection(SECTION_PAYLOAD), /not an application's/);
+  await assert.rejects(index.applicationSection(0x10000), /not an application's/);
+
+  // The same section deflated, as a writer may store it (SPEC.md §5.6): the
+  // writer places it last, so it can be replaced in place.
+  const { offset, length } = index.sections.get(0x8001);
+  assert.equal(offset + length, file.length);
+  const packed = deflateRawSync(data);
+  const unit = new Uint8Array([0x80, 0x20, ...packed]); // varint 4096, then the stream
+  const patched = new Uint8Array(offset + unit.length);
+  patched.set(file.subarray(0, offset));
+  patched.set(unit, offset);
+  const table = new DataView(patched.buffer, Number(new DataView(file.buffer, file.byteOffset).getBigUint64(32, true)));
+  for (let i = 0; i < index.sections.size; i++) {
+    // The empty one deflated too: no unit to decode, and nothing read.
+    if (table.getUint16(i * 24, true) === 0x8000) table.setUint8(i * 24 + 2, 1);
+    if (table.getUint16(i * 24, true) !== 0x8001) continue;
+    table.setUint8(i * 24 + 2, 1);
+    table.setBigUint64(i * 24 + 16, BigInt(unit.length), true);
+  }
+  const reopened = await open(patched);
+  assert.deepEqual(await reopened.applicationSection(0x8001), data);
+  const before2 = reopened.stats.requests;
+  assert.deepEqual(await reopened.applicationSection(0x8000), new Uint8Array(0));
+  assert.equal(reopened.stats.requests, before2);
+  // A section said to run past the end refuses the file, where its length is
+  // known, as every reader refuses it.
+  const long = patched.slice();
+  const last = (index.sections.size - 1) * 24; // 0x8001, the highest identifier
+  new DataView(long.buffer, table.byteOffset).setBigUint64(last + 16, BigInt(unit.length + 1), true);
+  await assert.rejects(MokujiIndex.open(new Blob([long])), /past the end/);
+  // Entries out of order refuse the file, as every reader refuses it.
+  const swapped = file.slice();
+  const at = Number(new DataView(file.buffer, file.byteOffset).getBigUint64(32, true));
+  swapped.set(file.subarray(at + 24, at + 48), at);
+  swapped.set(file.subarray(at, at + 24), at + 24);
+  await assert.rejects(open(swapped), /out of order/);
 });
 
 test("rejects what is out of order", async () => {

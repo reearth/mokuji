@@ -6,8 +6,10 @@
 # layout down to the last varint.
 
 import random
+import struct
 import sys
 import unittest
+import zlib
 
 from support import FIXTURES, BytesSource, cases, fixture_bytes
 
@@ -18,6 +20,7 @@ from mokuji import (
     Column,
     CompletionOptions,
     Metadata,
+    MokujiError,
     MokujiIndex,
     Provenance,
     WriteOptions,
@@ -303,6 +306,49 @@ class Binding(unittest.TestCase):
                 source = Provenance("sha2-256:" + "00" * 32, None, None, None, bound)
                 with self.assertRaises(BuildError):
                     Metadata(sources=[source]).encode()
+
+
+class ApplicationSection(unittest.TestCase):
+    def test_reads_back_as_written_raw_or_deflated(self):
+        builder = Builder()
+        builder.add_posting("a", builder.add_document(b"x"))
+        data = bytes((i * 7) % 13 for i in range(4096))
+        builder.add_section(0x8000, b"")  # before 0x8001, which stays last
+        builder.add_section(0x8001, data)
+        file = builder.finish(Metadata().encode())
+        index = MokujiIndex.open(BytesSource(file))
+        before = index.stats.requests
+        self.assertEqual(index.application_section(0x8001), data)
+        self.assertEqual(index.stats.requests - before, 1)
+        self.assertIsNone(index.application_section(0x8002))
+        empty = index.stats.requests
+        self.assertEqual(index.application_section(0x8000), b"")
+        self.assertEqual(index.stats.requests, empty, "an empty section reads nothing")
+        for bad in (0x0030, 0x10000, -1, True, "0x8001"):
+            with self.subTest(bad), self.assertRaises(MokujiError):
+                index.application_section(bad)
+
+        # The same section deflated, as a writer may store it (SPEC.md §5.6):
+        # the writer places it last, so it can be replaced in place.
+        section = index.sections[0x8001]
+        self.assertEqual(section.offset + section.length, len(file))
+        packer = zlib.compressobj(wbits=-15)
+        unit = bytes([0x80, 0x20]) + packer.compress(data) + packer.flush()  # varint 4096, then the stream
+        patched = bytearray(file[: section.offset] + unit)
+        table = struct.unpack_from("<Q", file, 32)[0]
+        for i in range(len(index.sections)):
+            at = table + i * 24
+            # The empty one deflated too: no unit to decode, and nothing read.
+            if struct.unpack_from("<H", patched, at)[0] == 0x8000:
+                patched[at + 2] = 1
+            if struct.unpack_from("<H", patched, at)[0] == 0x8001:
+                patched[at + 2] = 1
+                struct.pack_into("<Q", patched, at + 16, len(unit))
+        reopened = MokujiIndex.open(BytesSource(bytes(patched)))
+        self.assertEqual(reopened.application_section(0x8001), data)
+        before = reopened.stats.requests
+        self.assertEqual(reopened.application_section(0x8000), b"")
+        self.assertEqual(reopened.stats.requests, before)
 
 
 class Order(unittest.TestCase):

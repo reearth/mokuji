@@ -409,6 +409,13 @@ export declare class MokujiIndex {
      * binary payload is not. Empty when the file has no payload; refused when
      * its payload is integers. */
     payloadBytes(docs: number[]): Promise<Uint8Array[]>;
+    /** An application-defined section (SPEC.md §5.2), as `addSection` wrote
+     * it: its bytes, decompressed if its codec says so, in one read, which
+     * `stats` counts, and no read for an empty section; null when the file
+     * has none by that identifier. What the bytes mean is the application's,
+     * or a profile's, to say. Refused for an identifier below 0x8000, which
+     * this specification reserves. */
+    applicationSection(id: number): Promise<Uint8Array | null>;
     /** @internal Payload for documents, as `as` asks. */
     payloadsAs<P extends PayloadAs>(docs: number[], as: P): Promise<PayloadOf<P>[]>;
     /** Payload for documents, as text: opaque bytes decoded, or integers written

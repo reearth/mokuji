@@ -136,6 +136,24 @@ class Cases(unittest.TestCase):
                 self.assertEqual(index.payload_span(case["docs"]), case["payloads"])
                 self.assertEqual(index.stats.requests, case["reads"], "read count")
 
+    def test_an_applications_section(self):
+        # Read whole in one read; none for one the file does not hold; refused
+        # below 0x8000 (SPEC.md §5.2).
+        self.assertTrue(SUITE["section"])
+        for case in SUITE["section"]:
+            with self.subTest(case["name"], fixture=case["fixture"]):
+                index = MokujiIndex.open(fixture_source(case["fixture"]))
+                index.reset_stats()
+                if case.get("refused", False):
+                    with self.assertRaisesRegex(MokujiError, "not an application's"):
+                        index.application_section(case["id"])
+                else:
+                    got = index.application_section(case["id"])
+                    self.assertEqual(got is not None, case.get("found", True))
+                    if "text" in case:
+                        self.assertEqual(got, case["text"].encode())
+                self.assertEqual(index.stats.requests, case["reads"], "read count")
+
     def test_a_bound_file_holds_only_with_its_source(self):
         # Both files' resident sets hold what the check compares, so it reads
         # nothing once they are open (SPEC.md §6.1).

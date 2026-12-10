@@ -359,6 +359,33 @@ docs = []
 payloads = []
 reads = 0
 
+# An application's section by its identifier (SPEC.md §5.2): its bytes, as
+# `text` when they are UTF-8, read whole in one read; `found = false` for an
+# identifier the file does not hold, which costs nothing; and `refused = true`
+# for an identifier below 0x8000, which the specification reserves, though the
+# file holds one by it.
+
+[[section]]
+name = "an application's section, read whole"
+fixture = "tiny-extra"
+id = 0x8000
+text = "a section an application defined, which is nobody else's business"
+reads = 1
+
+[[section]]
+name = "an application's section the file does not hold"
+fixture = "tiny-extra"
+id = 0x8001
+found = false
+reads = 0
+
+[[section]]
+name = "a section the specification reserves, though the file holds it"
+fixture = "tiny-extra"
+id = 0x0099
+refused = true
+reads = 0
+
 # Bound files (SPEC.md §6.1): `fixture` read together with `source`, and
 # whether the pair holds. `names-companion` names documents of `names`, and its
 # metadata carries the digest and length of the `names` it was built against.

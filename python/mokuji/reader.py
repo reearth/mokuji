@@ -58,6 +58,10 @@ PAYLOAD_OFFSET_INDEX = 0x0034
 PAYLOAD_OFFSET_CHUNKS = 0x0035
 POSITIONS = 0x0060
 
+# The first section identifier an application may use (SPEC.md §5.2), as the
+# writer's `SECTION_APPLICATION_MIN` says.
+APPLICATION_MIN = 0x8000
+
 CODEC_RAW = 0
 CODEC_DEFLATE = 1
 
@@ -1547,6 +1551,28 @@ class MokujiIndex:
         if self._payload_codec != PAYLOAD_OPAQUE:
             raise MokujiError("the payload is not opaque bytes")
         return self._payloads(docs, as_bytes=True)
+
+    def application_section(self, section_id):
+        """An application-defined section (SPEC.md §5.2), as `add_section`
+        wrote it: its bytes, decompressed if its codec says so, in one read,
+        which `stats` counts, and no read for an empty section; None when the
+        file has none by that identifier. What the bytes mean is the
+        application's, or a profile's, to say.
+        Refused for an identifier below 0x8000, which this specification
+        reserves."""
+        if isinstance(section_id, bool) or not isinstance(section_id, int) or not APPLICATION_MIN <= section_id <= 0xFFFF:
+            shown = f"{section_id:#06x}" if isinstance(section_id, int) and not isinstance(section_id, bool) and section_id >= 0 else repr(section_id)
+            raise MokujiError(f"section {shown} is not an application's: they are 0x8000 to 0xffff")
+        section = self.sections.get(section_id)
+        if section is None:
+            return None
+        # Refused before the read, as every reader refuses it, so that a codec
+        # this reader cannot decode costs nothing; and no read for no bytes.
+        if section.codec not in (CODEC_RAW, CODEC_DEFLATE):
+            self._unit(b"", section.codec)
+        if section.length == 0:
+            return b""
+        return bytes(self._unit(self._read_exact(section.offset, section.length), section.codec))
 
     def _payloads_as(self, docs, payload_as):
         """`payload_span`, or `payload_bytes` when `payload_as` is "bytes"."""

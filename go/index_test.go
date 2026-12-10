@@ -5,8 +5,11 @@ package mokuji
 // URL here.
 
 import (
+	"bytes"
+	"compress/flate"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -311,6 +314,85 @@ func TestAResidentDictionaryPastWhatOpeningReadCostsOneReadMore(t *testing.T) {
 	must(OpenWith(context.Background(), held, OpenOptions{ResidentDictionary: true}))
 	if plain.reads != 2 || held.reads != 3 {
 		t.Fatalf("%d reads, and %d holding the dictionary", plain.reads, held.reads)
+	}
+}
+
+func TestAnApplicationsSectionReadsBackAsWrittenRawOrDeflated(t *testing.T) {
+	ctx := context.Background()
+	meta := must((&Metadata{TokenizerID: "identity"}).Encode())
+	b := must(NewBuilder(DefaultWriteOptions()))
+	if err := b.AddPosting([]byte("a"), must(b.AddDocument([]byte("x"))), 1); err != nil {
+		t.Fatal(err)
+	}
+	data := make([]byte, 4096)
+	for i := range data {
+		data[i] = byte(i * 7 % 13)
+	}
+	// Before 0x8001, which stays last.
+	if err := b.AddSection(0x8000, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.AddSection(0x8001, data); err != nil {
+		t.Fatal(err)
+	}
+	file := must(b.Finish(meta))
+	index := must(Open(ctx, BytesSource(file)))
+	before := index.Stats().Requests
+	if got := must(index.ApplicationSection(ctx, 0x8001)); !bytes.Equal(got, data) {
+		t.Fatalf("got %d bytes", len(got))
+	}
+	if n := index.Stats().Requests - before; n != 1 {
+		t.Fatalf("%d reads", n)
+	}
+	if got, err := index.ApplicationSection(ctx, 0x8002); got != nil || err != nil {
+		t.Fatalf("an absent section gave %v, %v", got, err)
+	}
+	empty := index.Stats().Requests
+	if got, err := index.ApplicationSection(ctx, 0x8000); got == nil || len(got) != 0 || err != nil {
+		t.Fatalf("an empty section gave %v, %v", got, err)
+	}
+	if index.Stats().Requests != empty {
+		t.Fatal("an empty section was read")
+	}
+	if _, err := index.ApplicationSection(ctx, SectionPayload); err == nil {
+		t.Fatal("read a section the specification defines")
+	}
+
+	// The same section deflated, as a writer may store it (SPEC.md §5.6): the
+	// writer places it last, so it can be replaced in place.
+	s := index.Sections[0x8001]
+	if s.Offset+s.Length != uint64(len(file)) {
+		t.Fatal("the section is not last")
+	}
+	var packed bytes.Buffer
+	w := must(flate.NewWriter(&packed, flate.DefaultCompression))
+	w.Write(data)
+	w.Close()
+	unit := append([]byte{0x80, 0x20}, packed.Bytes()...) // varint 4096, then the stream
+	patched := append(append([]byte{}, file[:s.Offset]...), unit...)
+	table := binary.LittleEndian.Uint64(file[32:])
+	for i := uint64(0); i < uint64(len(index.Sections)); i++ {
+		at := table + i*24
+		// The empty one deflated too: no unit to decode, and nothing read.
+		if binary.LittleEndian.Uint16(patched[at:]) == 0x8000 {
+			patched[at+2] = codecDeflate
+		}
+		if binary.LittleEndian.Uint16(patched[at:]) == 0x8001 {
+			patched[at+2] = codecDeflate
+			binary.LittleEndian.PutUint64(patched[at+16:], uint64(len(unit)))
+		}
+	}
+	reopened := must(Open(ctx, BytesSource(patched)))
+	got := must(reopened.ApplicationSection(ctx, 0x8001))
+	if !bytes.Equal(got, data) {
+		t.Fatalf("deflated, got %d bytes", len(got))
+	}
+	before = reopened.Stats().Requests
+	if got, err := reopened.ApplicationSection(ctx, 0x8000); got == nil || len(got) != 0 || err != nil {
+		t.Fatalf("an empty deflated section gave %v, %v", got, err)
+	}
+	if reopened.Stats().Requests != before {
+		t.Fatal("an empty deflated section was read")
 	}
 }
 

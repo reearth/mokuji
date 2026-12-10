@@ -86,6 +86,13 @@ application's additions, None when there are none) and `index.tokenizer_params`
 are the rest of what the metadata says, and `index.meta` all of it; `decode_cbor` decodes
 other CBOR the same way.
 
+A section an application added with `add_section`, at an identifier from
+0x8000 (SPEC.md §5.2), is read with `index.application_section(section_id)`:
+its bytes, in one read that `index.stats` counts (no read for an empty
+section), or None when the file has none by that identifier: an empty
+section is `b""`, which is falsy too. An identifier below 0x8000 raises `MokujiError`.
+`demo/vector` keeps the centroids and codebooks of an `ivf-pq` file in one.
+
 ### A file bound to another
 
 A file can name another file's documents by their IDs, and is then right only

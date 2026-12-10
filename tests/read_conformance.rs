@@ -23,6 +23,8 @@ struct Suite {
     #[serde(default)]
     payload: Vec<PayloadCase>,
     #[serde(default)]
+    section: Vec<SectionCase>,
+    #[serde(default)]
     pair: Vec<Pair>,
     #[serde(default)]
     locate: Vec<Locate>,
@@ -62,6 +64,26 @@ struct PayloadCase {
     docs: Vec<u64>,
     payloads: Vec<String>,
     reads: u32,
+}
+
+/// An application's section by its identifier: its bytes as text, or none, or
+/// refused.
+#[derive(Deserialize)]
+struct SectionCase {
+    name: String,
+    fixture: String,
+    id: u16,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default = "yes")]
+    found: bool,
+    #[serde(default)]
+    refused: bool,
+    reads: u32,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A file with one rule broken, which a reader rejects when it opens it or
@@ -283,6 +305,41 @@ fn payload_by_document_id_reads_one_block_each() {
             .collect();
         assert_eq!(payloads, case.payloads, "{}: payloads", case.name);
         assert_eq!(reader.reads(), case.reads, "{}: read count", case.name);
+    }
+}
+
+#[test]
+fn an_applications_section_reads_whole_in_one_read() {
+    let suite = suite();
+    assert!(!suite.section.is_empty(), "no section cases were loaded");
+
+    for case in &suite.section {
+        let index = block_on(mokuji::MokujiIndex::open(SliceReader::new(load(
+            &case.fixture,
+        ))))
+        .expect(&case.name);
+        index.reset_stats();
+        let got = block_on(index.application_section(case.id));
+        // This refusal and no other: a file the reader could not open or decode
+        // would refuse too.
+        assert_eq!(
+            matches!(got, Err(mokuji::Error::NotApplicationSection(_))),
+            case.refused,
+            "{}: refused",
+            case.name
+        );
+        if let Ok(got) = got {
+            assert_eq!(got.is_some(), case.found, "{}: found", case.name);
+            if let Some(text) = &case.text {
+                assert_eq!(
+                    got.as_deref(),
+                    Some(text.as_bytes()),
+                    "{}: bytes",
+                    case.name
+                );
+            }
+        }
+        assert_eq!(index.stats().reads, case.reads, "{}: read count", case.name);
     }
 }
 

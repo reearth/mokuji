@@ -131,6 +131,25 @@ test("the payload cases were read", () => {
   assert.ok((tables.payload ?? []).length > 0);
 });
 
+for (const testCase of tables.section ?? []) {
+  test(`section: ${testCase.name} (${testCase.fixture})`, async () => {
+    const index = await MokujiIndex.open(await fileSource(testCase.fixture));
+    index.resetStats();
+    if (testCase.refused) {
+      await assert.rejects(index.applicationSection(testCase.id), (e) => e instanceof MokujiError && /not an application's/.test(e.message));
+    } else {
+      const got = await index.applicationSection(testCase.id);
+      assert.equal(got !== null, testCase.found ?? true);
+      if (testCase.text !== undefined) assert.equal(new TextDecoder().decode(got), testCase.text);
+    }
+    assert.equal(index.stats.requests, testCase.reads);
+  });
+}
+
+test("the section cases were read", () => {
+  assert.ok((tables.section ?? []).length > 0);
+});
+
 for (const testCase of tables.pair ?? []) {
   test(`pair: ${testCase.name} (${testCase.fixture} with ${testCase.source})`, async () => {
     const index = await MokujiIndex.open(await fileSource(testCase.fixture));

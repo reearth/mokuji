@@ -286,6 +286,104 @@ fn a_column_must_have_one_value_per_document() {
 }
 
 #[test]
+fn an_applications_section_reads_back_as_written_raw_or_deflated() {
+    use mokuji::format::SectionId;
+    use mokuji::meta::{cbor_map, Generator, Meta, Tokenizer, Value};
+    use mokuji::{Error, MokujiIndex};
+    use std::io::Write;
+
+    let mut builder = Builder::new(Options::default()).unwrap();
+    let doc = builder.add_document(b"x".to_vec()).unwrap();
+    builder.add_posting(b"a", doc, 1).unwrap();
+    let data: Vec<u8> = (0..4096u32).map(|i| (i * 7 % 13) as u8).collect();
+    // Before 0x8001, which stays last.
+    builder.add_section(SectionId(0x8000), Vec::new()).unwrap();
+    builder
+        .add_section(SectionId(0x8001), data.clone())
+        .unwrap();
+    // MokujiIndex reads the metadata, so a real one: an empty map is not.
+    let meta = Meta {
+        generation: 1,
+        sources: vec![],
+        generator: Generator {
+            name: "test".to_string(),
+            version: "0".to_string(),
+            params: cbor_map(Vec::<(String, Value)>::new()),
+        },
+        tokenizer: Tokenizer {
+            id: "identity".to_string(),
+            params: cbor_map(Vec::<(String, Value)>::new()),
+        },
+        profile: None,
+        attrs: None,
+        license: None,
+        attribution: None,
+    };
+    let file = builder.finish(&meta.encode()).unwrap();
+    let index = block_on(MokujiIndex::open(SliceReader::new(file.clone()))).unwrap();
+    let before = index.stats().reads;
+    assert_eq!(
+        block_on(index.application_section(0x8001)).unwrap(),
+        Some(data.clone())
+    );
+    assert_eq!(index.stats().reads - before, 1);
+    assert_eq!(block_on(index.application_section(0x8002)).unwrap(), None);
+    let empty = index.stats().reads;
+    assert_eq!(
+        block_on(index.application_section(0x8000)).unwrap(),
+        Some(Vec::new())
+    );
+    assert_eq!(index.stats().reads, empty, "an empty section reads nothing");
+    assert!(matches!(
+        block_on(index.application_section(0x0030)),
+        Err(Error::NotApplicationSection(0x0030))
+    ));
+
+    // The same section deflated, as a writer may store it (SPEC.md §5.6): the
+    // writer places it last, so it can be replaced in place.
+    let section = index
+        .index()
+        .sections()
+        .iter()
+        .find(|s| s.id == SectionId(0x8001))
+        .unwrap();
+    assert_eq!(section.offset + section.length, file.len() as u64);
+    let mut packer = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    packer.write_all(&data).unwrap();
+    let mut unit = vec![0x80, 0x20]; // varint 4096, then the stream
+    unit.extend(packer.finish().unwrap());
+    let mut patched = file[..section.offset as usize].to_vec();
+    patched.extend(&unit);
+    let table = u64::from_le_bytes(file[32..40].try_into().unwrap()) as usize;
+    for i in 0..index.index().sections().len() {
+        let at = table + i * 24;
+        // The empty one deflated too: no unit to decode, and nothing read.
+        if u16::from_le_bytes([patched[at], patched[at + 1]]) == 0x8000 {
+            patched[at + 2] = 1;
+        }
+        if u16::from_le_bytes([patched[at], patched[at + 1]]) == 0x8001 {
+            patched[at + 2] = 1;
+            patched[at + 16..at + 24].copy_from_slice(&(unit.len() as u64).to_le_bytes());
+        }
+    }
+    let deflated = block_on(MokujiIndex::open(SliceReader::new(patched))).unwrap();
+    assert_eq!(
+        block_on(deflated.application_section(0x8001)).unwrap(),
+        Some(data)
+    );
+    let before = deflated.stats().reads;
+    assert_eq!(
+        block_on(deflated.application_section(0x8000)).unwrap(),
+        Some(Vec::new())
+    );
+    assert_eq!(
+        deflated.stats().reads,
+        before,
+        "an empty deflated section reads nothing"
+    );
+}
+
+#[test]
 fn columns_must_have_distinct_names() {
     let mut builder = Builder::new(Options::default()).unwrap();
     let column = || Column {
