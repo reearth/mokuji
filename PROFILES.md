@@ -619,3 +619,115 @@ ID is the index, counted from the tile's first. MeCab's `matrix.def` gives
 the right size first, and the right context ID first on each line. A tile
 otherwise not in this form makes the question unanswerable, and a reader
 reports an error.
+
+### `static-embedding`
+
+A static embedding model, a vector for each piece of a SentencePiece
+Unigram vocabulary, so that a reader with no model of its own can turn a
+text into a vector, as a query to `ivf-pq` or to rank by, by reading only
+the pieces that text could hold. The vector of a text is the mean of its
+pieces' vectors, as sentence-transformers' `StaticEmbedding` computes it
+(model2vec's models are the same kind). To be read by an engine in
+TypeScript, `mokuji/embed`.
+
+**Parameters.**
+
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `pieces` | uint | yes | How many piece documents there are, at least 1 |
+| `others` | uint | yes | How many documents follow them before the scores: the unknown piece's and the added tokens', at least 1 |
+| `dims` | uint | yes | How many dimensions a vector has, at least 1 |
+| `max-length` | uint | yes | The most code points in a piece, at least 1 |
+| `quantization` | text | yes | How a vector is stored: `f32` or `int8` |
+
+A reader ignores a parameter it does not know, and does not read a file
+whose parameters it cannot use: one missing or out of range, a
+quantization it does not know, or a document count other than `pieces` +
+`others` + 2.
+
+**Terms and documents.** Each entry of the vocabulary is a piece, one term,
+its text in UTF-8 (`▁` included), and one document, the pieces' documents
+first, in term order: the term numbered *i* names document *i*, its one
+posting implied, and a reader refuses a term that does not. The unknown
+piece and the added tokens that are in the vocabulary (`<unk>`, `<s>`) are
+pieces too, as they are to `tokenizers`, which chooses them where the
+normalizers make their text, as from `＜ｓ＞`. Then the other documents: the
+unknown piece's and each added token's, in the order the header lists
+them, so that a reader finds them without looking them up. Then the
+scores, one document; then the header, last. The tokenizer leaves a term
+as it is (`identity`): a reader looks up every substring a piece could be,
+exactly, not a query.
+
+**Payload.** Binary, written as base64 (RFC 4648, with padding), under the
+opaque payload codec; base64, because the libraries give a payload as
+text. All little-endian. A piece's document, and each of the others, holds
+a vector: its ID in the model's vocabulary, a uint32, then `dims` float32s
+for `f32`, or for `int8` a float32 scale and `dims` int8s, each times the
+scale. The scores' document holds a float64 for each piece, in document
+order: the scores are apart from the vectors so that a split weighs every
+piece a text could hold and reads the vectors of only those it chooses.
+Float64, because the scores of a model's `tokenizer.json` are, and in
+float32 a quarter of them would round and could change a split. The header
+is a JSON object in UTF-8:
+
+- `normalizers`: what the text goes through first, in order, of `nmt`,
+  `nfkc` and `lowercase`, as Hugging Face's `tokenizers` names them.
+- `metaspace`: `replacement`, the character a space becomes (`▁`), and
+  `prepend`, `always`, `first` or `never`.
+- `unknown`: `document`, the document of the unknown piece; `score`, the
+  score of an unknown character, the least of the pieces' scores minus 10;
+  and `piece`, the document of the piece with the unknown piece's ID
+  (`<unk>`), or null.
+- `added`: the added tokens, each `content`, `document`, and `lstrip` and
+  `rstrip`, whether it takes the whitespace to its left or right with it.
+  The unknown piece's document and theirs are the others, each once.
+
+**The question.** A text's pieces, and its vector, the mean of theirs in
+the first `dims` dimensions, or zeros for a text of no piece. The pieces
+are those Hugging Face's `tokenizers` gives, with no special tokens added,
+and neither truncated nor padded; a text that is not well-formed Unicode
+is refused:
+
+1. The added tokens are found in the text as it was given, at each place
+   the longest that starts there, from the start, each taking the
+   whitespace before it with `lstrip` and after it with `rstrip`; the text
+   between them is split as below, and each added token is one piece.
+2. Each text between goes through the normalizers, `lowercase` a character
+   at a time (no final sigma), and `nfkc` by the tables `tokenizers` 0.23
+   has, older than Unicode 11.0: a character whose decomposition came
+   later, as `㋿`, is left as it is. Its spaces become the
+   replacement, which is put in front of it unless it starts with one (for
+   `always`; for `first`, only the text at the very start; for `never`,
+   none), and it is cut into words before each replacement.
+3. Each word is split by its highest-scoring path. From each character's
+   start, in order, each piece that starts there, shortest first, becomes
+   the best way to reach where it ends if nothing has reached there yet or
+   it scores more than what has, strictly; where no piece of that one
+   character starts there, an unknown character, with the unknown score,
+   does the same. The path to the end is read back from it.
+4. Nodes with the unknown piece's ID, unknown characters and the unknown
+   piece itself, are one piece where they are side by side: the piece of
+   their text joined if the vocabulary has one, the unknown piece if not.
+
+`mokuji/embed` gives the IDs `tokenizers` 0.23 does on 10,034 lines, most
+of them Japanese, with the model `hotchpotch/static-embedding-japanese`,
+and in a file of `f32` the mean to within 10⁻⁵ (`demo/embed`).
+
+**What a reader reads.** The scores and the header, once, when it opens
+the file. Then for a text, every substring of up to `max-length` code
+points of each word, looked up exactly in one round (none with the
+dictionary held), and the vectors of the pieces the split chose in
+another, with one before it for the payload offsets where they are in
+chunks and not held. One more round where unknown nodes side by side are
+looked up. A file says a `max-length` of at most 64, so that a text's
+lookups are bounded by its length.
+Its lookups grow with the text's length times `max-length`; its vectors,
+with the pieces it has.
+
+The vocabulary is redistributed, so the model's license and credit go in
+the file's `license` and `attribution` (`SPEC.md` §6).
+
+Open: the quantization; base64, which a way to read a payload as bytes
+would make unnecessary; added tokens the normalizers apply to, which this
+entry does not hold; and whether to hold Unigram models only, or WordPiece
+too.
