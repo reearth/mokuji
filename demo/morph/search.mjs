@@ -1,8 +1,10 @@
 // Searches the indexes index.mjs wrote with the same queries, every term
-// required, ranked by BM25, and prints for each what matched and what it
-// read: the index's reads, and for x-morph-ipadic the dictionary's too, the
-// query having to be split by it first. Each query opens everything afresh,
-// as a page's first query does; opening is counted apart.
+// required, ranked by BM25, and again requiring the terms side by side in
+// the order typed (a phrase, marked ⁺), and prints for each what matched
+// and what it read: the index's reads, and for x-morph-ipadic the
+// dictionary's too, the query having to be split by it first. Each query
+// opens everything afresh, as a page's first query does; opening is
+// counted apart.
 //
 //   node search.mjs ipadic.mokuji ipadic-matrix.mokuji out/ [query ...]
 //
@@ -44,8 +46,13 @@ if (!dir) {
 }
 const dictBlob = await openAsBlob(dictPath);
 const matrixBlob = await openAsBlob(matrixPath);
-const indexes = [["bigram", await openAsBlob(join(dir, "bigram.mokuji")), null]];
-for (const [name, options] of Object.entries(VARIANTS)) indexes.push([name, await openAsBlob(join(dir, `morph-${name}.mokuji`)), options]);
+// Each index twice: every term anywhere, and, from its -pos twin, the terms
+// side by side in the order typed (`phrase`).
+const indexes = [];
+for (const [name, file, options] of [["bigram", "bigram", null], ...Object.entries(VARIANTS).map(([n, o]) => [n, `morph-${n}`, o])]) {
+  indexes.push([name, await openAsBlob(join(dir, `${file}.mokuji`)), options, false]);
+  indexes.push([`${name} ⁺`, await openAsBlob(join(dir, `${file}-pos.mokuji`)), options, true]);
+}
 
 const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
 const reads = (...files) => ({
@@ -64,8 +71,8 @@ const canonical = (v) =>
       : JSON.stringify(v);
 
 /** The best three of `terms` in `index`, by their payloads' last field. */
-async function search(index, terms) {
-  const { ranked } = await index.rank(terms);
+async function search(index, terms, phrase) {
+  const { ranked } = await index.rank(terms, { phrase });
   const shown = ranked.slice(0, 3).map((r) => r.doc);
   const ascending = [...shown].sort((a, b) => a - b);
   const payloads = await index.payloadSpan(ascending);
@@ -84,7 +91,7 @@ for (const query of given.length ? given : QUERIES) {
   const splitReads = reads(dict.index, dict.matrix);
   console.log(`  split by the dictionary: ${splitReads.requests} reads, ${kb(splitReads.bytes)} (open ${kb(dictOpen.bytes)})`);
 
-  for (const [name, blob, options] of indexes) {
+  for (const [name, blob, options, phrase] of indexes) {
     const index = await MokujiIndex.open(blob);
     const open = reads(index);
     if (!options && index.tokenizerId !== "bigram") throw new Error("bigram.mokuji was not split by bigram");
@@ -93,10 +100,10 @@ for (const query of given.length ? given : QUERIES) {
     }
     index.resetStats();
     const terms = options ? termsOf(split, options) : splitBy("bigram", query);
-    const { matched, top } = await search(index, terms);
+    const { matched, top } = await search(index, terms, phrase);
     const r = reads(index);
     console.log(
-      `  ${name.padEnd(10)} ${JSON.stringify(terms)}: ${matched} matched; ${r.requests} reads, ${kb(r.bytes)} (open ${kb(open.bytes)}) | ${top.join(" / ")}`,
+      `  ${name.padEnd(12)} ${JSON.stringify(terms)}: ${matched} matched; ${r.requests} reads, ${kb(r.bytes)} (open ${kb(open.bytes)}) | ${top.join(" / ")}`,
     );
   }
 }

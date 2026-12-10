@@ -7,8 +7,12 @@
 //   node index.mjs ipadic.mokuji ipadic-matrix.mokuji documents.tsv out/
 //
 // Writes out/bigram.mokuji and out/morph-<variant>.mokuji for each variant
-// VARIANTS names. A document's text is the first column, its payload the
-// second; each index has term frequencies and document lengths, for BM25.
+// VARIANTS names, and beside each a -pos.mokuji with the terms' positions
+// too, for a phrase: a term's place in the document's list of terms, so
+// that for a variant that leaves particles out, the words either side of
+// one are side by side. A document's text is the first column, its payload
+// the second; each index has term frequencies and document lengths, for
+// BM25.
 
 import { mkdirSync, openAsBlob, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -43,22 +47,31 @@ const compare = (a, b) => {
   return a.length - b.length;
 };
 
-/** An index of `rows` whose terms for row `i` are `termsOf(i)`. */
-async function build(termsOf, tokenizerId, tokenizerParams) {
-  const builder = new MokujiBuilder(OPTIONS);
+/** An index of `rows` whose terms for row `i` are `termsOf(i)`; with
+ * `positions`, each term's places in that list too, for a phrase. */
+async function build(termsOf, tokenizerId, tokenizerParams, positions = false) {
+  const options = { ...OPTIONS, positions };
+  const builder = new MokujiBuilder(options);
   const postings = new Map();
   for (let i = 0; i < rows.length; i++) {
     const doc = builder.addDocument(rows[i].payload);
-    for (const t of termsOf(i)) {
+    termsOf(i).forEach((t, at) => {
       let byDoc = postings.get(t);
       if (!byDoc) postings.set(t, (byDoc = new Map()));
-      byDoc.set(doc, (byDoc.get(doc) ?? 0) + 1);
-    }
+      const places = byDoc.get(doc);
+      if (places) places.push(at);
+      else byDoc.set(doc, [at]);
+    });
   }
   const sorted = [...postings.keys()].map((t) => ({ t, bytes: encoder.encode(t) })).sort((a, b) => compare(a.bytes, b.bytes));
-  for (const { t, bytes } of sorted) for (const [doc, freq] of postings.get(t)) builder.addPosting(bytes, doc, freq);
+  for (const { t, bytes } of sorted) {
+    for (const [doc, places] of postings.get(t)) {
+      if (positions) builder.addPostingAt(bytes, doc, places);
+      else builder.addPosting(bytes, doc, places.length);
+    }
+  }
   const bytes = await builder.finish(
-    encodeMetadata({ sources: [source], generatorParams: writeParams(OPTIONS), tokenizerId, tokenizerParams }),
+    encodeMetadata({ sources: [source], generatorParams: writeParams(options), tokenizerId, tokenizerParams }),
   );
   return { bytes, terms: sorted.length };
 }
@@ -69,7 +82,9 @@ const write = (name, { bytes, terms }) => {
   console.log(`${name}: ${rows.length} documents, ${terms} terms, ${kb(bytes.length)}`);
 };
 
-write("bigram.mokuji", await build((i) => split("bigram", rows[i].text), "bigram"));
+const bigramTerms = rows.map(({ text }) => split("bigram", text));
+write("bigram.mokuji", await build((i) => bigramTerms[i], "bigram"));
+write("bigram-pos.mokuji", await build((i) => bigramTerms[i], "bigram", undefined, true));
 
 const dict = await MorphDictionary.open(await openAsBlob(dictPath), await openAsBlob(matrixPath));
 const t0 = performance.now();
@@ -77,5 +92,8 @@ const split_ = [];
 for (const { text } of rows) split_.push(await words(dict, text));
 console.log(`split ${rows.length} documents in ${((performance.now() - t0) / 1000).toFixed(0)} s`);
 for (const [name, options] of Object.entries(VARIANTS)) {
-  write(`morph-${name}.mokuji`, await build((i) => termsOf(split_[i], options), TOKENIZER, tokenizerParams(dict, options)));
+  const terms = split_.map((w) => termsOf(w, options));
+  const params = tokenizerParams(dict, options);
+  write(`morph-${name}.mokuji`, await build((i) => terms[i], TOKENIZER, params));
+  write(`morph-${name}-pos.mokuji`, await build((i) => terms[i], TOKENIZER, params, true));
 }

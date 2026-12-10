@@ -259,14 +259,65 @@ two files opened, 514 KB more than the index's 256 KB. A later query reads
 less for its split, since the dictionary keeps the tiles and substrings it
 has read.
 
+## Side by side
+
+Beside each index, `index.mjs` writes one with positions too
+(`-pos.mokuji`), a term's position its place in the document's list of
+terms, and `search.mjs` asks those again with the library's phrase test,
+which requires the terms side by side in the order typed (⁺ below). What
+a variant leaves out, symbols always and particles and auxiliaries in
+`stop`, is left out before positions are counted, so that in `stop`
+道路の幅員 asks for 道路 next to 幅員 with any of those between, or none.
+`bigram-pos.mokuji` is the index `../documents` builds with `--positions`:
+`node search.mjs … 建築物のLOD` gives its 107 matches, and 12 as a phrase.
+
+| | `bigram` | `all` | `stop` | `ascii` | `stop-ascii` |
+|---|---|---|---|---|---|
+| Index with positions | 2,472 KB | 1,612 KB | 1,381 KB | 1,591 KB | 1,360 KB |
+
+| Query | `bigram` | ⁺ | `all` ⁺ | `stop` ⁺ | `ascii` ⁺ | `stop-ascii` ⁺ |
+|---|---|---|---|---|---|---|
+| 建築物 | 294 | 294 | 294 | 294 | 294 | 294 |
+| 京都 | 7 | 7 | 1 | 1 | 1 | 1 |
+| 東京都 | 6 | 6 | 6 | 6 | 6 | 6 |
+| 道路 | 376 | 376 | 374 | 374 | 374 | 374 |
+| 使用する | 705 | 683 | 795 | 795 | 795 | 795 |
+| LOD2の建物 | 9 | 0 | 0 | 1 | 0 | 1 |
+| 建物の高さ | 20 | 1 | 1 | 2 | 1 | 2 |
+| 高さ | 574 | 574 | 573 | 573 | 573 | 573 |
+| テクスチャ | 47 | 47 | 47 | 47 | 47 | 47 |
+| テクスチャを貼り付ける | 3 | 1 | 1 | 1 | 1 | 1 |
+| CityGMLの仕様 | 16 | 2 | 2 | 2 | 2 | 2 |
+| 道路の幅員 | 6 | 3 | 3 | 4 | 3 | 4 |
+| 都市計画決定情報 | 155 | 155 | 155 | 155 | 155 | 155 |
+| 洪水浸水想定区域 | 49 | 49 | 49 | 49 | 49 | 49 |
+
+Side by side, the words match as many sections as the bigrams do, nearly
+query for query: 建築物 294, 都市計画決定情報 155, CityGMLの仕様 2. What is left of
+the difference is what words are for:
+
+- 京都 is still 1 against 7: a phrase of one bigram is that bigram, in
+  東京都 as anywhere.
+- 使用する is 795 against 683: as base forms, 使用し, 使用した and 使用
+  される are 使用 and する too, where their bigrams 用し and 用さ are not
+  用す.
+- With particles left out, the phrase also matches what is written without
+  one: 道路幅員, 建物高さ, LOD2建物, which 道路の幅員, 建物の高さ and LOD2の建物
+  as bigrams miss.
+
+Positions cost what they cost `bigram`: three to four times the index, a
+section that a query asking no phrase does not read, and for a phrase the
+positions of every term, 11 to 99 KB after opening here against 8 to 39
+without. With positions, the words' index is 55% of the bigrams'
+(`stop-ascii`, 1,360 KB against 2,472 KB).
+
 ## What is next
 
 Whether the text is normalized before it is looked up, and how an index
-split by this dictionary names it (PROFILES.md, `morph-dict`, Open). Of
-the variants, joining ASCII runs is the one that mattered; whether the
-words of a query should also be asked for side by side, as `bigram`'s
-bigrams ask for theirs, would take positions in the index and a phrase or
-proximity test (`search --phrase`), not tried here. These are the
+split by this dictionary names it (PROFILES.md, `morph-dict`, Open). Of the
+variants, joining ASCII runs is the one that mattered alone, and leaving
+particles out is the one that mattered with a phrase. Asking for a phrase
+is a reader's choice, not the tokenizer's; leaving out and joining are the
 tokenizer's to say, and TOKENIZERS.md's to register if it ever is.
 
 IPADIC is © Nara Institute of Science and Technology, under its own license
