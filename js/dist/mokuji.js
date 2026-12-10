@@ -1342,6 +1342,18 @@ export class MokujiIndex {
         return { normalized, results };
     }
 }
+/** What a manifest says of one segment, against the file opened for it. */
+function checkSegment(s, index) {
+    // A reader MUST reject a segment whose length differs from the manifest's;
+    // one that cannot say its length is taken on trust.
+    if (index.fileLength !== undefined && index.fileLength !== s.length) {
+        throw new MokujiError(`${s.path} is ${index.fileLength} bytes, not the ${s.length} the manifest says`);
+    }
+    const deletes = s.deletes ?? [];
+    if (deletes.some((d, j) => d >= index.numDocs || (j > 0 && d <= deletes[j - 1]))) {
+        throw new MokujiError(`${s.path} has deletes that are out of order or out of range`);
+    }
+}
 /**
  * A collection: segments in a manifest's order, less their deletes
  * (MANIFEST.md). Every segment is an ordinary Mokuji file, opened on its own.
@@ -1351,11 +1363,41 @@ export class MokujiCollection {
     segments;
     deletes;
     /** How many segments the manifest lists, before a region left some out. */
-    manifestSegments = 0;
-    constructor(manifest, segments) {
+    manifestSegments;
+    /** Use `open`, or `of` for files already open. */
+    constructor(
+    /** The manifest the collection was made from; null for one of files. */
+    manifest, segments) {
         this.manifest = manifest;
         this.segments = segments;
-        this.deletes = manifest.segments.map((s) => new Set(s.deletes ?? []));
+        this.deletes = segments.map((_, i) => new Set(manifest?.segments[i]?.deletes ?? []));
+        this.manifestSegments = manifest ? manifest.segments.length : segments.length;
+    }
+    /**
+     * Files already open, as a collection in the order given: with a manifest,
+     * the one that lists them, in the same order, whose deletes then apply;
+     * without one, a collection of whole files — one file asked as a
+     * collection is asked, say. Checks each file against what the manifest
+     * says of it, and that all were tokenized alike, as `open` does, and reads
+     * nothing; the manifest itself is taken as given, as `parseManifest` or
+     * `checkManifest` left it, since one restricted by `within` may list none.
+     */
+    static of(segments, manifest = null) {
+        if (manifest && segments.length !== manifest.segments.length) {
+            throw new MokujiError(`${manifest.segments.length} segments listed and ${segments.length} given`);
+        }
+        const name = (i) => manifest?.segments[i].path ?? `segment ${i}`;
+        if (manifest)
+            for (const [i, index] of segments.entries())
+                checkSegment(manifest.segments[i], index);
+        // A query has to mean the same thing in every segment.
+        const tokenizer = JSON.stringify(field(segments[0]?.meta, "tokenizer"));
+        for (const [i, index] of segments.entries()) {
+            if (JSON.stringify(field(index.meta, "tokenizer")) !== tokenizer) {
+                throw new MokujiError(`${name(i)} was tokenized differently from the first segment`);
+            }
+        }
+        return new MokujiCollection(manifest, segments);
     }
     /**
      * Opens the manifest at `url` and every segment it names, at once: they are
@@ -1386,22 +1428,12 @@ export class MokujiCollection {
             const index = await MokujiIndex.open(sourceFor(base ? new URL(s.path, base).href : s.path), {
                 fetch: fetchUrl,
             });
-            if (index.fileLength !== undefined && index.fileLength !== s.length) {
-                throw new MokujiError(`${s.path} is ${index.fileLength} bytes, not the ${s.length} the manifest says`);
-            }
-            const deletes = s.deletes ?? [];
-            if (deletes.some((d, i) => d >= index.numDocs || (i > 0 && d <= deletes[i - 1]))) {
-                throw new MokujiError(`${s.path} has deletes that are out of order or out of range`);
-            }
+            // As each opens, so that a file the manifest misdescribes is refused
+            // without waiting on the rest; `of` checks it again, at no cost.
+            checkSegment(s, index);
             return index;
         }));
-        const tokenizer = JSON.stringify(field(segments[0]?.meta, "tokenizer"));
-        for (const [i, index] of segments.entries()) {
-            if (JSON.stringify(field(index.meta, "tokenizer")) !== tokenizer) {
-                throw new MokujiError(`${manifest.segments[i].path} was tokenized differently from the first segment`);
-            }
-        }
-        const collection = new MokujiCollection(manifest, segments);
+        const collection = MokujiCollection.of(segments, manifest);
         collection.manifestSegments = listed;
         return collection;
     }

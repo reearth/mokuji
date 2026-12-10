@@ -102,6 +102,7 @@ type CollectionOptions struct {
 // Collection is segments in a manifest's order, less their deletes
 // (MANIFEST.md). Every segment is an ordinary Mokuji file, opened on its own.
 type Collection struct {
+	// The manifest the collection was made from; nil for one of files.
 	Manifest *Manifest
 	Segments []*Index
 	// How many segments the manifest lists, before a region left some out.
@@ -167,11 +168,13 @@ func NewCollection(ctx context.Context, manifest *Manifest, base string, options
 		manifest = manifest.Within(options.Countries)
 	}
 
-	c := &Collection{Manifest: manifest, ManifestSegments: listed}
+	var segments []*Index
 	ok := false
 	defer func() {
 		if !ok {
-			_ = c.Close()
+			for _, index := range segments {
+				_ = index.Close()
+			}
 		}
 	}()
 	for _, s := range manifest.Segments {
@@ -192,32 +195,78 @@ func NewCollection(ctx context.Context, manifest *Manifest, base string, options
 		} else if index, err = openLocation(ctx, location); err != nil {
 			return nil, err
 		}
-		c.Segments = append(c.Segments, index)
-		// A reader MUST reject a segment whose length differs from the
-		// manifest's; one that cannot say its length is taken on trust.
-		if n, known := index.FileLength(); known && n != s.Length {
-			return nil, malformed("%s is %d bytes, not the %d the manifest says", s.Path, n, s.Length)
+		segments = append(segments, index)
+		// As each opens, so that a file the manifest misdescribes is refused
+		// before the rest are opened; CollectionOf checks it again.
+		if _, err := checkSegment(s, index); err != nil {
+			return nil, err
 		}
-		deleted := make(map[int]bool, len(s.Deletes))
-		for i, d := range s.Deletes {
-			if d < 0 || uint64(d) >= index.NumDocs || (i > 0 && d <= s.Deletes[i-1]) {
-				return nil, malformed("%s has deletes that are out of order or out of range", s.Path)
+	}
+	c, err := CollectionOf(segments, manifest)
+	if err != nil {
+		return nil, err
+	}
+	c.ManifestSegments = listed
+	ok = true
+	return c, nil
+}
+
+// CollectionOf is files already open, as a collection in the order given:
+// with a manifest, the one that lists them, in the same order, whose deletes
+// then apply; without one (nil), a collection of whole files — one file asked
+// as a collection is asked, say. It checks each file against what the
+// manifest says of it, and that all were tokenized alike, as NewCollection
+// does, and reads nothing; the manifest itself is taken as given, as
+// ParseManifest left it, since one restricted by Within may list none. The
+// files stay the caller's to close if it refuses them; Close closes them.
+func CollectionOf(segments []*Index, manifest *Manifest) (*Collection, error) {
+	name := func(i int) string { return fmt.Sprintf("segment %d", i) }
+	c := &Collection{Manifest: manifest, Segments: segments, ManifestSegments: len(segments)}
+	if manifest != nil {
+		if len(segments) != len(manifest.Segments) {
+			return nil, malformed("%d segments listed and %d given", len(manifest.Segments), len(segments))
+		}
+		name = func(i int) string { return manifest.Segments[i].Path }
+		c.ManifestSegments = len(manifest.Segments)
+	}
+	for i, index := range segments {
+		deleted := map[int]bool{}
+		if manifest != nil {
+			var err error
+			if deleted, err = checkSegment(manifest.Segments[i], index); err != nil {
+				return nil, err
 			}
-			deleted[d] = true
 		}
 		c.deletes = append(c.deletes, deleted)
 	}
 	// A query has to mean the same thing in every segment.
-	if len(c.Segments) > 0 {
-		tokenizer := field(c.Segments[0].Meta, "tokenizer")
-		for i, index := range c.Segments {
+	if len(segments) > 0 {
+		tokenizer := field(segments[0].Meta, "tokenizer")
+		for i, index := range segments {
 			if !reflect.DeepEqual(field(index.Meta, "tokenizer"), tokenizer) {
-				return nil, malformed("%s was tokenized differently from the first segment", manifest.Segments[i].Path)
+				return nil, malformed("%s was tokenized differently from the first segment", name(i))
 			}
 		}
 	}
-	ok = true
 	return c, nil
+}
+
+// checkSegment is what a manifest says of one segment, against the file
+// opened for it, and the segment's deletes.
+func checkSegment(s ManifestSegment, index *Index) (map[int]bool, error) {
+	// A reader MUST reject a segment whose length differs from the
+	// manifest's; one that cannot say its length is taken on trust.
+	if n, known := index.FileLength(); known && n != s.Length {
+		return nil, malformed("%s is %d bytes, not the %d the manifest says", s.Path, n, s.Length)
+	}
+	deleted := make(map[int]bool, len(s.Deletes))
+	for j, d := range s.Deletes {
+		if d < 0 || uint64(d) >= index.NumDocs || (j > 0 && d <= s.Deletes[j-1]) {
+			return nil, malformed("%s has deletes that are out of order or out of range", s.Path)
+		}
+		deleted[d] = true
+	}
+	return deleted, nil
 }
 
 // resolve is where a segment is, given the manifest's location
@@ -243,7 +292,7 @@ func resolve(base, path string) (string, error) {
 	return filepath.Join(filepath.Dir(base), filepath.FromSlash(path)), nil
 }
 
-// Close closes the segments the collection opened itself.
+// Close closes every segment, those CollectionOf was given among them.
 func (c *Collection) Close() error {
 	var first error
 	for _, index := range c.Segments {

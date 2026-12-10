@@ -116,6 +116,16 @@ way. `within(manifest, countries)` restricts it to a place, and
 `manifest_to_json(manifest)` writes it as the Rust crate writes it, byte for
 byte.
 
+`MokujiCollection.of(indexes, manifest=None)` makes a collection of files
+already open, in the order given, with the checks `open` makes and no read.
+With a manifest that lists them, its deletes apply; without one (`manifest`
+is then `None`), every document of every file is live. A single file is asked
+as a collection that way, through the same code as a manifest's segments.
+
+```python
+planet = MokujiCollection.of([MokujiIndex.open("https://example.com/planet.mokuji")])
+```
+
 A segment's `companions` are the files bound to it (MANIFEST.md §3.4), each a
 dict of `path`, `content_hash`, `length` and `kind`; a manifest whose
 companion has an empty path or kind, or a content hash that is not
@@ -165,16 +175,6 @@ found = locate(index, 35.6812, 139.7671)
 `geohash`, `decode_rings`, `contains`, `precisions_of`, `scale_of` and
 `fields_of` are the parts it is made of.
 
-### Reading a file on hand
-
-Give `open` a path, and it reads with positional reads: a file of gigabytes is
-searched without being loaded, and costs what a query touches.
-
-```python
-with MokujiIndex.open("postal.mokuji") as postal:
-    postal.lookup("1000005", 10)
-```
-
 A file keyed by geohash cells of one precision, the places in each cell say,
 is asked about a point by looking in its cell and the ones around it, since a
 point near an edge has neighbours across it. `cells_around` gives those cells,
@@ -186,6 +186,16 @@ from mokuji import cells_around
 
 cells_around(35.6812, 139.7671, 5)                # ["xn76u", "xn76e", … 9 cells]
 cells_around(35.6812, 139.7671, 5, nearest=True)  # ["xn76u", "xn76g", "xn77h", "xn775"]
+```
+
+### Reading a file on hand
+
+Give `open` a path, and it reads with positional reads: a file of gigabytes is
+searched without being loaded, and costs what a query touches.
+
+```python
+with MokujiIndex.open("postal.mokuji") as postal:
+    postal.lookup("1000005", 10)
 ```
 
 A file already in memory is a `BytesSource`. `resident_dictionary=True` holds

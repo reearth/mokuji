@@ -108,6 +108,17 @@ found, err := collection.Search(ctx, "Tokyo", 10) // found.Hits, found.Payloads,
 `Within` restricts it to some countries, and `JSON` writes it as the Rust
 crate does, byte for byte, so that one collection is written down one way.
 
+`CollectionOf(indexes, manifest)` makes a collection of files already open,
+in the order given, with the checks `NewCollection` makes and no read. With
+a manifest that lists them, its deletes apply; with nil (`Manifest` is then
+nil), every document of every file is live. A single file is asked as a
+collection that way, through the same code as a manifest's segments.
+
+```go
+index, err := mokuji.OpenURL(ctx, "https://example.com/planet.mokuji")
+planet, err := mokuji.CollectionOf([]*mokuji.Index{index}, nil)
+```
+
 ### A file bound to another
 
 A file can name another file's documents by their IDs, such as shortcuts
@@ -161,17 +172,6 @@ found, err := mokuji.Locate(ctx, index, 35.6812, 139.7671, nil)
 `Geohash`, `DecodeRings`, `Contains`, `PrecisionsOf`, `ScaleOf` and
 `FieldsOf` are the parts it is made of.
 
-### Reading a file on hand
-
-`OpenFile` reads with positional reads: a file of gigabytes is searched
-without being loaded, and costs what a query touches.
-
-```go
-postal, err := mokuji.OpenFile(ctx, "postal.mokuji")
-defer func() { _ = postal.Close() }()
-postal.Lookup(ctx, "1000005", 10)
-```
-
 A file keyed by geohash cells of one precision, the places in each cell say,
 is asked about a point by looking in its cell and the ones around it, since a
 point near an edge has neighbours across it. `CellsAround` gives those cells,
@@ -181,6 +181,17 @@ the cell and the three on the point's side of it.
 ```go
 mokuji.CellsAround(35.6812, 139.7671, 5, false) // [xn76u xn76e … 9 cells]
 mokuji.CellsAround(35.6812, 139.7671, 5, true)  // [xn76u xn76g xn77h xn775]
+```
+
+### Reading a file on hand
+
+`OpenFile` reads with positional reads: a file of gigabytes is searched
+without being loaded, and costs what a query touches.
+
+```go
+postal, err := mokuji.OpenFile(ctx, "postal.mokuji")
+defer func() { _ = postal.Close() }()
+postal.Lookup(ctx, "1000005", 10)
 ```
 
 `OpenWith` with `OpenOptions{ResidentDictionary: true}` holds the whole term

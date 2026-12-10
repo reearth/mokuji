@@ -185,6 +185,47 @@ def collection():
     return MokujiCollection.open(manifest, sources.get)
 
 
+def opened(name):
+    return MokujiIndex.open(fixture_source(name))
+
+
+class CollectionOfTest(unittest.TestCase):
+    def test_files_already_open_are_a_collection_of_whole_files(self):
+        c = MokujiCollection.of([opened("names")])
+        self.assertIsNone(c.manifest)
+        self.assertEqual(c.manifest_segments, 1)
+        # The manifest deletes it; without one, nothing does.
+        found = c.search("Black Sea")
+        self.assertEqual([(h.segment, h.doc) for h in found.hits], [(0, 0)])
+        self.assertEqual(found.payloads, ["Black Sea"])
+
+    def test_files_already_open_under_their_manifest_answer_as_it_opened_them(self):
+        manifest = json.loads((FIXTURES / "collection.json").read_text())
+        c = MokujiCollection.of([opened("names"), opened("names-delta")], manifest)
+        self.assertEqual(c.manifest_segments, 2)
+        self.assertEqual(c.search("Black Sea").hits, [])
+        self.assertEqual([(h.segment, h.doc) for h in c.search("Black Mountain").hits], [(1, 0)])
+
+    def test_files_already_open_are_refused_as_open_refuses_them(self):
+        manifest = json.loads((FIXTURES / "collection.json").read_text())
+        with self.assertRaisesRegex(MokujiError, "2 segments listed and 1 given"):
+            MokujiCollection.of([opened("names")], manifest)
+        with self.assertRaisesRegex(MokujiError, "tokenized"):
+            MokujiCollection.of([opened("names"), opened("dict")])
+        manifest["segments"][0]["deletes"] = [6]
+        with self.assertRaisesRegex(MokujiError, "has deletes that are out of order or out of range"):
+            MokujiCollection.of([opened("names"), opened("names-delta")], manifest)
+
+
+    def test_a_place_no_segment_is_in_opens_an_empty_collection(self):
+        manifest = json.loads((FIXTURES / "collection.json").read_text())
+        manifest["segments"][0]["region"] = {"countries": ["DE"]}
+        c = MokujiCollection.open(manifest, lambda path: None, countries=["FR"])
+        self.assertEqual(c.segments, [])
+        self.assertEqual(c.manifest_segments, 2)
+        self.assertEqual(c.search("Black").hits, [])
+
+
 class CollectionSearchTest(unittest.TestCase):
     def test_every_live_document_in_segment_order_then_document_order(self):
         found = two_of_names().search("Tokyo")
@@ -204,7 +245,7 @@ class CollectionSearchTest(unittest.TestCase):
         self.assertEqual(found.matched, 2)
 
     def test_no_segments_leaves_the_query_one_term(self):
-        empty = MokujiCollection(sample(), [])
+        empty = MokujiCollection.of([])
         self.assertEqual(empty.search("Tokyo Tower").terms, ["Tokyo Tower"])
 
     def test_a_segment_outside_the_collection_is_refused(self):

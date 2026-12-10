@@ -10,7 +10,7 @@ use std::path::Path;
 use crate::manifest::{self, Collection, Hit, Manifest};
 use crate::meta::Meta;
 use crate::read::{CountingReader, FileReader, OpenOptions, Payload, RangeReader, ReadStats};
-use crate::{Error, Result, Tokenizer};
+use crate::{Error, MokujiIndex, Result, Tokenizer};
 
 /// What a collection's reads have cost since opening or the last reset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -117,6 +117,32 @@ impl<R: RangeReader> MokujiCollection<R> {
             metas,
             tokenizer,
             manifest_segments: manifest.segments.len(),
+        })
+    }
+
+    /// Files already open, as a collection in the order given: with a
+    /// manifest, the one that lists them, in the same order, whose deletes
+    /// then apply; without one, a collection of whole files — one file asked
+    /// as a collection is asked, say.
+    ///
+    /// Checks what [`MokujiCollection::open`] checks, and nothing is read.
+    pub fn of(indexes: Vec<MokujiIndex<R>>, manifest: Option<&Manifest>) -> Result<Self> {
+        let manifest_segments = manifest.map_or(indexes.len(), |m| m.segments.len());
+        let mut metas = Vec::with_capacity(indexes.len());
+        let mut opened = Vec::with_capacity(indexes.len());
+        for index in indexes {
+            metas.push(index.meta);
+            opened.push(index.index);
+        }
+        let inner = Collection::of(opened, manifest)?;
+        let tokenizer = metas
+            .first()
+            .and_then(|m| Tokenizer::parse(&m.tokenizer.id));
+        Ok(MokujiCollection {
+            inner,
+            metas,
+            tokenizer,
+            manifest_segments,
         })
     }
 

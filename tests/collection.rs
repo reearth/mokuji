@@ -151,3 +151,73 @@ fn a_limit_past_counting_does_not_overflow() {
     let found = block_on(collection().complete("black", usize::MAX)).unwrap();
     assert_eq!(found.hits.len(), 3);
 }
+
+fn opened(name: &str) -> mokuji::MokujiIndex<mokuji::FileReader> {
+    block_on(mokuji::MokujiIndex::open_file(fixtures().join(name))).unwrap()
+}
+
+fn fixture_manifest() -> Manifest {
+    Manifest::parse(&std::fs::read_to_string(fixtures().join("collection.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn files_already_open_are_a_collection_of_whole_files() {
+    let c = MokujiCollection::of(vec![opened("names.mokuji")], None).unwrap();
+    assert_eq!(c.manifest_segments(), 1);
+    // The manifest deletes it; without one, nothing does.
+    let found = block_on(c.search("Black Sea", 10)).unwrap();
+    assert_eq!(found.hits, hits(&[(0, 0)]));
+    assert_eq!(texts(&found.payloads), ["Black Sea"]);
+}
+
+#[test]
+fn files_already_open_under_their_manifest_answer_as_it_opened_them() {
+    let manifest = fixture_manifest();
+    let c = MokujiCollection::of(
+        vec![opened("names.mokuji"), opened("names-delta.mokuji")],
+        Some(&manifest),
+    )
+    .unwrap();
+    assert_eq!(c.manifest_segments(), 2);
+    assert!(block_on(c.search("Black Sea", 10)).unwrap().hits.is_empty());
+    let found = block_on(c.search("Black Mountain", 10)).unwrap();
+    assert_eq!(found.hits, hits(&[(1, 0)]));
+}
+
+#[test]
+fn files_already_open_are_refused_as_open_refuses_them() {
+    let manifest = fixture_manifest();
+    let fewer = MokujiCollection::of(vec![opened("names.mokuji")], Some(&manifest));
+    assert!(fewer
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("2 segments listed and 1 given"));
+
+    let mixed = MokujiCollection::of(vec![opened("names.mokuji"), opened("dict.mokuji")], None);
+    assert!(mixed.err().unwrap().to_string().contains("tokenized"));
+
+    let mut past = manifest.clone();
+    past.segments[0].deletes = vec![6];
+    let deletes = MokujiCollection::of(
+        vec![opened("names.mokuji"), opened("names-delta.mokuji")],
+        Some(&past),
+    );
+    assert!(deletes
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("has deletes that are out of order or out of range"));
+}
+
+#[test]
+fn a_place_no_segment_is_in_opens_an_empty_collection() {
+    let mut manifest = fixture_manifest();
+    manifest.segments[0].region = Some(mokuji::manifest::Region {
+        countries: vec!["DE".into()],
+    });
+    let c: MokujiCollection<mokuji::FileReader> =
+        block_on(MokujiCollection::open(&manifest.within(&["FR"]), vec![])).unwrap();
+    assert!(c.inner().is_empty());
+    assert!(block_on(c.search("Black", 10)).unwrap().hits.is_empty());
+}

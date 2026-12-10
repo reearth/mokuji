@@ -127,6 +127,16 @@ const { hits, payloads } = await collection.search("tokyo", 10);
 const manifest = within(parseManifest(text), ["JP"]);
 ```
 
+`MokujiCollection.of(indexes, manifest)` makes a collection of files already
+open, in the order given, with the checks `open` makes and no read. With a
+manifest that lists them, its deletes apply; without one (`manifest` is then
+`null`), every document of every file is live. A single file is asked as a
+collection that way, through the same code as a manifest's segments.
+
+```ts
+const planet = MokujiCollection.of([await MokujiIndex.open("https://example.com/planet.mokuji")]);
+```
+
 ### An address typed past its key
 
 `lookupPrefix` gives the terms a prefix begins, and, when none does, the
@@ -161,16 +171,6 @@ const { cell, candidates, inside } = await locate(index, 35.6812, 139.7671);
 `geohash`, `decodeRings`, `contains`, `precisionsOf`, `scaleOf` and
 `fieldsOf` are the parts it is made of.
 
-### Reading a file on hand
-
-Give `open` a `Blob`, and it reads a slice at a time: a file on disk is
-searched without being loaded into memory, and without a network. In Node,
-`openAsBlob` from `node:fs`; in a page, a `File` the user picked, or one from
-the origin private file system.
-
-```ts
-import { openAsBlob } from "node:fs";
-
 A file keyed by geohash cells of one precision, the places in each cell say,
 is asked about a point by looking in its cell and the ones around it, since a
 point near an edge has neighbours across it. `cellsAround` gives those cells,
@@ -183,6 +183,16 @@ import { cellsAround } from "mokuji";
 cellsAround(35.6812, 139.7671, 5);       // ["xn76u", "xn76e", … 9 cells]
 cellsAround(35.6812, 139.7671, 5, true); // ["xn76u", "xn76g", "xn77h", "xn775"]
 ```
+
+### Reading a file on hand
+
+Give `open` a `Blob`, and it reads a slice at a time: a file on disk is
+searched without being loaded into memory, and without a network. In Node,
+`openAsBlob` from `node:fs`; in a page, a `File` the user picked, or one from
+the origin private file system.
+
+```ts
+import { openAsBlob } from "node:fs";
 
 const index = await MokujiIndex.open(await openAsBlob("./postal.mokuji"));
 ```

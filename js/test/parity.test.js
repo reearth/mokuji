@@ -185,9 +185,46 @@ test("a collection refuses a segment it does not have, and with none a query is 
   const collection = await twoSegments();
   await assert.rejects(collection.liveIn(5, "tokyo", 1), /the collection has no segment 5/);
   await assert.rejects(collection.payloads([{ segment: 9, doc: 0 }]), (e) => e instanceof MokujiError);
-  const empty = new MokujiCollection({ mokuji_manifest: "0.1", generation: 1, segments: [] }, []);
+  const empty = MokujiCollection.of([]);
   const found = await empty.search("tokyo chuo");
   assert.deepEqual([found.terms, found.matched, found.hits], [["tokyo chuo"], 0, []]);
+});
+
+const fixtureManifest = async () => JSON.parse(await readFile(`${FIXTURES}collection.json`, "utf8"));
+
+test("files already open are a collection of whole files", async () => {
+  const c = MokujiCollection.of([await fixture("names")]);
+  assert.equal(c.manifest, null);
+  assert.equal(c.manifestSegments, 1);
+  // The manifest deletes it; without one, nothing does.
+  const found = await c.search("Black Sea");
+  assert.deepEqual(found.hits, [{ segment: 0, doc: 0 }]);
+  assert.deepEqual(found.payloads, ["Black Sea"]);
+});
+
+test("files already open under their manifest answer as it opened them", async () => {
+  const c = MokujiCollection.of([await fixture("names"), await fixture("names-delta")], await fixtureManifest());
+  assert.equal(c.manifestSegments, 2);
+  assert.deepEqual((await c.search("Black Sea")).hits, []);
+  assert.deepEqual((await c.search("Black Mountain")).hits, [{ segment: 1, doc: 0 }]);
+});
+
+test("files already open are refused as open refuses them", async () => {
+  const manifest = await fixtureManifest();
+  const [names, delta, dict] = [await fixture("names"), await fixture("names-delta"), await fixture("dict")];
+  assert.throws(() => MokujiCollection.of([names], manifest), /2 segments listed and 1 given/);
+  assert.throws(() => MokujiCollection.of([names, dict]), /tokenized/);
+  manifest.segments[0].deletes = [6];
+  assert.throws(() => MokujiCollection.of([names, delta], manifest), /has deletes that are out of order or out of range/);
+});
+
+test("a place no segment is in opens an empty collection", async () => {
+  const manifest = await fixtureManifest();
+  manifest.segments[0].region = { countries: ["DE"] };
+  const c = await MokujiCollection.open(manifest, (path) => bytesSource(new Uint8Array()), { countries: ["FR"] });
+  assert.equal(c.segments.length, 0);
+  assert.equal(c.manifestSegments, 2);
+  assert.deepEqual((await c.search("Black")).hits, []);
 });
 
 test("collection search: a missing term ends a segment without reading the rest", async () => {

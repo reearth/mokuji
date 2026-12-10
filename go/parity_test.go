@@ -394,6 +394,64 @@ func TestLookupPrefixOfNoDocumentsReadsNothing(t *testing.T) {
 	}
 }
 
+func fixtureManifest(t *testing.T) *Manifest {
+	t.Helper()
+	return must(ParseManifest(must(os.ReadFile(filepath.Join(fixtures, "collection.json")))))
+}
+
+func TestFilesAlreadyOpenAreACollectionOfWholeFiles(t *testing.T) {
+	c := must(CollectionOf([]*Index{openFixture(t, "names")}, nil))
+	if c.Manifest != nil || c.ManifestSegments != 1 {
+		t.Fatalf("got %+v", c)
+	}
+	// The manifest deletes it; without one, nothing does.
+	found := must(c.Search(context.Background(), "Black Sea", 10))
+	if !reflect.DeepEqual(found.Hits, []Hit{{0, 0}}) || !slices.Equal(found.Payloads, []string{"Black Sea"}) {
+		t.Fatalf("got %+v", found)
+	}
+}
+
+func TestFilesAlreadyOpenUnderTheirManifestAnswerAsItOpenedThem(t *testing.T) {
+	ctx := context.Background()
+	c := must(CollectionOf([]*Index{openFixture(t, "names"), openFixture(t, "names-delta")}, fixtureManifest(t)))
+	if c.ManifestSegments != 2 {
+		t.Fatalf("got %d", c.ManifestSegments)
+	}
+	if found := must(c.Search(ctx, "Black Sea", 10)); len(found.Hits) != 0 {
+		t.Fatalf("got %+v", found.Hits)
+	}
+	if found := must(c.Search(ctx, "Black Mountain", 10)); !reflect.DeepEqual(found.Hits, []Hit{{1, 0}}) {
+		t.Fatalf("got %+v", found.Hits)
+	}
+}
+
+func TestFilesAlreadyOpenAreRefusedAsOpenRefusesThem(t *testing.T) {
+	manifest := fixtureManifest(t)
+	refused := func(segments []*Index, m *Manifest, want string) {
+		t.Helper()
+		if _, err := CollectionOf(segments, m); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("got %v, want %q", err, want)
+		}
+	}
+	names, delta := openFixture(t, "names"), openFixture(t, "names-delta")
+	refused([]*Index{names}, manifest, "2 segments listed and 1 given")
+	refused([]*Index{names, openFixture(t, "dict")}, nil, "tokenized")
+	manifest.Segments[0].Deletes = []int{6}
+	refused([]*Index{names, delta}, manifest, "has deletes that are out of order or out of range")
+}
+
+func TestAPlaceNoSegmentIsInOpensAnEmptyCollection(t *testing.T) {
+	manifest := fixtureManifest(t)
+	manifest.Segments[0].Region = &Region{Countries: []string{"DE"}}
+	c := must(NewCollection(context.Background(), manifest, "", &CollectionOptions{Countries: []string{"FR"}}))
+	if len(c.Segments) != 0 || c.ManifestSegments != 2 {
+		t.Fatalf("got %+v", c)
+	}
+	if found := must(c.Search(context.Background(), "Black", 10)); len(found.Hits) != 0 {
+		t.Fatalf("got %+v", found.Hits)
+	}
+}
+
 func TestACollectionRefusesASegmentItDoesNotHave(t *testing.T) {
 	c := openCollectionFixture(t)
 	if _, err := c.Payloads(context.Background(), []Hit{{Segment: 2, Doc: 0}}); err == nil || !strings.Contains(err.Error(), "the collection has no segment 2") {

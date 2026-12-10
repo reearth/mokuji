@@ -435,12 +435,24 @@ export interface CollectionCompletion {
  * (MANIFEST.md). Every segment is an ordinary Mokuji file, opened on its own.
  */
 export declare class MokujiCollection {
-    readonly manifest: Manifest;
+    /** The manifest the collection was made from; null for one of files. */
+    readonly manifest: Manifest | null;
     readonly segments: MokujiIndex[];
     readonly deletes: Set<number>[];
     /** How many segments the manifest lists, before a region left some out. */
     manifestSegments: number;
-    constructor(manifest: Manifest, segments: MokujiIndex[]);
+    /** Use `open`, or `of` for files already open. */
+    private constructor();
+    /**
+     * Files already open, as a collection in the order given: with a manifest,
+     * the one that lists them, in the same order, whose deletes then apply;
+     * without one, a collection of whole files — one file asked as a
+     * collection is asked, say. Checks each file against what the manifest
+     * says of it, and that all were tokenized alike, as `open` does, and reads
+     * nothing; the manifest itself is taken as given, as `parseManifest` or
+     * `checkManifest` left it, since one restricted by `within` may list none.
+     */
+    static of(segments: MokujiIndex[], manifest?: Manifest | null): MokujiCollection;
     /**
      * Opens the manifest at `url` and every segment it names, at once: they are
      * independent, so opening them costs one round trip however many there are.

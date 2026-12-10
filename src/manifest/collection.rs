@@ -3,7 +3,7 @@
 use crate::meta::Meta;
 use crate::read::{Index, OpenOptions, Payload, RangeReader};
 
-use crate::manifest::{Error, Manifest, Result};
+use crate::manifest::{Error, Manifest, Result, Segment};
 
 /// One document of a collection: which segment it is in, and its ID there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -36,6 +36,34 @@ impl<R> Member<R> {
     }
 }
 
+/// What a manifest says of one segment, against the file opened for it.
+fn check_segment<R: RangeReader>(segment: &Segment, index: &Index<R>) -> Result<()> {
+    let fail = |detail: String| Error::Segment {
+        path: segment.path.clone(),
+        detail,
+    };
+    if index.reader().file_len() != segment.length {
+        return Err(fail(format!(
+            "is {} bytes where the manifest says {}",
+            index.reader().file_len(),
+            segment.length
+        )));
+    }
+    // A manifest built by hand has not been through `Manifest::parse`, and a
+    // lookup in deletes out of order would answer wrongly.
+    let deletes = &segment.deletes;
+    if deletes.windows(2).any(|w| w[1] <= w[0])
+        || deletes
+            .last()
+            .is_some_and(|&d| d >= index.header().num_docs)
+    {
+        return Err(fail(
+            "has deletes that are out of order or out of range".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// A collection, open: every segment's resident set held, deletes in hand.
 pub struct Collection<R> {
     members: Vec<Member<R>>,
@@ -60,34 +88,67 @@ impl<R: RangeReader> Collection<R> {
     ) -> Result<Self> {
         if readers.len() != manifest.segments.len() {
             return Err(Error::Manifest(format!(
-                "{} segments listed and {} readers given",
+                "{} segments listed and {} given",
                 manifest.segments.len(),
                 readers.len()
             )));
         }
-        let mut members = Vec::with_capacity(readers.len());
-        let mut tokenizer: Option<crate::meta::Tokenizer> = None;
+        let mut indexes = Vec::with_capacity(readers.len());
         for (segment, reader) in manifest.segments.iter().zip(readers) {
-            let fail = |detail: String| Error::Segment {
-                path: segment.path.clone(),
-                detail,
-            };
+            // Before opening it, so that a file the manifest does not
+            // describe costs no read.
             if reader.file_len() != segment.length {
-                return Err(fail(format!(
-                    "is {} bytes where the manifest says {}",
-                    reader.file_len(),
-                    segment.length
-                )));
+                return Err(Error::Segment {
+                    path: segment.path.clone(),
+                    detail: format!(
+                        "is {} bytes where the manifest says {}",
+                        reader.file_len(),
+                        segment.length
+                    ),
+                });
             }
             let index = Index::open_with(reader, options).await?;
-            if let Some(&last) = segment.deletes.last() {
-                if last >= index.header().num_docs {
-                    return Err(fail(format!(
-                        "deletes document {last} of {}",
-                        index.header().num_docs
-                    )));
-                }
+            // As each opens, so that a file the manifest misdescribes is
+            // refused before the rest are opened; `of` checks it again.
+            check_segment(segment, &index)?;
+            indexes.push(index);
+        }
+        Self::of(indexes, Some(manifest))
+    }
+
+    /// Files already open, as a collection in the order given: with a
+    /// manifest, the one that lists them, in the same order, whose deletes
+    /// then apply; without one, a collection of whole files.
+    ///
+    /// Checks what [`Collection::open`] checks, and nothing is read: what a
+    /// manifest says of each file's length and deletes, and that every file
+    /// was tokenized the same way. The manifest itself is taken as given, as
+    /// [`Manifest::parse`] left it, since one restricted by
+    /// [`Manifest::within`] may list none.
+    pub fn of(indexes: Vec<Index<R>>, manifest: Option<&Manifest>) -> Result<Self> {
+        if let Some(manifest) = manifest {
+            if indexes.len() != manifest.segments.len() {
+                return Err(Error::Manifest(format!(
+                    "{} segments listed and {} given",
+                    manifest.segments.len(),
+                    indexes.len()
+                )));
             }
+        }
+        let mut members = Vec::with_capacity(indexes.len());
+        let mut tokenizer: Option<crate::meta::Tokenizer> = None;
+        for (i, index) in indexes.into_iter().enumerate() {
+            let segment = manifest.map(|m| &m.segments[i]);
+            // `Error::Segment` is shown as "segment {path}: …", so a file
+            // with no path is named by its place alone.
+            let fail = |detail: String| Error::Segment {
+                path: segment.map_or_else(|| i.to_string(), |s| s.path.clone()),
+                detail,
+            };
+            if let Some(segment) = segment {
+                check_segment(segment, &index)?;
+            }
+            let deletes = segment.map_or_else(Vec::new, |s| s.deletes.clone());
             let meta = Meta::parse(index.meta())?;
             match &tokenizer {
                 None => tokenizer = Some(meta.tokenizer),
@@ -99,10 +160,7 @@ impl<R: RangeReader> Collection<R> {
                 }
                 Some(_) => {}
             }
-            members.push(Member {
-                index,
-                deletes: segment.deletes.clone(),
-            });
+            members.push(Member { index, deletes });
         }
         Ok(Collection { members })
     }
@@ -112,7 +170,8 @@ impl<R: RangeReader> Collection<R> {
         self.members.len()
     }
 
-    /// Whether the collection has no segments; never, once opened.
+    /// Whether the collection has no segments: one made of no files, or of a
+    /// manifest restricted to countries none of its segments are in.
     pub fn is_empty(&self) -> bool {
         self.members.is_empty()
     }

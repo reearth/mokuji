@@ -1785,16 +1785,60 @@ def _fetch_json(url):
         return json.load(response)
 
 
+def _check_segment(s, index):
+    """What a manifest says of one segment, against the file opened for it."""
+    # A reader MUST reject a segment whose length differs from the manifest's;
+    # one that cannot say its length is taken on trust.
+    if index.file_length is not None and index.file_length != s["length"]:
+        raise MokujiError(f"{s['path']} is {index.file_length} bytes, not the {s['length']} the manifest says")
+    deletes = s.get("deletes") or []
+    if any(d >= index.num_docs or (i > 0 and d <= deletes[i - 1]) for i, d in enumerate(deletes)):
+        raise MokujiError(f"{s['path']} has deletes that are out of order or out of range")
+
+
 class MokujiCollection:
     """A collection: segments in a manifest's order, less their deletes
     (MANIFEST.md). Every segment is an ordinary Mokuji file, opened on its own."""
 
     def __init__(self, manifest, segments):
+        """Use `open`, or `of` for files already open."""
+        # The manifest the collection was made from; None for one of files.
         self.manifest = manifest
         self.segments = segments
-        self.deletes = [set(s.get("deletes") or []) for s in manifest["segments"]]
+        if manifest is None:
+            self.deletes = [set() for _ in segments]
+        else:
+            self.deletes = [set(s.get("deletes") or []) for s in manifest["segments"]]
         # How many segments the manifest lists, before a region left some out.
-        self.manifest_segments = len(manifest["segments"])
+        self.manifest_segments = len(segments) if manifest is None else len(manifest["segments"])
+
+    @classmethod
+    def of(cls, segments, manifest=None):
+        """Files already open, as a collection in the order given: with a
+        manifest, the one that lists them, in the same order, whose deletes
+        then apply; without one, a collection of whole files — one file asked
+        as a collection is asked, say. Checks each file against what the
+        manifest says of it, and that all were tokenized alike, as `open`
+        does, and reads nothing; the manifest itself is taken as given, as
+        `parse_manifest` or `check_manifest` left it, since one restricted by
+        `within` may list none. The files stay the caller's to close if it
+        refuses them."""
+        segments = list(segments)
+        if manifest is not None:
+            if len(segments) != len(manifest["segments"]):
+                raise MokujiError(f"{len(manifest['segments'])} segments listed and {len(segments)} given")
+            for s, index in zip(manifest["segments"], segments):
+                _check_segment(s, index)
+
+        def name(i):
+            return manifest["segments"][i]["path"] if manifest is not None else f"segment {i}"
+
+        # A query has to mean the same thing in every segment.
+        tokenizer = _field(segments[0].meta, "tokenizer") if segments else None
+        for i, index in enumerate(segments):
+            if _field(index.meta, "tokenizer") != tokenizer:
+                raise MokujiError(f"{name(i)} was tokenized differently from the first segment")
+        return cls(manifest, segments)
 
     @classmethod
     def open(cls, manifest, source_for=None, *, countries=None):
@@ -1831,25 +1875,15 @@ class MokujiCollection:
         try:
             for s in manifest["segments"]:
                 location = locate(s["path"])
-                index = MokujiIndex.open(source_for(location) if source_for else location)
-                segments.append(index)
-                # A reader MUST reject a segment whose length differs from the
-                # manifest's; one that cannot say its length is taken on trust.
-                if index.file_length is not None and index.file_length != s["length"]:
-                    raise MokujiError(f"{s['path']} is {index.file_length} bytes, not the {s['length']} the manifest says")
-                deletes = s.get("deletes") or []
-                if any(d >= index.num_docs or (i > 0 and d <= deletes[i - 1]) for i, d in enumerate(deletes)):
-                    raise MokujiError(f"{s['path']} has deletes that are out of order or out of range")
-            # A query has to mean the same thing in every segment.
-            tokenizer = _field(segments[0].meta, "tokenizer") if segments else None
-            for s, index in zip(manifest["segments"], segments):
-                if _field(index.meta, "tokenizer") != tokenizer:
-                    raise MokujiError(f"{s['path']} was tokenized differently from the first segment")
+                segments.append(MokujiIndex.open(source_for(location) if source_for else location))
+                # As each opens, so that a file the manifest misdescribes is
+                # refused before the rest are opened; `of` checks it again.
+                _check_segment(s, segments[-1])
+            collection = cls.of(segments, manifest)
         except BaseException:
             for index in segments:
                 index.close()
             raise
-        collection = cls(manifest, segments)
         collection.manifest_segments = listed
         return collection
 
