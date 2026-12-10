@@ -229,8 +229,8 @@ across Japan in 7 to 13 rounds.
 the geoid height at a point, interpolated from GSI's grid. Each tile of the grid
 is a document, found from the point by arithmetic. Tiles overlap by a row and a
 column, so the four points around any point are in one tile. ジオイド2024 is
-**3.55 MB** against 3.78 MB as japan-geoid-go embeds it, and a point costs
-**1 range read of 4 to 7 KB**. Every tile matches the whole grid point by
+**3.18 MB** against 3.78 MB as japan-geoid-go embeds it, and a point costs
+**1 range read of about 4 to 6 KB**. Every tile matches the whole grid point by
 point, and so does every value interpolated from them at 3,001 points.
 
 The section profiles are inverted. In the address index the postings section is

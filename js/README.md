@@ -62,6 +62,11 @@ await index.search("tokyo chuo", { phrase: true });
 const { ranked } = await index.rank(["tokyo", "chuo"]); // [{ doc, score }, …]
 ```
 
+`payloadSpan(docs)` is those documents' payload as text, the way a result
+carries it. `payloadBytes(docs)` is opaque payload as stored, for a file whose
+payload is binary, which text would mangle; a file of integer payload refuses
+it.
+
 The scores agree with `mokuji search`'s and the Python reader's to about
 1e-12, not to the last bit. JavaScript's `Math.log` is not correctly rounded
 (V8 is one unit in the last place off for about one input in seventy), so two
@@ -207,11 +212,18 @@ const index = await MokujiIndex.open(input.files[0]);
 ```
 
 `open` takes options. `residentDictionary` holds the whole term dictionary,
-compressed, at one more read when opening, after which looking a term up
-costs no read. `residentPayloadOffsets`, in a file whose payload offsets are
-in chunks, reads every chunk at one more read when opening, after which a
-query reads no chunk. `fetch` stands in for the global one, for headers, credentials
-or a test; `MokujiCollection.open` takes it too.
+compressed, at one more read when opening, or none where the opening read
+already reached it, after which looking a term up costs no read.
+`residentPayloadOffsets`, in a file whose payload offsets are in chunks, reads
+every chunk at one more read when opening, after which a query reads no chunk.
+`fetch` stands in for the global one, for headers, credentials or a test;
+`MokujiCollection.open` takes it too. Opening asks first for a 64th of the
+file, between 16 KiB and 256 KiB, where its length is known, and for 256 KiB
+where it is not, as for a URL before it answers. `expectedLength` says how long
+the caller expects the file to be, as a manifest does, and sizes that first
+read to it; nothing else trusts it. `MokujiCollection.open` passes each
+segment's for a URL, which says its length in its first answer, so the
+manifest's length is checked all the same.
 
 ```ts
 const index = await MokujiIndex.open(url, {

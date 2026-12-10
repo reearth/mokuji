@@ -17,7 +17,7 @@
 # whole gzipped once. 9990000 is a point with no value.
 #
 # Beside each file, `<file>.source` records where and when it was fetched
-# (../provenance.py), for `mokuji build --source`.
+# (../provenance.py), which tiles.py records with the grid's hash.
 set -eu
 
 COMMIT=9e590e5202ef20b9bdd2fc87c0e921fae3ed5661

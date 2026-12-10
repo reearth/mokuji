@@ -648,7 +648,9 @@ export class MokujiIndex {
         const index = new MokujiIndex(source, options);
         // One request for the resident set, optimistically. SPEC.md §5 recommends
         // a layout that puts all of it at the head of the file for exactly this.
-        const asked = openPrefixLength(index.fileLength);
+        const expected = options.expectedLength;
+        const hint = Number.isSafeInteger(expected) && expected >= HEADER_LEN ? expected : undefined;
+        const asked = openPrefixLength(index.fileLength ?? hint);
         const prefix = await index.read(0, asked, true);
         // Fewer bytes than asked for is the whole file.
         if (prefix.length < asked)
@@ -849,7 +851,11 @@ export class MokujiIndex {
             // As the Rust reader bounds it: one read, of a length a range read can ask for.
             if (section.length > 0xffffffff)
                 throw new MokujiError("the term dictionary is too large to hold");
-            index.heldTermBlocks = { offset: section.offset, bytes: await index.read(section.offset, section.length) };
+            // Taken from what opening read where it lies there, as it does in a
+            // file whose dictionary is small, as the other readers take it.
+            const end = section.offset + section.length;
+            const bytes = end <= span.length ? span.slice(section.offset, end) : await index.read(section.offset, section.length);
+            index.heldTermBlocks = { offset: section.offset, bytes };
         }
         if (options.residentPayloadOffsets && index.offsetChunks && index.offsetChunks.count > 0) {
             const chunks = index.offsetChunks;
@@ -1306,18 +1312,8 @@ export class MokujiIndex {
             chunks.held.set(c, starts);
         }
     }
-    /** Payload for documents, as text: opaque bytes decoded, or integers written
-     * out against the scale the file declares. */
-    async payloadSpan(docs) {
-        if (!(this.flags & FLAG_HAS_PAYLOAD) || !this.payloadOffsets)
-            return docs.map(() => "");
-        const header = this.payloadOffsets;
-        const view = new DataView(header.buffer, header.byteOffset);
-        const codec = header[0];
-        const valuesPerDoc = header[1];
-        // A signed byte: the stored integers stand for value * 10^exponent.
-        const exponent = (header[2] << 24) >> 24;
-        const perBlock = view.getUint32(4, true);
+    /** Every payload block `docs` fall in, read and decompressed, by ordinal. */
+    async payloadBlocks(docs, perBlock) {
         // Every block the documents fall in, fetched at once. They are independent
         // of each other, so reading them one after another would cost a round
         // trip each for nothing: measured over the network, ten results in eight
@@ -1332,6 +1328,48 @@ export class MokujiIndex {
         for (const [ordinal, bytes] of raw) {
             blocks.set(ordinal, await this.unit(bytes, this.section(SECTION.PAYLOAD).codec));
         }
+        return blocks;
+    }
+    /** Payload for documents as the bytes stored, for a file whose payload is
+     * opaque (SPEC.md §5.5.2): what `payloadSpan` would decode as text, which
+     * binary payload is not. Empty when the file has no payload; refused when
+     * its payload is integers. */
+    async payloadBytes(docs) {
+        if (!(this.flags & FLAG_HAS_PAYLOAD) || !this.payloadOffsets)
+            return docs.map(() => new Uint8Array(0));
+        if (this.payloadOffsets[0] !== PAYLOAD_OPAQUE)
+            throw new MokujiError("the payload is not opaque bytes");
+        const perBlock = new DataView(this.payloadOffsets.buffer, this.payloadOffsets.byteOffset).getUint32(4, true);
+        const blocks = await this.payloadBlocks(docs, perBlock);
+        return docs.map((doc) => {
+            const cursor = new Cursor(blocks.get(Math.floor(doc / perBlock)));
+            const count = cursor.varint();
+            const index = doc % perBlock;
+            if (index >= count)
+                throw new MokujiError("payload block is shorter than expected");
+            for (let i = 0;; i++) {
+                const length = cursor.varint();
+                if (cursor.pos + length > cursor.bytes.length)
+                    throw new MokujiError("payload entry runs past its block");
+                if (i === index)
+                    return cursor.bytes.slice(cursor.pos, cursor.pos + length);
+                cursor.pos += length;
+            }
+        });
+    }
+    /** Payload for documents, as text: opaque bytes decoded, or integers written
+     * out against the scale the file declares. */
+    async payloadSpan(docs) {
+        if (!(this.flags & FLAG_HAS_PAYLOAD) || !this.payloadOffsets)
+            return docs.map(() => "");
+        const header = this.payloadOffsets;
+        const view = new DataView(header.buffer, header.byteOffset);
+        const codec = header[0];
+        const valuesPerDoc = header[1];
+        // A signed byte: the stored integers stand for value * 10^exponent.
+        const exponent = (header[2] << 24) >> 24;
+        const perBlock = view.getUint32(4, true);
+        const blocks = await this.payloadBlocks(docs, perBlock);
         const out = [];
         for (const doc of docs) {
             const ordinal = Math.floor(doc / perBlock);
@@ -1646,8 +1684,14 @@ export class MokujiCollection {
         const here = globalThis.location?.href;
         const base = typeof url === "string" ? new URL(url, here) : null;
         const segments = await Promise.all(manifest.segments.map(async (s) => {
-            const index = await MokujiIndex.open(sourceFor(base ? new URL(s.path, base).href : s.path), {
+            // The manifest says each file's length, so even a URL is opened with a
+            // read sized to it. Not a source `sourceFor` makes: one that says its
+            // length only by reading short would then not say it, and a file of
+            // another length would go unnoticed.
+            const source = sourceFor(base ? new URL(s.path, base).href : s.path);
+            const index = await MokujiIndex.open(source, {
                 fetch: fetchUrl,
+                expectedLength: typeof source === "string" ? s.length : undefined,
             });
             // As each opens, so that a file the manifest misdescribes is refused
             // without waiting on the rest; `of` checks it again, at no cost.

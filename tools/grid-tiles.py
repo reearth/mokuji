@@ -12,7 +12,8 @@ that hold no data left out and 8 bytes of offset counted for each tile kept.
             tile, 9990000 off it; zigzag varints
   overlap   the same, on tiles of T + 1 points a side, overlapping by a row
             and a column, as demo/geoid cuts them
-  + demo    those, as demo/geoid stores them: base64, in a codec 0 block
+  + demo    those, as demo/geoid stores them: in a codec 0 block, a length
+            before each
   rowdelta  a row a document, each value the difference from the row above,
             as payload codec 1 writes it (SPEC.md §5.5.3); zigzag varints.
             Codec 1 holds one row length for the whole file, so the narrower
@@ -24,7 +25,6 @@ and, for comparison, the whole grid as one unit, planar, zigzag varints.
 Needs numpy. Usage: python3 grid-tiles.py <grid.bin.gz>...
 """
 
-import base64
 import gzip
 import struct
 import sys
@@ -91,8 +91,8 @@ def unit(values):
 
 def demo_block(t):
     """A codec 0 block of one entry (SPEC.md §5.5.2), as demo/geoid stores a tile."""
-    text = base64.b64encode(varints(zigzag(planar(t))))
-    return deflate(varint(1) + varint(len(text)) + text)
+    data = varints(zigzag(planar(t)))
+    return deflate(varint(1) + varint(len(data)) + data)
 
 
 def tiles(g, T, extra):

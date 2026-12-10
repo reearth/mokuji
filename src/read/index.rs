@@ -221,9 +221,9 @@ pub struct OpenOptions {
     /// Hold the whole term dictionary, compressed, and decompress one block per
     /// lookup instead of fetching it.
     ///
-    /// Costs one read at open and the dictionary's stored size in memory —
-    /// 864 KB for 1,744,962 Tokyo addresses — and makes a term lookup cost no
-    /// range read at all.
+    /// Costs one read at open, or none where the opening read already reached
+    /// it, and the dictionary's stored size in memory — 864 KB for 1,744,962
+    /// Tokyo addresses — and makes a term lookup cost no range read at all.
     pub resident_dictionary: bool,
     /// Read neighbouring blocks in one request (`SPEC.md` §4 allows it: the
     /// count can only fall). On by default, as in the other readers; the
@@ -480,14 +480,16 @@ impl<R: RangeReader> Index<R> {
 
         let term_blocks = if options.resident_dictionary {
             let section = find(&sections, SectionId::TERM_BLOCKS)?;
-            let len = u32::try_from(section.length).map_err(|_| Error::Malformed {
+            u32::try_from(section.length).map_err(|_| Error::Malformed {
                 detail: "the term dictionary is too large to hold",
             })?;
             // Held as stored. Decompressing it here would cost twenty times the
-            // memory to save a millisecond a lookup.
+            // memory to save a millisecond a lookup. Taken from what opening
+            // read where it lies there, as it does in a file whose dictionary
+            // is small, as the other readers take it.
             Some((
                 section.offset,
-                reader.read_range(section.offset, len).await?,
+                fetch(&reader, &head, section.offset, section.length).await?,
             ))
         } else {
             None

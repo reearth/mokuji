@@ -52,7 +52,8 @@ data left out and 8 bytes of offset counted for each tile kept:
   tile, zigzag varints.
 - **overlap**: the same, on tiles one point wider and taller, so that they
   overlap, as `demo/geoid` cuts them.
-- **demo**: those, as `demo/geoid` stores them: base64, in a codec 0 block.
+- **demo**: those, as `demo/geoid` stores them: in a codec 0 block, which
+  writes a length before each.
 - **rowdelta**: a row a document, each value the difference from the row above,
   as payload codec 1 writes it. Codec 1 holds one row length for the whole file,
   so the narrower edge tiles would need padding, which is not counted.
@@ -61,9 +62,9 @@ In thousands of bytes:
 
 | Grid | as published | whole, varints | 32, planar | 64, planar | 128, planar | 64, overlap | 64, demo | 64, rowdelta |
 |---|---|---|---|---|---|---|---|---|
-| ジオイド2011, land only | 295 | 207 | 221 | 209 | 205 | 215 | 232 | 278 |
-| ジオイド2024 + 基準面補正, land only | 396 | 275 | 290 | 274 | 270 | 283 | 306 | 374 |
-| ジオイド2024, sea included | 3,779 | 2,974 | 3,320 | 3,082 | 2,985 | 3,175 | 3,544 | 4,725 |
+| ジオイド2011, land only | 295 | 207 | 221 | 209 | 205 | 215 | 216 | 278 |
+| ジオイド2024 + 基準面補正, land only | 396 | 275 | 290 | 274 | 270 | 283 | 283 | 374 |
+| ジオイド2024, sea included | 3,779 | 2,974 | 3,320 | 3,082 | 2,985 | 3,175 | 3,177 | 4,725 |
 
 Cutting a grid into tiles costs 5–12% at 32 points a side and up to 4% at 64.
 At 128 the cost is under 1%, or nothing on a land-only grid, where tiles of open
@@ -73,11 +74,10 @@ that is all the tiling costs.
 What the published files lose is elsewhere. They store each residual as a fixed
 `int32` before gzip, and varints alone take 21–31% off.
 
-The demo's choices cost more than tiling does. At 64 points a side, the overlap
-adds 3% and base64 another 8–12%, which puts the tiles at 11–19% over the whole
-grid. The files
-`demo/geoid` builds are those payloads plus their dictionary and offsets. Even
-so, they are 6–20% smaller than the grids as published.
+At 64 points a side, the overlap adds 3%, and storing each tile as a payload
+block adds under 0.2%, which puts the tiles at 3–7% over the whole grid. The
+files `demo/geoid` builds are those payloads plus their dictionary and offsets,
+and they are 16–26% smaller than the grids as published.
 
 Payload codec 1 costs more still: 1.33–1.66 times the whole grid at the sizes
 above, before any padding. It predicts each value only from the row above,

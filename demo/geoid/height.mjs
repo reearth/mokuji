@@ -65,7 +65,7 @@ export class GeoidTiles {
 
   constructor(index) {
     const a = index.attrs ?? {};
-    if (a.index !== "grid-tiles" || a.encoding !== "planar-zigzag-varint-base64" || a.overlap !== "1") {
+    if (a.index !== "grid-tiles" || a.encoding !== "planar-zigzag-varint" || a.overlap !== "1") {
       throw new Error("not a grid-tiles file this reader knows");
     }
     const num = (key) => {
@@ -107,16 +107,15 @@ export class GeoidTiles {
     const held = this.tiles.get(doc);
     if (held) return held;
     const { xNum, yNum, tile: T, nodata } = this.info;
-    const [text] = await this.index.payloadSpan([doc]);
+    const [bytes] = await this.index.payloadBytes([doc]);
     const x0 = c * T;
     const y0 = r * T;
     const width = Math.min(T + 1, xNum - x0);
     const height = Math.min(T + 1, yNum - y0);
     let values = null;
-    if (text) {
+    if (bytes.length) {
       // Zigzag varints, each the difference from left + up − upper-left,
       // `nodata` off the tile.
-      const bytes = Buffer.from(text, "base64");
       values = new Array(width * height);
       let pos = 0;
       for (let i = 0; i < width * height; i++) {

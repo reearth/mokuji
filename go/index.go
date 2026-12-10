@@ -195,6 +195,8 @@ type Index struct {
 	// The file's length when the opening read came back short, which says
 	// it; -1 otherwise.
 	shortLength int64
+	// What opening read, from the start of the file, until OpenWith is done.
+	opening []byte
 	// Header fields (SPEC.md §5.1).
 	Flags     uint16
 	NumDocs   uint64
@@ -287,21 +289,30 @@ func Open(ctx context.Context, src Source) (*Index, error) {
 // deployment question (SPEC.md §4.2).
 type OpenOptions struct {
 	// Hold the whole term dictionary, as stored, and decode one block per
-	// lookup instead of fetching it. One more request at open, and the
-	// dictionary's stored size in memory; a term lookup then costs no
-	// request at all.
+	// lookup instead of fetching it. One more request at open, or none where
+	// the opening read already reached it, and the dictionary's stored size
+	// in memory; a term lookup then costs no request at all.
 	ResidentDictionary bool
 	// In a file whose payload offsets are in chunks (SPEC.md §5.5.1a), read
 	// every chunk at open, in one more request, and hold them: a query then
 	// costs what it would with resident offsets. Nothing to do in a file
 	// whose offsets are resident.
 	ResidentPayloadOffsets bool
+	// The file's length as the caller expects it, such as a manifest's
+	// `length`, for a source that cannot say it before the first read, as a
+	// URL cannot; 0 for none, and one shorter than a header is taken as none.
+	// The opening read is sized to it, as to a known length. Nothing else
+	// trusts it: offsets are checked against what the source says. A source
+	// that says its length only by reading short then says it only of a file
+	// shorter than this, so OpenCollection passes it for a URL, which says
+	// its length in its first answer, and for nothing else.
+	ExpectedLength int64
 }
 
 // OpenWith is Open, holding what options say.
 func OpenWith(ctx context.Context, src Source, options OpenOptions) (*Index, error) {
 	ix := &Index{source: src, Coalesce: true, shortLength: -1}
-	if err := ix.open(ctx); err != nil {
+	if err := ix.open(ctx, options.ExpectedLength); err != nil {
 		return nil, err
 	}
 	if options.ResidentDictionary {
@@ -311,12 +322,20 @@ func OpenWith(ctx context.Context, src Source, options OpenOptions) (*Index, err
 		if s.Length > math.MaxUint32 {
 			return nil, malformed("the term dictionary is too large to hold")
 		}
-		data, err := ix.readExact(ctx, s.Offset, s.Length)
-		if err != nil {
-			return nil, err
+		// Taken from what opening read where it lies there, as it does in a
+		// file whose dictionary is small, as the other readers take it.
+		var data []byte
+		if end := s.Offset + s.Length; end >= s.Offset && end <= uint64(len(ix.opening)) {
+			data = slices.Clone(ix.opening[s.Offset:end])
+		} else {
+			var err error
+			if data, err = ix.readExact(ctx, s.Offset, s.Length); err != nil {
+				return nil, err
+			}
 		}
 		ix.termBlocks, ix.residentTerms = data, true
 	}
+	ix.opening = nil
 	if options.ResidentPayloadOffsets && ix.offsetChunks != nil && ix.offsetChunks.count > 0 {
 		if err := ix.holdAllChunks(ctx); err != nil {
 			return nil, err
@@ -347,12 +366,22 @@ func OpenURL(ctx context.Context, url string) (*Index, error) {
 	return Open(ctx, NewHTTPSource(url))
 }
 
-// openLocation opens a path or an http(s) URL.
-func openLocation(ctx context.Context, location string) (*Index, error) {
+// openLocation opens a path or an http(s) URL, with options.
+func openLocation(ctx context.Context, location string, options OpenOptions) (*Index, error) {
 	if isURL(location) {
-		return OpenURL(ctx, location)
+		return OpenWith(ctx, NewHTTPSource(location), options)
 	}
-	return OpenFile(ctx, location)
+	src, err := OpenFileSource(location)
+	if err != nil {
+		return nil, err
+	}
+	ix, err := OpenWith(ctx, src, options)
+	if err != nil {
+		_ = src.Close()
+		return nil, err
+	}
+	ix.owned = src
+	return ix, nil
 }
 
 // Close closes the file, when the index opened it with OpenFile.
@@ -510,10 +539,14 @@ func (ix *Index) section(id uint16) (Section, error) {
 	return s, nil
 }
 
-func (ix *Index) open(ctx context.Context) error {
+func (ix *Index) open(ctx context.Context, expectedLength int64) error {
 	// One request for the resident set, optimistically. SPEC.md §5 recommends
 	// a layout that puts all of it at the head of the file for exactly this.
-	asked := openPrefixLength(ix.FileLength())
+	length, known := ix.FileLength()
+	if !known && expectedLength >= headerLen {
+		length, known = expectedLength, true
+	}
+	asked := openPrefixLength(length, known)
 	prefix, err := ix.read(ctx, 0, asked)
 	if err != nil {
 		return err
@@ -642,6 +675,8 @@ func (ix *Index) open(ctx context.Context) error {
 		}
 		span = append(slices.Clip(prefix), rest...)
 	}
+	// Kept until OpenWith is done, for what it holds of anything held whole.
+	ix.opening = span
 	resident := func(id uint16) ([]byte, error) {
 		s := ix.Sections[id]
 		return unit(span[s.Offset:s.Offset+s.Length], s.Codec)
@@ -1890,31 +1925,9 @@ func (ix *Index) PayloadSpan(ctx context.Context, docs []int) ([]string, error) 
 		return out, nil
 	}
 	perBlock := ix.docsPerBlock
-	// Every block the documents fall in, read once each. Neighbouring blocks
-	// are one range of the file and read as one.
-	ordinals := make([]int, len(docs))
-	for i, doc := range docs {
-		if doc < 0 {
-			return nil, malformed("there is no document %d", doc)
-		}
-		ordinals[i] = doc / perBlock
-	}
-	// Where every block lies, read at once before any block is: in a file
-	// with chunked offsets that is one round however many chunks (SPEC.md
-	// §4).
-	if err := ix.holdChunks(ctx, ordinals); err != nil {
-		return nil, err
-	}
-	raw, err := ix.blockRuns(ctx, ordinals, ix.payloadBlockLocation)
+	blocks, err := ix.readPayloadBlocks(ctx, docs)
 	if err != nil {
 		return nil, err
-	}
-	codec := ix.Sections[SectionPayload].Codec
-	blocks := make(map[int][]byte, len(raw))
-	for ordinal, data := range raw {
-		if blocks[ordinal], err = unit(data, codec); err != nil {
-			return nil, err
-		}
 	}
 
 	for i, doc := range docs {
@@ -1966,4 +1979,84 @@ func (ix *Index) PayloadSpan(ctx context.Context, docs []int) ([]string, error) 
 		}
 	}
 	return out, nil
+}
+
+// PayloadBytes is the payload of each of docs as the bytes stored, for a file
+// whose payload is opaque (SPEC.md §5.5.2): what PayloadSpan would decode as
+// text, which binary payload is not. Empty when the file has no payload; an
+// error when its payload is integers.
+func (ix *Index) PayloadBytes(ctx context.Context, docs []int) ([][]byte, error) {
+	out := make([][]byte, len(docs))
+	if ix.payloadOffsets == nil {
+		return out, nil
+	}
+	if ix.payloadCodec != payloadOpaque {
+		return nil, malformed("the payload is not opaque bytes")
+	}
+	if len(docs) == 0 {
+		return out, nil
+	}
+	perBlock := ix.docsPerBlock
+	blocks, err := ix.readPayloadBlocks(ctx, docs)
+	if err != nil {
+		return nil, err
+	}
+	for i, doc := range docs {
+		c := cursor{data: blocks[doc/perBlock]}
+		count, err := c.varint()
+		if err != nil {
+			return nil, err
+		}
+		index := doc % perBlock
+		if uint64(index) >= count {
+			return nil, malformed("payload block is shorter than expected")
+		}
+		for j := 0; j <= index; j++ {
+			length, err := c.varint()
+			if err != nil {
+				return nil, err
+			}
+			value, err := c.take(length)
+			if err != nil {
+				return nil, err
+			}
+			if j == index {
+				out[i] = slices.Clone(value)
+			}
+		}
+	}
+	return out, nil
+}
+
+// readPayloadBlocks is every payload block docs fall in, read once each and
+// decompressed, by ordinal.
+func (ix *Index) readPayloadBlocks(ctx context.Context, docs []int) (map[int][]byte, error) {
+	perBlock := ix.docsPerBlock
+	// Every block the documents fall in, read once each. Neighbouring blocks
+	// are one range of the file and read as one.
+	ordinals := make([]int, len(docs))
+	for i, doc := range docs {
+		if doc < 0 {
+			return nil, malformed("there is no document %d", doc)
+		}
+		ordinals[i] = doc / perBlock
+	}
+	// Where every block lies, read at once before any block is: in a file
+	// with chunked offsets that is one round however many chunks (SPEC.md
+	// §4).
+	if err := ix.holdChunks(ctx, ordinals); err != nil {
+		return nil, err
+	}
+	raw, err := ix.blockRuns(ctx, ordinals, ix.payloadBlockLocation)
+	if err != nil {
+		return nil, err
+	}
+	codec := ix.Sections[SectionPayload].Codec
+	blocks := make(map[int][]byte, len(raw))
+	for ordinal, data := range raw {
+		if blocks[ordinal], err = unit(data, codec); err != nil {
+			return nil, err
+		}
+	}
+	return blocks, nil
 }

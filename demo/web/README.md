@@ -258,8 +258,9 @@ python3 serve.py --collection shards
 
 `/complete.html?manifest=collection/world.json&countries=JP` opens Asia alone:
 3 requests and 361 KB, with the manifest. Without `countries` it opens all
-seven: 9 requests and 1.9 MB, since this reader asks for 256 KB when it opens a
-file and most of these are small enough to fetch whole. Each keystroke costs the
+seven: 9 requests and 1.6 MB. The manifest says how long each file is, so the
+first read of each is sized to it; most of the bytes are resident sets with
+their completions. Each keystroke costs the
 same three round trips either way. Results are tagged with the shard they came
 from, and ranked across shards by name count.
 

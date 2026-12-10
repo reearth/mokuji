@@ -183,16 +183,21 @@ func NewCollection(ctx context.Context, manifest *Manifest, base string, options
 			return nil, err
 		}
 		var index *Index
+		// The manifest says each file's length, so even a URL is opened with
+		// a read sized to it. Not a source SourceFor gives: one that says its
+		// length only by reading short would then not say it, and a file of
+		// another length would go unnoticed.
+		expect := OpenOptions{ExpectedLength: s.Length}
 		if options.SourceFor != nil {
 			src, err := options.SourceFor(ctx, location)
 			if err != nil {
 				return nil, err
 			}
-			index, err = Open(ctx, src)
+			index, err = OpenWith(ctx, src, OpenOptions{})
 			if err != nil {
 				return nil, err
 			}
-		} else if index, err = openLocation(ctx, location); err != nil {
+		} else if index, err = openLocation(ctx, location, expect); err != nil {
 			return nil, err
 		}
 		segments = append(segments, index)

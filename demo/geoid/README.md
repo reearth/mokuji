@@ -42,15 +42,14 @@ nothing held from the point before. KB is a thousand bytes:
 
 | File | Size | Published | Open | A point with a value, p50 | max | Points without one | Tiles checked | Points checked |
 |---|---|---|---|---|---|---|---|---|
-| geoid2024.mokuji | 3554.5 KB | 3778.8 KB | 1 read, 55.5 KB | 1 read, 4.2 KB | 1 read, 6.8 KB | 0 of 2000 | 858 of 858 | 3001 of 3001 |
-| geoid2024-hrefconv.mokuji | 317.9 KB | 396.3 KB | 1 read, 16.4 KB | 1 read, 4.9 KB | 1 read, 6.8 KB | 1859 of 2000, 5 B p50 | 858 of 858 | 3001 of 3001 |
-| geoid2011.mokuji | 240.3 KB | 294.8 KB | 1 read, 16.4 KB | 1 read, 5.1 KB | 1 read, 6.4 KB | 1838 of 2000, 5 B p50 | 551 of 551 | 3001 of 3001 |
+| geoid2024.mokuji | 3179.9 KB | 3778.8 KB | 1 read, 49.7 KB | 1 read, 3.8 KB | 1 read, 6.1 KB | 0 of 2000 | 858 of 858 | 3001 of 3001 |
+| geoid2024-hrefconv.mokuji | 294.7 KB | 396.3 KB | 1 read, 16.4 KB | 1 read, 4.6 KB | 1 read, 6.1 KB | 1859 of 2000, 5 B p50 | 858 of 858 | 3001 of 3001 |
+| geoid2011.mokuji | 223.1 KB | 294.8 KB | 1 read, 16.4 KB | 1 read, 4.7 KB | 1 read, 5.7 KB | 1838 of 2000, 5 B p50 | 551 of 551 | 3001 of 3001 |
 
-Every file is 6–20% smaller than the grid as published. The readers hand back
-payload as text, so each tile is base64, which costs 8–12% (`tools/README.md`).
-The published files store every residual as a fixed `int32` before gzip. A
-varint stores a small residual in a byte or two, which more than pays the base64
-back.
+Every file is 16–26% smaller than the grid as published. The published files
+store every residual as a fixed `int32` before gzip. A varint stores a small
+residual in a byte or two, and a tile is stored as those bytes, which the
+reader returns as they are (`payloadBytes`).
 
 ## What this demonstrates
 
@@ -65,35 +64,32 @@ and column are predicted from nothing. At 64 points a side that costs up to 4%
 against the same grid compressed whole, and under 1% from 128
 (`tools/README.md`, `grid-tiles.py`). A land-only grid pays it back: a tile of
 open sea is a document with no term and no payload, and reading it costs 5
-bytes. What the files here pay beyond tiling is the overlap and base64, below.
+bytes. What the files here pay beyond tiling is the overlap.
 
 **The dictionary finds nothing a reader cannot compute.** Each tile with data
 has a term, `r<row>c<col>`, for a reader that would rather look one up. The
-numbers in it are zero-padded for a reason. When every tile has data, the
-corpus is a dictionary, one term to a document, and `mokuji build` numbers a
-dictionary's documents in term order. Unpadded, `r9c20` sorts after `r32c13`,
-and the document a reader computes is the wrong tile. The first build of this
-demo had that bug, and checking points against the grid caught it.
+numbers in it are zero-padded, so that the terms sort as the tiles do: unpadded,
+`r9c20` sorts after `r32c13`.
+
+**The file is written by the Python writer.** `mokuji build` reads a corpus of
+text, so a tile would have to be text too. `tiles.py` writes the file itself,
+with the grid as its source by hash, and where and when it was fetched from
+the record `fetch-grids.sh` leaves beside it.
 
 ## Where it stops
 
-**Over HTTP, opening reads up to 262 KB.** A reader opens a file with one request,
-guessing how large the resident set is, which here is about 8 KB: the metadata,
-and the offsets of 858 payload blocks. Where it knows the file's length, as
-`height.mjs` does from a local file, it asks for a 64th of it, at least 16 KiB,
-which is the Open column above. A URL says its length only in the first
-response, so a page asks for 256 KiB. That is 262 KB once for
-`geoid2024.mokuji`, against 3.78 MB for the whole grid. A file smaller than
-that, like `geoid2011.mokuji`, is read whole on open, and tiling buys a page
-nothing until a reader knows the length sooner.
-
-**The readers hand back payload as text.** A tile is binary, so it travels as
-base64 and costs 8–12% more than it would as bytes. A reader that returned
-opaque payload as bytes would save that. The other demos that store binary,
-`demo/vector` among them, pay the same cost.
+**Over a bare URL, opening reads up to 262 KB.** A reader opens a file with one
+request, guessing how large the resident set is, which here is about 8 KB: the
+metadata, and the offsets of 858 payload blocks. Where it knows the file's
+length, as `height.mjs` does from a local file, it asks for a 64th of it, at
+least 16 KiB, which is the Open column above. A URL says its length only in the
+first response, so a page asks for 256 KiB, unless it is told the length to
+expect (`expectedLength`), as a collection's manifest tells it. That is 262 KB
+once for `geoid2024.mokuji`, against 3.78 MB for the whole grid. A file smaller
+than that, like `geoid2011.mokuji`, is read whole on open.
 
 **The grid's numbers ride in `attrs`.** Origin, spacing, tile size, scale, the
 value for no data, and the encoding inside a tile are this demo's convention.
-They are written with `--meta` and checked by `height.mjs`, as the vector demo
+They are written as `attrs` and checked by `height.mjs`, as the vector demo
 does. Writing them down once for every gridded file is the `grid-tiles`
 candidate in `PROFILES.md`.

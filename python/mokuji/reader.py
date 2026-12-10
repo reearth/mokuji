@@ -85,7 +85,7 @@ OPEN_PREFIX_MIN = 16 * 1024
 
 def _open_prefix_length(length):
     """The opening read's length, for a file of `length` bytes if it is known."""
-    if not isinstance(length, int) or length < 0:
+    if not isinstance(length, int) or isinstance(length, bool) or length < 0:
         return OPEN_PREFIX
     return min(length, max(OPEN_PREFIX_MIN, min(OPEN_PREFIX, length // 64)))
 
@@ -730,6 +730,7 @@ class MokujiIndex:
         # The whole term blocks section as stored, with its offset, when the
         # dictionary is held rather than fetched.
         self._term_blocks = None
+        self._opening = b""
         if _is_url(source):
             self.source = HttpSource(source)
         elif isinstance(source, (str, os.PathLike)):
@@ -799,12 +800,13 @@ class MokujiIndex:
         return section
 
     @classmethod
-    def open(cls, source, *, resident_dictionary=False, resident_payload_offsets=False):
+    def open(cls, source, *, resident_dictionary=False, resident_payload_offsets=False, expected_length=None):
         """Opens `source` and reads its resident set, in one request when the
         file is laid out as SPEC.md §5 recommends.
 
         `resident_dictionary` holds the whole term dictionary as stored, at one
-        more read now and its stored size in memory, and makes a term lookup
+        more read now, or none where the opening read already reached it, and
+        its stored size in memory, and makes a term lookup
         cost no read at all: each block is decompressed from what is held
         (SPEC.md §4.2). Which to choose is a deployment question, not one the
         format answers.
@@ -812,15 +814,31 @@ class MokujiIndex:
         `resident_payload_offsets`, in a file whose payload offsets are in
         chunks (SPEC.md §5.5.1a), reads every chunk now, in one more read, and
         holds them: a query then costs what it would with resident offsets.
+
+        `expected_length` is the file's length as the caller expects it, such
+        as a manifest's `length`, for a source that cannot say it before the
+        first read, as a URL cannot; one shorter than a header is ignored. The
+        opening read is sized to it, as to a known length. Nothing else trusts
+        it: offsets are checked against what the source says. A source that
+        says its length only by reading short then says it only of a file
+        shorter than this, so `MokujiCollection.open` passes it for a URL,
+        which says its length in its first answer, and for nothing else.
         """
         index = cls(source)
         try:
-            index._open()
+            index._open(expected_length)
             if resident_dictionary:
                 section = index._section(TERM_BLOCKS)
                 if section.length > 0xFFFFFFFF:
                     raise MokujiError("the term dictionary is too large to hold")
-                index._term_blocks = (section.offset, index._read_exact(section.offset, section.length))
+                # Taken from what opening read where it lies there, as it
+                # does in a file whose dictionary is small, as the other
+                # readers take it.
+                end = section.offset + section.length
+                opening = index._opening
+                held = opening[section.offset : end] if end <= len(opening) else None
+                index._term_blocks = (section.offset, held if held is not None else index._read_exact(section.offset, section.length))
+            index._opening = b""
             if resident_payload_offsets and index._offset_chunks is not None and index._offset_chunks.count:
                 index._hold_all_chunks()
         except BaseException:
@@ -828,11 +846,14 @@ class MokujiIndex:
             raise
         return index
 
-    def _open(self):
+    def _open(self, expected_length=None):
         # One request for the resident set, optimistically. SPEC.md §5
         # recommends a layout that puts all of it at the head of the file for
         # exactly this.
-        asked = _open_prefix_length(self.file_length)
+        known = self.file_length
+        if known is None and _is_uint(expected_length) and expected_length >= HEADER_LEN:
+            known = expected_length
+        asked = _open_prefix_length(known)
         prefix = self.read(0, asked)
         # Fewer bytes than asked for is the whole file.
         if len(prefix) < asked:
@@ -908,6 +929,8 @@ class MokujiIndex:
             # Only the part not already in hand. Re-reading the prefix would
             # double the bytes for no reason.
             span = prefix + self._read_exact(len(prefix), span_end - len(prefix))
+        # Kept until open is done, for what it holds of anything held whole.
+        self._opening = span
 
         def resident(section_id):
             section = self._section(section_id)
@@ -1498,6 +1521,21 @@ class MokujiIndex:
         docs = list(docs)
         if self.payload_offsets is None:
             return ["" for _ in docs]
+        return self._payloads(docs, as_bytes=False)
+
+    def payload_bytes(self, docs):
+        """Payload for documents as the bytes stored, for a file whose payload
+        is opaque (SPEC.md §5.5.2): what `payload_span` would decode as text,
+        which binary payload is not. Empty when the file has no payload;
+        refused when its payload is integers."""
+        docs = list(docs)
+        if self.payload_offsets is None:
+            return [b"" for _ in docs]
+        if self._payload_codec != PAYLOAD_OPAQUE:
+            raise MokujiError("the payload is not opaque bytes")
+        return self._payloads(docs, as_bytes=True)
+
+    def _payloads(self, docs, as_bytes):
         per_block = self._docs_per_block
         ordinals = {doc // per_block for doc in docs}
         # Where every block lies, read at once before any block is: in a file
@@ -1517,11 +1555,12 @@ class MokujiIndex:
         for doc in docs:
             ordinal, index = divmod(doc, per_block)
             deepest[ordinal] = max(deepest.get(ordinal, 0), index)
-        decoded = {ordinal: self._payload_entries(blocks[ordinal], last) for ordinal, last in deepest.items()}
+        decoded = {ordinal: self._payload_entries(blocks[ordinal], last, as_bytes) for ordinal, last in deepest.items()}
         return [decoded[doc // per_block][doc % per_block] for doc in docs]
 
-    def _payload_entries(self, block, last):
-        """A payload block's entries, as text, from the first to `last`."""
+    def _payload_entries(self, block, last, as_bytes=False):
+        """A payload block's entries, as text, or as bytes if `as_bytes`, from the
+        first to `last`."""
         cursor = _Cursor(block)
         count = cursor.varint()
         # The count is checked against the deepest entry asked of the block,
@@ -1532,7 +1571,8 @@ class MokujiIndex:
         out = []
         if self._payload_codec == PAYLOAD_OPAQUE:
             for _ in range(last + 1):
-                out.append(cursor.take(cursor.varint()).decode("utf-8", "replace"))
+                value = cursor.take(cursor.varint())
+                out.append(value if as_bytes else value.decode("utf-8", "replace"))
         elif self._payload_codec == PAYLOAD_DELTA_INTS:
             # Every entry up to the wanted one has to be decoded, because
             # each is a difference from the one before it.
@@ -2070,7 +2110,14 @@ class MokujiCollection:
         try:
             for s in manifest["segments"]:
                 location = locate(s["path"])
-                segments.append(MokujiIndex.open(source_for(location) if source_for else location))
+                # The manifest says each file's length, so even a URL is
+                # opened with a read sized to it. Not a source `source_for`
+                # makes: one that says its length only by reading short would
+                # then not say it, and a file of another length would go
+                # unnoticed.
+                source = source_for(location) if source_for else location
+                expected = s["length"] if isinstance(source, str) else None
+                segments.append(MokujiIndex.open(source, expected_length=expected))
                 # As each opens, so that a file the manifest misdescribes is
                 # refused before the rest are opened; `of` checks it again.
                 _check_segment(s, segments[-1])

@@ -39,11 +39,16 @@ function it calls does, unless only building from a corpus needs it.
 - **Rust has no HTTP client.** The crate reads through `RangeReader` (async)
   or `BlockingRangeReader` (blocking), and a caller plugs in the client they
   already use, so that the crate pulls in no HTTP stack. The other three
-  fetch a URL themselves, since their standard libraries can.
+  fetch a URL themselves, since their standard libraries can. A
+  `RangeReader` says the file's length, so Rust has no use for the length a
+  caller expects (`expectedLength` and its kin), which sizes the opening
+  read of a URL in the others.
 - **Rust keeps its byte layer public.** `mokuji::read::Index` takes terms as
   bytes already normalized, and has `search` over bytes and `read_payload`
   for one document. The other languages have one layer, where `rank` and
-  `payloadSpan` do the same work.
+  `payloadSpan` do the same work. Rust's payload is `Payload::Opaque` bytes
+  or integers, which the others return as text from `payloadSpan`, and as
+  bytes, for opaque payload only, from `payloadBytes`.
 - **Rust checks the metadata into types.** `mokuji::meta::Meta` parses
   `ContentHash` and RFC 3339 dates. The other languages expose the decoded
   metadata and the fields a reader acts on: sources, generator, tokenizer,

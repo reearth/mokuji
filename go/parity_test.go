@@ -355,7 +355,9 @@ func TestAHeldDictionaryAnswersWithoutReadingIt(t *testing.T) {
 	data := fixtureBytes(t, "dict")
 	plain := must(Open(ctx, BytesSource(data)))
 	held := must(OpenWith(ctx, BytesSource(data), OpenOptions{ResidentDictionary: true}))
-	if held.Stats().Requests != plain.Stats().Requests+1 {
+	// The fixture is smaller than the opening read, which holds its
+	// dictionary too, so holding it costs no read more.
+	if held.Stats().Requests != plain.Stats().Requests {
 		t.Fatalf("opening cost %d, against %d", held.Stats().Requests, plain.Stats().Requests)
 	}
 	held.ResetStats()

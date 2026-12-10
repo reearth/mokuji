@@ -32,9 +32,9 @@ export interface Source {
 /** How to open a file. */
 export interface OpenOptions {
     /** Hold the whole term dictionary, compressed, and decompress one block per
-     * lookup instead of fetching it: one more read when opening, the
-     * dictionary's stored size in memory, and no read for a term lookup after
-     * (SPEC.md §4.2). */
+     * lookup instead of fetching it: one more read when opening, or none where
+     * the opening read already reached it; the dictionary's stored size in
+     * memory; and no read for a term lookup after (SPEC.md §4.2). */
     residentDictionary?: boolean;
     /** In a file whose payload offsets are in chunks (SPEC.md §5.5.1a), read
      * every chunk when opening, in one read, and hold them: a query then costs
@@ -44,6 +44,15 @@ export interface OpenOptions {
     /** What fetches a URL in place of the global `fetch`: to add headers or
      * credentials, or to stand in for a server in a test. */
     fetch?: typeof fetch;
+    /** The file's length as the caller expects it, such as a manifest's
+     * `length`, for a source that cannot say it before the first read, as a URL
+     * cannot; one shorter than a header is ignored. The opening read is sized
+     * to it, as to a known length. Nothing else trusts it: offsets are checked
+     * against what the source says. A source that says its length only by
+     * reading short then says it only of a file shorter than this, so
+     * `MokujiCollection.open` passes it for a URL, which says its length in its
+     * first answer, and for nothing else. */
+    expectedLength?: number;
 }
 /** What a query cost, so a page can show it rather than claim it. */
 export interface Stats {
@@ -378,6 +387,13 @@ export declare class MokujiIndex {
      * held yet, and holds them for as long as the index lives (SPEC.md
      * §5.5.1a). Nothing to do in a file whose offsets are resident. */
     private holdChunks;
+    /** Every payload block `docs` fall in, read and decompressed, by ordinal. */
+    private payloadBlocks;
+    /** Payload for documents as the bytes stored, for a file whose payload is
+     * opaque (SPEC.md §5.5.2): what `payloadSpan` would decode as text, which
+     * binary payload is not. Empty when the file has no payload; refused when
+     * its payload is integers. */
+    payloadBytes(docs: number[]): Promise<Uint8Array[]>;
     /** Payload for documents, as text: opaque bytes decoded, or integers written
      * out against the scale the file declares. */
     payloadSpan(docs: number[]): Promise<string[]>;

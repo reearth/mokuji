@@ -10,30 +10,34 @@ interpolated from are always in one tile, whichever cell it falls in. Its
 document ID is r · ceil(x_num / T) + c, so a reader goes from a point to the
 document by arithmetic and reads the payload by that ID, without the
 dictionary. The dictionary holds a term for each tile with data, `r<row>c<col>`
-with both numbers zero-padded to one width, for a reader that would rather look
-a tile up. The padding is what keeps the IDs: a grid with data in every tile is
-a dictionary, one term a document, and `mokuji build` numbers a dictionary's
-documents in term order (`SPEC.md` §5.3.4), where `r9c20` would come after
-`r32c13`.
+with both numbers zero-padded to one width, so that the terms sort as the tiles
+do, for a reader that would rather look a tile up.
 
 A tile's payload is its points, row by row from the south-west, each as the
-difference from left + up − upper-left (9990000 off the tile), zigzag varints,
-then base64: the readers hand payload back as text (see README.md). A tile with
-no data has no payload and no term.
+difference from left + up − upper-left (9990000 off the tile), as zigzag
+varints: bytes, which the readers return as stored (`payloadBytes`). A tile
+with no data has no payload and no term.
 
-The grid's numbers ride in `attrs` (`--meta`), as the vector demo's do, until
-the `grid-tiles` candidate in PROFILES.md is settled.
+The file is written here, with the Python writer, rather than by `mokuji build`,
+whose corpus is text. Its source is the grid, by hash, with where and when it
+was fetched from `<grid>.source` (../provenance.py). The grid's numbers ride in
+`attrs`, as the vector demo's do, until the `grid-tiles` candidate in
+PROFILES.md is settled.
 """
 
 import argparse
-import base64
 import gzip
+import hashlib
+import json
 import pathlib
 import struct
-import subprocess
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "python"))
+
+from mokuji import Builder, Metadata, Provenance, WriteOptions  # noqa: E402
+
 NODATA = 9990000
 
 
@@ -75,54 +79,64 @@ def encode(rows):
     return bytes(out)
 
 
+def source(path):
+    """The grid as a source: its hash, and where and when it was fetched, as
+    `<grid>.source` records them."""
+    sidecar = pathlib.Path(str(path) + ".source")
+    record = json.loads(sidecar.read_text(encoding="utf-8")) if sidecar.exists() else {}
+    return Provenance(
+        content_hash="sha2-256:" + hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest(),
+        uri=record.get("uri"),
+        retrieved=record.get("retrieved"),
+        modified=record.get("modified"),
+    )
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("grid", help="a japan-geoid-go .bin.gz")
     p.add_argument("out", help="the .mokuji to write")
     p.add_argument("--tile", type=int, default=64, help="points a side, before the overlap (default 64)")
     p.add_argument("--attribution", default="国土地理院", help="what to show alongside a value")
-    p.add_argument("--mokuji", default="mokuji", help="the mokuji command")
     a = p.parse_args()
 
     info, pts = load(a.grid)
     xn, yn, T = info["x-num"], info["y-num"], a.tile
     across, down = -(-xn // T), -(-yn // T)
     width = len(str(max(across, down) - 1))
-    # Kept beside the file: the build records the corpus as a source, by its
-    # path and hash, and `mokuji verify` reads it again.
-    corpus = pathlib.Path(a.out).with_suffix(".tsv")
-    if corpus == pathlib.Path(a.out):
-        p.error("the output would overwrite its own corpus; name it .mokuji")
-    kept = 0
-    with corpus.open("w", encoding="ascii") as f:
-        for r in range(down):
-            for c in range(across):
-                rows = [pts[y * xn + c * T : y * xn + min(c * T + T + 1, xn)] for y in range(r * T, min(r * T + T + 1, yn))]
-                if all(v == NODATA for row in rows for v in row):
-                    f.write("\t\n")  # a document with no term and no payload
-                    continue
-                kept += 1
-                f.write(f"r{r:0{width}}c{c:0{width}}\t{base64.b64encode(encode(rows)).decode()}\n")
+    options = WriteOptions(docs_per_payload_block=1, has_freqs=False)
+    builder = Builder(options)
+    kept = []
+    for r in range(down):
+        for c in range(across):
+            rows = [pts[y * xn + c * T : y * xn + min(c * T + T + 1, xn)] for y in range(r * T, min(r * T + T + 1, yn))]
+            if all(v == NODATA for row in rows for v in row):
+                builder.add_document(b"")  # a document with no term and no payload
+                continue
+            kept.append((f"r{r:0{width}}c{c:0{width}}", builder.add_document(encode(rows))))
+    for term, doc in kept:
+        builder.add_posting(term, doc)
 
-    provenance = subprocess.run(
-        [sys.executable, str(HERE.parent / "provenance.py"), "args", a.grid], capture_output=True, text=True, check=True
-    ).stdout.split()
-    meta = {
+    attrs = {
         "index": "grid-tiles",
         **{k: repr(float(v)) if isinstance(v, float) else str(v) for k, v in info.items()},
         "tile": str(T),
         "overlap": "1",
         "scale": "-4",
         "nodata": str(NODATA),
-        "encoding": "planar-zigzag-varint-base64",
+        "encoding": "planar-zigzag-varint",
     }
-    subprocess.run(
-        [a.mokuji, "build", str(corpus), a.out, "--docs-per-payload-block", "1", "--no-freqs", "--no-doc-lengths",
-         "--attribution", a.attribution, *provenance, *(x for k, v in meta.items() for x in ("--meta", f"{k}={v}"))],
-        check=True,
+    meta = Metadata(
+        sources=[source(a.grid)],
+        generator_name="demo/geoid/tiles.py",
+        generator_version="1",
+        generator_params={**options.params(), "tile": T},
+        attrs=attrs,
+        attribution=a.attribution,
     )
+    pathlib.Path(a.out).write_bytes(builder.finish(meta.encode()))
     size = pathlib.Path(a.out).stat().st_size
-    print(f"{a.out}: {xn} x {yn} points, {across} x {down} tiles of {T}, {kept} with data, {size:,} B", file=sys.stderr)
+    print(f"{a.out}: {xn} x {yn} points, {across} x {down} tiles of {T}, {len(kept)} with data, {size:,} B", file=sys.stderr)
 
 
 if __name__ == "__main__":

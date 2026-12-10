@@ -1,2 +1,3 @@
 grids/
+# Corpora an earlier tiles.py wrote for `mokuji build`; it writes none now.
 *.tsv

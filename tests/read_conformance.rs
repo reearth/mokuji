@@ -532,7 +532,6 @@ fn one_document_a_block(docs: u64) -> Vec<u8> {
 
 /// The same, with its payload offsets in chunks past `above` blocks.
 fn one_document_a_block_with(docs: u64, above: usize) -> Vec<u8> {
-    use mokuji::meta::{cbor_map, ContentHash, Generator, Meta, Source, Tokenizer, Value};
     use mokuji::write::{Builder, Options};
     let mut builder = Builder::new(Options {
         docs_per_payload_block: 1,
@@ -549,6 +548,13 @@ fn one_document_a_block_with(docs: u64, above: usize) -> Vec<u8> {
     for doc in 0..docs {
         builder.add_posting(b"all", doc, 1).unwrap();
     }
+    builder.finish(&identity_meta()).unwrap()
+}
+
+/// Metadata for a file built here: the `identity` tokenizer, and nothing a
+/// test asks about.
+fn identity_meta() -> Vec<u8> {
+    use mokuji::meta::{cbor_map, ContentHash, Generator, Meta, Source, Tokenizer, Value};
     let meta = Meta {
         generation: 1,
         sources: vec![Source {
@@ -569,7 +575,7 @@ fn one_document_a_block_with(docs: u64, above: usize) -> Vec<u8> {
         license: None,
         attribution: None,
     };
-    builder.finish(&meta.encode()).unwrap()
+    meta.encode()
 }
 
 #[test]
@@ -589,6 +595,67 @@ fn a_resident_set_past_the_opening_read_of_its_file_costs_one_read_more() {
     let reader = CountingReader::new(SliceReader::new(one_document_a_block(20_000)));
     block_on(Index::open(&reader)).unwrap();
     assert_eq!(reader.reads(), 2);
+}
+
+#[test]
+fn a_resident_dictionary_past_what_opening_read_costs_one_read_more() {
+    // The 290 KB file again: opening reads its first 16 KiB and then the rest
+    // of its offsets, and the dictionary lies past both, after the postings.
+    let bytes = one_document_a_block(20_000);
+    let plain = CountingReader::new(SliceReader::new(bytes.clone()));
+    block_on(Index::open(&plain)).unwrap();
+    let held = CountingReader::new(SliceReader::new(bytes));
+    let options = OpenOptions {
+        resident_dictionary: true,
+        ..OpenOptions::default()
+    };
+    block_on(Index::open_with(&held, options)).unwrap();
+    assert_eq!((plain.reads(), held.reads()), (2, 3));
+}
+
+#[test]
+fn opaque_payload_is_read_as_stored_and_integers_as_integers() {
+    use mokuji::read::Payload;
+    use mokuji::write::{Builder, Options, PayloadEncoding};
+    // Bytes that are not UTF-8, which the other readers' text would turn into
+    // replacement characters, and which their payloadBytes returns as stored.
+    let stored = [vec![0xff, 0x00, 0xc3], vec![0x80]];
+    let mut builder = Builder::new(Options::default()).unwrap();
+    for bytes in &stored {
+        builder.add_document(bytes.clone()).unwrap();
+    }
+    for (doc, term) in [b"a", b"b"].into_iter().enumerate() {
+        builder.add_posting(term, doc as u64, 1).unwrap();
+    }
+    let file = builder.finish(&identity_meta()).unwrap();
+    let index = block_on(Index::open(SliceReader::new(file))).unwrap();
+    let got = block_on(index.payload_span(&[1, 0])).unwrap();
+    assert_eq!(
+        got,
+        vec![
+            Payload::Opaque(stored[1].clone()),
+            Payload::Opaque(stored[0].clone())
+        ]
+    );
+    // Integers are integers, which the others refuse to read as bytes.
+    let mut ints = Builder::new(Options {
+        payload: PayloadEncoding::Ints {
+            values_per_doc: 1,
+            scale_exponent: 0,
+        },
+        ..Options::default()
+    })
+    .unwrap();
+    ints.add_document_values(&[7]).unwrap();
+    ints.add_posting(b"a", 0, 1).unwrap();
+    let numbers = block_on(Index::open(SliceReader::new(
+        ints.finish(&identity_meta()).unwrap(),
+    )))
+    .unwrap();
+    assert!(matches!(
+        block_on(numbers.read_payload(0)).unwrap(),
+        Payload::Ints { ref values, .. } if values == &[7]
+    ));
 }
 
 #[test]

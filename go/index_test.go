@@ -6,12 +6,15 @@ package mokuji
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -163,6 +166,128 @@ func TestAResidentSetPastTheOpeningReadOfItsFileCostsOneReadMore(t *testing.T) {
 	must(Open(context.Background(), source))
 	if source.reads != 2 {
 		t.Fatalf("%d reads", source.reads)
+	}
+}
+
+func TestALengthTheCallerExpectsSizesTheOpeningReadOfASourceThatCannotSayIt(t *testing.T) {
+	// A file of 25 KB, from a source that does not say its length, as a URL
+	// cannot before it answers: read whole at first, or 16 KiB of it when the
+	// caller says how long to expect it to be, as a manifest does.
+	data := oneDocumentABlock(t, 1_500)
+	unsized := must(Open(context.Background(), struct{ Source }{BytesSource(data)}))
+	expected := must(OpenWith(context.Background(), struct{ Source }{BytesSource(data)},
+		OpenOptions{ExpectedLength: int64(len(data))}))
+	if s := unsized.Stats(); s.Requests != 1 || s.Bytes != int64(len(data)) {
+		t.Fatalf("unsized: %+v", s)
+	}
+	if s := expected.Stats(); s.Requests != 1 || s.Bytes != 16*1024 {
+		t.Fatalf("expected: %+v", s)
+	}
+	// One shorter than a header is no length a file could have, and is
+	// ignored.
+	tiny := must(OpenWith(context.Background(), struct{ Source }{BytesSource(data)}, OpenOptions{ExpectedLength: 10}))
+	if s := tiny.Stats(); s.Requests != 1 || s.Bytes != int64(len(data)) {
+		t.Fatalf("tiny: %+v", s)
+	}
+}
+
+// oneSegment is a manifest of one segment, data, said to be length bytes.
+func oneSegment(data []byte, length int64) Manifest {
+	sum := sha256.Sum256(data)
+	return Manifest{MokujiManifest: "0.1", Generation: 1, Segments: []ManifestSegment{
+		{Path: "a.mokuji", ContentHash: "sha2-256:" + hex.EncodeToString(sum[:]), Length: length},
+	}}
+}
+
+func TestACollectionSizesAURLSegmentsOpeningReadToTheLengthItsManifestSays(t *testing.T) {
+	ctx := context.Background()
+	data := oneDocumentABlock(t, 1_500)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.mokuji"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.FileServer(http.Dir(dir)))
+	defer server.Close()
+	right := oneSegment(data, int64(len(data)))
+	collection := must(NewCollection(ctx, &right, server.URL+"/collection.json", nil))
+	defer func() { _ = collection.Close() }()
+	if s := collection.Segments[0].Stats(); s.Requests != 1 || s.Bytes != 16*1024 {
+		t.Fatalf("got %+v", s)
+	}
+	// The URL says its length in its answer, so a manifest that says another
+	// is caught all the same.
+	wrong := oneSegment(data, int64(len(data))-1)
+	if _, err := NewCollection(ctx, &wrong, server.URL+"/collection.json", nil); err == nil || !strings.Contains(err.Error(), "not the") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestACollectionChecksASourceThatCannotSayItsLengthAgainstItsManifest(t *testing.T) {
+	// Read whole, as without a manifest, so that a file longer than the
+	// manifest says reads short of what was asked and says its length.
+	ctx := context.Background()
+	data := oneDocumentABlock(t, 1_500)
+	options := &CollectionOptions{
+		SourceFor: func(context.Context, string) (Source, error) { return struct{ Source }{BytesSource(data)}, nil },
+	}
+	right := oneSegment(data, int64(len(data)))
+	collection := must(NewCollection(ctx, &right, "collection.json", options))
+	if s := collection.Segments[0].Stats(); s.Requests != 1 || s.Bytes != int64(len(data)) {
+		t.Fatalf("got %+v", s)
+	}
+	wrong := oneSegment(data, int64(len(data))-1)
+	if _, err := NewCollection(ctx, &wrong, "collection.json", options); err == nil || !strings.Contains(err.Error(), "not the") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestAResidentDictionaryPastWhatOpeningReadCostsOneReadMore(t *testing.T) {
+	// The 290 KB file again: opening reads its first 16 KiB and then the rest
+	// of its offsets, and the dictionary lies past both, after the postings.
+	data := oneDocumentABlock(t, 20_000)
+	plain := &countingSource{Source: BytesSource(data)}
+	must(Open(context.Background(), plain))
+	held := &countingSource{Source: BytesSource(data)}
+	must(OpenWith(context.Background(), held, OpenOptions{ResidentDictionary: true}))
+	if plain.reads != 2 || held.reads != 3 {
+		t.Fatalf("%d reads, and %d holding the dictionary", plain.reads, held.reads)
+	}
+}
+
+func TestPayloadBytesIsOpaquePayloadAsStoredWherePayloadSpanDecodesItAsText(t *testing.T) {
+	ctx := context.Background()
+	meta := must((&Metadata{TokenizerID: "identity"}).Encode())
+	// Bytes that are not UTF-8: text would turn them into replacement
+	// characters.
+	stored := [][]byte{{0xff, 0x00, 0xc3}, {0x80}}
+	b := must(NewBuilder(DefaultWriteOptions()))
+	for _, data := range stored {
+		must(b.AddDocument(data))
+	}
+	for doc, term := range []string{"a", "b"} {
+		if err := b.AddPosting([]byte(term), doc, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	index := must(Open(ctx, BytesSource(must(b.Finish(meta)))))
+	got := must(index.PayloadBytes(ctx, []int{1, 0}))
+	if !reflect.DeepEqual(got, [][]byte{stored[1], stored[0]}) {
+		t.Fatalf("got %v", got)
+	}
+	if text := must(index.PayloadSpan(ctx, []int{0}))[0]; !strings.Contains(text, "\ufffd") {
+		t.Fatalf("payload decoded as text kept bytes that are not UTF-8: %q", text)
+	}
+	// Integers are not bytes, and are refused rather than written out.
+	ints := DefaultWriteOptions()
+	ints.Payload = PayloadEncoding{Ints: true, ValuesPerDoc: 1}
+	nb := must(NewBuilder(ints))
+	must(nb.AddDocumentValues([]int64{7}))
+	if err := nb.AddPosting([]byte("a"), 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	numbers := must(Open(ctx, BytesSource(must(nb.Finish(meta)))))
+	if _, err := numbers.PayloadBytes(ctx, []int{0}); err == nil || !strings.Contains(err.Error(), "not opaque bytes") {
+		t.Fatalf("integers read as bytes: %v", err)
 	}
 }
 
