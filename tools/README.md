@@ -32,6 +32,57 @@ delta — and reports what each would cost per address after per-block deflate.
 python3 payload-encodings.py tokyo-dump.tsv
 ```
 
+## `grid-tiles.py`
+
+What a regular grid costs cut into tiles, each tile one independently
+compressed payload block, against the same grid compressed whole. It reads the
+geoid models [japan-geoid-go](https://github.com/eukarya-inc/japan-geoid-go)
+embeds from GSI's published grids, as `../demo/geoid/fetch-grids.sh` fetches
+them. Needs numpy.
+
+```sh
+python3 grid-tiles.py ../demo/geoid/grids/gsigeo2011_ver2_2.bin.gz \
+  ../demo/geoid/grids/JPGEO2024+Hrefconv2024.bin.gz ../demo/geoid/grids/JPGEO2024.bin.gz
+```
+
+Three ways to write a tile, every one deflated on its own, with tiles without
+data left out and 8 bytes of offset counted for each tile kept:
+
+- **planar**: each point the difference from left + up − upper-left inside the
+  tile, zigzag varints.
+- **overlap**: the same, on tiles one point wider and taller, so that they
+  overlap, as `demo/geoid` cuts them.
+- **demo**: those, as `demo/geoid` stores them: base64, in a codec 0 block.
+- **rowdelta**: a row a document, each value the difference from the row above,
+  as payload codec 1 writes it. Codec 1 holds one row length for the whole file,
+  so the narrower edge tiles would need padding, which is not counted.
+
+In thousands of bytes:
+
+| Grid | as published | whole, varints | 32, planar | 64, planar | 128, planar | 64, overlap | 64, demo | 64, rowdelta |
+|---|---|---|---|---|---|---|---|---|
+| ジオイド2011, land only | 295 | 207 | 221 | 209 | 205 | 215 | 232 | 278 |
+| ジオイド2024 + 基準面補正, land only | 396 | 275 | 290 | 274 | 270 | 283 | 306 | 374 |
+| ジオイド2024, sea included | 3,779 | 2,974 | 3,320 | 3,082 | 2,985 | 3,175 | 3,544 | 4,725 |
+
+Cutting a grid into tiles costs 5–12% at 32 points a side and up to 4% at 64.
+At 128 the cost is under 1%, or nothing on a land-only grid, where tiles of open
+sea are left out. A tile's first row and column are predicted from nothing, and
+that is all the tiling costs.
+
+What the published files lose is elsewhere. They store each residual as a fixed
+`int32` before gzip, and varints alone take 21–31% off.
+
+The demo's choices cost more than tiling does. At 64 points a side, the overlap
+adds 3% and base64 another 8–12%, which puts the tiles at 11–19% over the whole
+grid. The files
+`demo/geoid` builds are those payloads plus their dictionary and offsets. Even
+so, they are 6–20% smaller than the grids as published.
+
+Payload codec 1 costs more still: 1.33–1.66 times the whole grid at the sizes
+above, before any padding. It predicts each value only from the row above,
+where the planar prediction uses two directions.
+
 ## `importance-order`
 
 What `mokuji build --order-by` buys a reader and costs the file. It takes two

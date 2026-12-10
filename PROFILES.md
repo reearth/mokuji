@@ -299,3 +299,32 @@ records `index=ivf-pq`, `clusters`, `code-bytes` and `align` in `attrs`.
 
 Open: where the cluster boundaries are (the demo keeps their sizes beside the
 centroids), the layout of the application section, and the distance.
+
+### `grid-tiles`
+
+A regular grid of values, such as a geoid model, cut into square tiles. Each
+tile is a document and a payload block, so a value at a point costs one tile
+rather than the whole grid (`demo/geoid`, on GSI's grids as
+[japan-geoid-go](https://github.com/eukarya-inc/japan-geoid-go) embeds them).
+The tile and its document ID are arithmetic from the point, and the payload is
+read by that ID. The dictionary holds a term for each tile with data, which
+finds nothing a reader could not compute. Tiles overlap their neighbours by a
+row and a column, so a bilinear interpolation reads one tile wherever the point
+falls. For ジオイド2024 with the sea included, that is one range read of 4 to 7
+KB, against 3.78 MB for the whole grid. The demo records `index=grid-tiles`,
+`x-min`, `y-min`, `x-denom`, `y-denom`, `x-num`, `y-num`, `tile`, `overlap`,
+`scale`, `nodata` and `encoding` in `attrs`.
+
+A tile is predicted planar inside itself (left + up − upper-left), written as
+zigzag varints, and stored as opaque payload (codec 0). Against the grid
+compressed whole, that costs 5–12% at 32 points a side, up to 4% at 64, and
+under 1% from 128, where a land-only grid's tiles of open sea hold nothing
+(`tools/grid-tiles.py`). The overlap adds 3%. Payload codec 1 would cost 33–66%
+before padding: it predicts a row only from the row above, holds one row
+length for the whole file, and at most 255 values a document.
+
+Open: where the encoding inside a tile is written down. Opaque payload leaves
+it to the profile; a third payload codec would put it in the specification.
+Also open: base64, which the demo pays 8–12% for because the readers hand back
+payload as text; the parameters, as names and CBOR types; and how a reader
+interpolates.
