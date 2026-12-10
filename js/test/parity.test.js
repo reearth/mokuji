@@ -369,6 +369,14 @@ test("decodeCbor refuses what is cut short, and what claims more than it holds",
   assert.throws(() => decodeCbor(Uint8Array.of(0xbb, 0, 0, 0, 1, 0, 0, 0, 0)), MokujiError);
 });
 
+test("decodeCbor reads an unassigned simple value as null, never as an integer", () => {
+  // simple(16), undefined, simple(32) and simple(255) are null, as in the
+  // Python and Go readers; simple(16) in the two-byte form is not
+  // well-formed (RFC 8949 §3.3).
+  assert.deepEqual(decodeCbor(Uint8Array.of(0x84, 0xf0, 0xf7, 0xf8, 0x20, 0xf8, 0xff)), [null, null, null, null]);
+  assert.throws(() => decodeCbor(Uint8Array.of(0xf8, 0x10)), MokujiError);
+});
+
 /** A file of one document whose metadata section is `meta`, as given. */
 async function withMeta(meta) {
   const builder = new MokujiBuilder();

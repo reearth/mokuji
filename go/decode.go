@@ -248,7 +248,8 @@ type ByteString string
 //
 // Unsigned integers come back as uint64, negative ones as int64 (or *big.Int
 // below its range), byte strings as []byte, text as string, arrays as []any,
-// maps as map[any]any, floats as float64, and booleans and null as themselves.
+// maps as map[any]any, floats as float64, booleans as themselves, and null,
+// undefined and the other simple values as nil.
 // A map key that is a byte string becomes a ByteString, and one of a type that
 // cannot be a Go map key becomes its printed form.
 func decodeCBOR(data []byte, pos, depth int) (any, int, error) {
@@ -270,15 +271,20 @@ func decodeCBOR(data []byte, pos, depth int) (any, int, error) {
 			return false, pos, nil
 		case small == 21:
 			return true, pos, nil
-		case small == 22 || small == 23:
-			return nil, pos, nil
 		case small < 24:
-			return uint64(small), pos, nil
+			// null, undefined, and every simple value CBOR leaves unassigned
+			// come back as nil, so that none of them can pass for an integer.
+			return nil, pos, nil
 		case small == 24:
 			if pos >= len(data) {
 				return nil, 0, malformed("truncated metadata")
 			}
-			return uint64(data[pos]), pos + 1, nil
+			// A two-byte form of a value the one-byte form holds is not
+			// well-formed (RFC 8949 §3.3).
+			if data[pos] < 32 {
+				return nil, 0, malformed("metadata uses a CBOR simple value in a form it may not take")
+			}
+			return nil, pos + 1, nil
 		case small >= 25 && small <= 27:
 			size := 1 << (small - 24)
 			if pos+size > len(data) {

@@ -112,6 +112,16 @@ class MetadataTest(unittest.TestCase):
         with self.assertRaises(MokujiError):
             decode_cbor(bytes([0x01, 0x01]))
 
+    def test_decode_cbor_reads_an_unassigned_simple_value_as_none(self):
+        # simple(16), undefined, simple(32) and simple(255) are None, as in
+        # the TypeScript and Go readers, never an integer; simple(16) in the
+        # two-byte form is not well-formed (RFC 8949 §3.3).
+        self.assertEqual(
+            decode_cbor(b"\x84\xf0\xf7\xf8\x20\xf8\xff"), [None, None, None, None]
+        )
+        with self.assertRaises(MokujiError):
+            decode_cbor(b"\xf8\x10")
+
     def test_decode_cbor_refuses_what_runs_past_its_bytes(self):
         for hostile in (
             b"",

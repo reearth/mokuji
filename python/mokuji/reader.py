@@ -553,14 +553,18 @@ def _cbor(data, pos=0, depth=0):
             return False, pos
         if small == 21:
             return True, pos
-        if small in (22, 23):
-            return None, pos
+        # null, undefined, and every simple value CBOR leaves unassigned
+        # come back as None, so that none of them can pass for an integer.
         if small < 24:
-            return small, pos
+            return None, pos
         if small == 24:
             if pos >= len(data):
                 raise MokujiError("truncated metadata")
-            return data[pos], pos + 1
+            # A two-byte form of a value the one-byte form holds is not
+            # well-formed (RFC 8949 §3.3).
+            if data[pos] < 32:
+                raise MokujiError("metadata uses a CBOR simple value in a form it may not take")
+            return None, pos + 1
         formats = {25: (">e", 2), 26: (">f", 4), 27: (">d", 8)}
         if small not in formats:
             raise MokujiError("metadata uses an indefinite or reserved length")

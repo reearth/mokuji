@@ -300,6 +300,19 @@ func TestTheMetadataReadsAsItWasWritten(t *testing.T) {
 	}
 }
 
+func TestAnUnassignedSimpleValueIsNilNeverAnInteger(t *testing.T) {
+	// simple(16), undefined, simple(32) and simple(255) are nil, as in the
+	// TypeScript and Python readers; simple(16) in the two-byte form is not
+	// well-formed (RFC 8949 §3.3).
+	got := must(DecodeCBOR([]byte{0x84, 0xf0, 0xf7, 0xf8, 0x20, 0xf8, 0xff}))
+	if !reflect.DeepEqual(got, []any{nil, nil, nil, nil}) {
+		t.Fatalf("got %#v", got)
+	}
+	if _, err := DecodeCBOR([]byte{0xf8, 0x10}); err == nil {
+		t.Fatal("simple(16) in two bytes decoded")
+	}
+}
+
 func TestErrorsSayWhatWasRefused(t *testing.T) {
 	ctx := context.Background()
 	_, err := openFixture(t, "tiny").Search(ctx, "tokyo", Boost("population"))

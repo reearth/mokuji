@@ -292,10 +292,10 @@ const encoder = new TextEncoder();
 // CBOR for the metadata section (SPEC.md §6). Every type is decoded, since a
 // reader must tolerate keys it does not know, whatever they hold: integers of
 // both signs, byte and text strings, arrays, maps, tagged values (as the value
-// they tag), false, true, null, and floats. Unlike the Rust reader this does
-// not check that the encoding is canonical; a page wants to know where a file
-// came from, and checking that it was written correctly is `mokuji verify`'s
-// job.
+// they tag), false, true, null, the other simple values (as null), and
+// floats. Unlike the Rust reader this does not check that the encoding is
+// canonical; a page wants to know where a file came from, and checking that
+// it was written correctly is `mokuji verify`'s job.
 //
 // The section is untrusted (SPEC.md §8): every read is checked against the
 // bytes there are, and a declared length or count against what the rest of
@@ -317,10 +317,14 @@ function cbor(bytes: Uint8Array, pos = 0, depth = 0): [CborValue, number] {
     // Simple values and floats carry their value in the argument's bytes.
     if (small === 20) return [false, pos + 1];
     if (small === 21) return [true, pos + 1];
-    if (small === 22 || small === 23) return [null, pos + 1];
+    // null, undefined, and every simple value CBOR leaves unassigned come
+    // back as null, so that none of them can pass for an integer.
     if (small < 24) return [null, pos + 1];
     if (small === 24) {
       need(2);
+      // A two-byte form of a value the one-byte form holds is not
+      // well-formed (RFC 8949 §3.3).
+      if (bytes[pos + 1]! < 32) throw new MokujiError("metadata uses a CBOR simple value in a form it may not take");
       return [null, pos + 2];
     }
     if (small === 25) {
