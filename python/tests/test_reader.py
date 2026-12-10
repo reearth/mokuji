@@ -211,6 +211,19 @@ class Reads(unittest.TestCase):
         self.assertEqual(index.payload_span([6, 900_001]), ["6", "900001"])
         self.assertEqual(source.reads, 2)
 
+    def test_offsets_in_chunks_held_from_open_cost_one_read_and_none_a_query(self):
+        # The same file, its chunks read when opening: one read more, however
+        # many chunks, and then a query reads only its blocks.
+        source = CountingSource(one_document_a_block(1_200_000, WriteOptions().chunk_payload_offsets_above))
+        index = MokujiIndex.open(source, resident_payload_offsets=True)
+        index.coalesce = False
+        self.assertEqual(source.reads, 2)
+        source.reads = 0
+        self.assertEqual(
+            index.payload_span([5, 16_000, 900_000, 1_199_999]), ["5", "16000", "900000", "1199999"]
+        )
+        self.assertEqual(source.reads, 4)
+
     def test_rejects_payload_offsets_both_resident_and_in_chunks(self):
         # No conformance fixture has both forms (SPEC.md §5.5.1a), so one is
         # made: `tiny-chunked`'s document lengths, 0x0032, renamed 0x0031,

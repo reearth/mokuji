@@ -15,6 +15,7 @@ fn load(name: &str) -> Vec<u8> {
 
 const UNCOALESCED: OpenOptions = OpenOptions {
     resident_dictionary: false,
+    resident_payload_offsets: false,
     coalesce: false,
 };
 

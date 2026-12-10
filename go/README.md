@@ -204,7 +204,9 @@ postal.Lookup(ctx, "1000005", 10)
 
 `OpenWith` with `OpenOptions{ResidentDictionary: true}` holds the whole term
 dictionary: one more request at open and its stored size in memory, and then
-a term lookup costs no request at all.
+a term lookup costs no request at all. `ResidentPayloadOffsets: true` does
+the same for a file whose payload offsets are in chunks (SPEC.md §5.5.1a):
+every chunk at one more request at open, and then a query reads no chunk.
 
 ### Reading from something else
 

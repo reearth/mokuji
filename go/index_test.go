@@ -193,6 +193,23 @@ func TestOffsetsInChunksCostNothingAtOpenAndAReadAChunk(t *testing.T) {
 	}
 }
 
+func TestOffsetsInChunksHeldFromOpenCostOneReadAndNoneAQuery(t *testing.T) {
+	// The same file, its chunks read at open: one read more, however many
+	// chunks, and then a query reads only its blocks.
+	ctx := context.Background()
+	source := &countingSource{Source: BytesSource(oneDocumentABlockWith(t, 1_200_000, DefaultWriteOptions().PayloadOffsetChunks))}
+	index := must(OpenWith(ctx, source, OpenOptions{ResidentPayloadOffsets: true}))
+	if source.reads != 2 {
+		t.Fatalf("%d reads to open", source.reads)
+	}
+	index.Coalesce = false
+	source.reads = 0
+	got := must(index.PayloadSpan(ctx, []int{5, 16_000, 900_000, 1_199_999}))
+	if source.reads != 4 || !slices.Equal(got, []string{"5", "16000", "900000", "1199999"}) {
+		t.Fatalf("%q in %d reads", got, source.reads)
+	}
+}
+
 func TestReadsADeflatedFile(t *testing.T) {
 	// The fixtures the other implementations reproduce byte for byte are
 	// stored raw, so without this decompression is never exercised.

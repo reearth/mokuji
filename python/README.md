@@ -206,6 +206,10 @@ a term lookup costs no read at all (SPEC.md §4.2):
 index = MokujiIndex.open(BytesSource(data), resident_dictionary=True)
 ```
 
+`resident_payload_offsets=True` does the same for a file whose payload offsets
+are in chunks (SPEC.md §5.5.1a): every chunk at one more read when opening,
+and then a query reads no chunk.
+
 ### Reading from something else
 
 Give `open` any object with `read(offset, length)` returning the bytes — an

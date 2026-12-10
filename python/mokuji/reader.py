@@ -767,7 +767,7 @@ class MokujiIndex:
         return section
 
     @classmethod
-    def open(cls, source, *, resident_dictionary=False):
+    def open(cls, source, *, resident_dictionary=False, resident_payload_offsets=False):
         """Opens `source` and reads its resident set, in one request when the
         file is laid out as SPEC.md §5 recommends.
 
@@ -776,6 +776,10 @@ class MokujiIndex:
         cost no read at all: each block is decompressed from what is held
         (SPEC.md §4.2). Which to choose is a deployment question, not one the
         format answers.
+
+        `resident_payload_offsets`, in a file whose payload offsets are in
+        chunks (SPEC.md §5.5.1a), reads every chunk now, in one more read, and
+        holds them: a query then costs what it would with resident offsets.
         """
         index = cls(source)
         try:
@@ -785,6 +789,8 @@ class MokujiIndex:
                 if section.length > 0xFFFFFFFF:
                     raise MokujiError("the term dictionary is too large to hold")
                 index._term_blocks = (section.offset, index._read_exact(section.offset, section.length))
+            if resident_payload_offsets and index._offset_chunks is not None and index._offset_chunks.count:
+                index._hold_all_chunks()
         except BaseException:
             index.close()
             raise
@@ -1068,6 +1074,25 @@ class MokujiIndex:
             after = chunks.held.get(c + 1)
             if (before is not None and before[-1] != starts[0]) or (after is not None and after[0] != starts[-1]):
                 raise MokujiError("payload offset chunks are not contiguous")
+            chunks.held[c] = starts
+
+    def _hold_all_chunks(self):
+        """Reads the whole chunks section in one request and holds every
+        chunk, each beginning where the one before it ends (SPEC.md §5.5.1a);
+        `decode` checks the first and the last against the payload."""
+        chunks = self._offset_chunks
+        section = self._section(PAYLOAD_OFFSET_CHUNKS)
+        if section.length > 0xFFFFFFFF:
+            raise MokujiError("the payload offset chunks are too large to hold")
+        data = self._read_exact(section.offset, section.length)
+        end = None
+        for c in range(chunks.count):
+            start, length = self._offset_pair(self.payload_offsets, 16, c, PAYLOAD_OFFSET_CHUNKS)
+            at = start - section.offset
+            starts = chunks.decode(c, self._unit(data[at : at + length], section.codec))
+            if end is not None and starts[0] != end:
+                raise MokujiError("payload offset chunks are not contiguous")
+            end = starts[-1]
             chunks.held[c] = starts
 
     def _block_runs(self, ordinals, locate):

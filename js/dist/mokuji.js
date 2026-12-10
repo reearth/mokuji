@@ -809,6 +809,26 @@ export class MokujiIndex {
                 throw new MokujiError("the term dictionary is too large to hold");
             index.heldTermBlocks = { offset: section.offset, bytes: await index.read(section.offset, section.length) };
         }
+        if (options.residentPayloadOffsets && index.offsetChunks && index.offsetChunks.count > 0) {
+            const chunks = index.offsetChunks;
+            const section = index.section(SECTION.PAYLOAD_OFFSET_CHUNKS);
+            if (section.length > 0xffffffff)
+                throw new MokujiError("the payload offset chunks are too large to hold");
+            const bytes = await index.read(section.offset, section.length);
+            // Each chunk begins where the one before it ends, the first where the
+            // payload does (SPEC.md §5.5.1a); `decode` checks the ends.
+            let end;
+            for (let c = 0; c < chunks.count; c++) {
+                const [start, length] = index.offsetPair(index.payloadOffsets, 16, c, SECTION.PAYLOAD_OFFSET_CHUNKS);
+                const unit = bytes.subarray(start - section.offset, start - section.offset + length);
+                const starts = chunks.decode(c, await index.unit(unit, chunks.codec));
+                if (end !== undefined && starts[0] !== end) {
+                    throw new MokujiError("payload offset chunks are not contiguous");
+                }
+                end = starts[starts.length - 1];
+                chunks.held.set(c, starts);
+            }
+        }
         return index;
     }
     /** Where block `i` of section `id` is, from that section's offsets, which

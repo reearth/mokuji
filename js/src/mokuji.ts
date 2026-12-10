@@ -100,6 +100,11 @@ export interface OpenOptions {
    * dictionary's stored size in memory, and no read for a term lookup after
    * (SPEC.md §4.2). */
   residentDictionary?: boolean;
+  /** In a file whose payload offsets are in chunks (SPEC.md §5.5.1a), read
+   * every chunk when opening, in one read, and hold them: a query then costs
+   * what it would with resident offsets. Nothing to do in a file whose
+   * offsets are resident. */
+  residentPayloadOffsets?: boolean;
   /** What fetches a URL in place of the global `fetch`: to add headers or
    * credentials, or to stand in for a server in a test. */
   fetch?: typeof fetch;
@@ -994,6 +999,25 @@ export class MokujiIndex {
       // As the Rust reader bounds it: one read, of a length a range read can ask for.
       if (section.length > 0xffffffff) throw new MokujiError("the term dictionary is too large to hold");
       index.heldTermBlocks = { offset: section.offset, bytes: await index.read(section.offset, section.length) };
+    }
+    if (options.residentPayloadOffsets && index.offsetChunks && index.offsetChunks.count > 0) {
+      const chunks = index.offsetChunks;
+      const section = index.section(SECTION.PAYLOAD_OFFSET_CHUNKS);
+      if (section.length > 0xffffffff) throw new MokujiError("the payload offset chunks are too large to hold");
+      const bytes = await index.read(section.offset, section.length);
+      // Each chunk begins where the one before it ends, the first where the
+      // payload does (SPEC.md §5.5.1a); `decode` checks the ends.
+      let end: number | undefined;
+      for (let c = 0; c < chunks.count; c++) {
+        const [start, length] = index.offsetPair(index.payloadOffsets!, 16, c, SECTION.PAYLOAD_OFFSET_CHUNKS);
+        const unit = bytes.subarray(start - section.offset, start - section.offset + length);
+        const starts = chunks.decode(c, await index.unit(unit, chunks.codec));
+        if (end !== undefined && starts[0] !== end) {
+          throw new MokujiError("payload offset chunks are not contiguous");
+        }
+        end = starts[starts.length - 1];
+        chunks.held.set(c, starts);
+      }
     }
     return index;
   }

@@ -173,7 +173,18 @@ fn survives_damage_to_payload_offsets_in_chunks() {
         for delta in [1u8, 0x80, 0xff] {
             let mut bytes = original.clone();
             bytes[at] = bytes[at].wrapping_add(delta);
-            exercise(bytes);
+            exercise(bytes.clone());
+            // And with every chunk read at open, which decodes them there.
+            let reader = SliceReader::new(bytes);
+            if let Ok(index) = block_on(Index::open_with(
+                &reader,
+                OpenOptions {
+                    resident_payload_offsets: true,
+                    ..OpenOptions::default()
+                },
+            )) {
+                let _ = block_on(index.payload_span(&[0, 1, 2, 3]));
+            }
         }
     }
     for len in 0..original.len() {

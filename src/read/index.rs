@@ -214,12 +214,22 @@ pub struct OpenOptions {
     /// conformance tests turn it off to check the count the cases state,
     /// block by block.
     pub coalesce: bool,
+    /// In a file whose payload offsets are in chunks (`SPEC.md` §5.5.1a),
+    /// read every chunk at open, in one read, and hold them.
+    ///
+    /// Costs a read at open of the chunks as stored, compactly coded — a
+    /// fraction of the 8 bytes a block resident offsets cost to read — and
+    /// memory as resident offsets would, since each chunk is held decoded; a
+    /// query then costs what it would with resident offsets. Nothing to do in
+    /// a file whose offsets are resident.
+    pub resident_payload_offsets: bool,
 }
 
 impl Default for OpenOptions {
     fn default() -> Self {
         OpenOptions {
             resident_dictionary: false,
+            resident_payload_offsets: false,
             coalesce: true,
         }
     }
@@ -466,6 +476,24 @@ impl<R: RangeReader> Index<R> {
         } else {
             None
         };
+
+        // After the dictionary, as the other readers do, so that both options
+        // read in the same order everywhere. A file of no blocks has no
+        // chunks, and nothing to read.
+        if let Some(chunks) = offset_chunks
+            .as_ref()
+            .filter(|c| options.resident_payload_offsets && c.count > 0)
+        {
+            let section = find(&sections, SectionId::PAYLOAD_OFFSET_CHUNKS)?;
+            let len = u32::try_from(section.length).map_err(|_| Error::Malformed {
+                detail: "the payload offset chunks are too large to hold",
+            })?;
+            // A read of its own even when the opening read reached it: the
+            // writers put the chunks after the payload, so it seldom does, and
+            // every reader counts the same.
+            let bytes = reader.read_range(section.offset, len).await?;
+            chunks.hold_all(&payload_offsets, &bytes)?;
+        }
 
         Ok(Index {
             header,
@@ -1371,6 +1399,30 @@ impl OffsetChunks {
             payload: (payload.offset, payload.offset + payload.length),
             held: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    /// Decodes and holds every chunk, from the whole chunks section as
+    /// stored. The first begins the payload and each the next, which
+    /// [`OffsetChunks::decode`] and this check between them.
+    fn hold_all(&self, index: &[u8], section: &[u8]) -> Result<()> {
+        let mut held = self.held.lock().expect("never poisoned");
+        let mut end = self.payload.0;
+        for c in 0..self.count {
+            let (start, len) = bounds(index, 16, c as usize)?;
+            let at = (start - self.section.0) as usize;
+            let unit = section.get(at..at + len as usize).ok_or(Error::Malformed {
+                detail: "a payload offset chunk lies outside its section",
+            })?;
+            let starts = self.decode(c, &decode_unit(self.codec, unit.to_vec())?)?;
+            if starts[0] != end {
+                return Err(Error::Malformed {
+                    detail: "payload offset chunks are not contiguous",
+                });
+            }
+            end = *starts.last().expect("a start and an end at least");
+            held.insert(c, starts);
+        }
+        Ok(())
     }
 
     /// Decodes chunk `c` to where each of its blocks starts, then where the

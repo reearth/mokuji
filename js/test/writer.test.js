@@ -369,3 +369,15 @@ test("offsets in chunks cost megabytes nothing at open, and a read a chunk", asy
   assert.deepEqual(await index.payloadSpan([6, 900_001]), ["6", "900001"]);
   assert.equal(index.stats.requests, 2);
 });
+
+test("offsets in chunks held from open cost one read, and none a query", async () => {
+  // The same file, its chunks read when opening: one read more, however many
+  // chunks, and then a query reads only its blocks.
+  const bytes = await oneDocumentABlock(1_200_000, {});
+  const index = await MokujiIndex.open(bytesSource(bytes), { residentPayloadOffsets: true });
+  assert.equal(index.stats.requests, 2);
+  index.coalesce = false;
+  index.resetStats();
+  assert.deepEqual(await index.payloadSpan([5, 16_000, 900_000, 1_199_999]), ["5", "16000", "900000", "1199999"]);
+  assert.equal(index.stats.requests, 4);
+});

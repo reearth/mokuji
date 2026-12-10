@@ -110,6 +110,7 @@ fn load(fixture: &str) -> Vec<u8> {
 /// Block by block: the counts the cases state assume a request per block.
 const UNCOALESCED: OpenOptions = OpenOptions {
     resident_dictionary: false,
+    resident_payload_offsets: false,
     coalesce: false,
 };
 
@@ -575,6 +576,39 @@ fn offsets_in_chunks_cost_megabytes_nothing_at_open_and_a_read_a_chunk() {
     reader.reset();
     block_on(index.payload_span(&[6, 900_001])).unwrap();
     assert_eq!(reader.reads(), 2);
+}
+
+#[test]
+fn offsets_in_chunks_held_from_open_cost_one_read_and_none_per_query() {
+    // The same file, its chunks read at open: one read more than opening,
+    // however many chunks, and then a query reads only its blocks, as with
+    // resident offsets.
+    let reader = CountingReader::new(SliceReader::new(one_document_a_block_with(
+        1_200_000,
+        mokuji::write::Options::default().chunk_payload_offsets_above,
+    )));
+    let index = block_on(Index::open_with(
+        &reader,
+        OpenOptions {
+            coalesce: false,
+            resident_payload_offsets: true,
+            ..OpenOptions::default()
+        },
+    ))
+    .unwrap();
+    assert_eq!(reader.reads(), 2);
+
+    reader.reset();
+    let got = block_on(index.payload_span(&[5, 16_000, 900_000, 1_199_999])).unwrap();
+    assert_eq!(reader.reads(), 4);
+    let text = |p: &mokuji::read::Payload| match p {
+        mokuji::read::Payload::Opaque(bytes) => String::from_utf8(bytes.clone()).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        got.iter().map(text).collect::<Vec<_>>(),
+        ["5", "16000", "900000", "1199999"]
+    );
 }
 
 #[test]

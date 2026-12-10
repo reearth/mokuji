@@ -33,6 +33,11 @@ export interface OpenOptions {
      * dictionary's stored size in memory, and no read for a term lookup after
      * (SPEC.md §4.2). */
     residentDictionary?: boolean;
+    /** In a file whose payload offsets are in chunks (SPEC.md §5.5.1a), read
+     * every chunk when opening, in one read, and hold them: a query then costs
+     * what it would with resident offsets. Nothing to do in a file whose
+     * offsets are resident. */
+    residentPayloadOffsets?: boolean;
     /** What fetches a URL in place of the global `fetch`: to add headers or
      * credentials, or to stand in for a server in a test. */
     fetch?: typeof fetch;

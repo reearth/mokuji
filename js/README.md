@@ -203,7 +203,9 @@ const index = await MokujiIndex.open(input.files[0]);
 
 `open` takes options. `residentDictionary` holds the whole term dictionary,
 compressed, at one more read when opening, after which looking a term up
-costs no read. `fetch` stands in for the global one, for headers, credentials
+costs no read. `residentPayloadOffsets`, in a file whose payload offsets are
+in chunks, reads every chunk at one more read when opening, after which a
+query reads no chunk. `fetch` stands in for the global one, for headers, credentials
 or a test; `MokujiCollection.open` takes it too.
 
 ```ts

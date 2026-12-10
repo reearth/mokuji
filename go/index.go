@@ -258,6 +258,11 @@ type OpenOptions struct {
 	// dictionary's stored size in memory; a term lookup then costs no
 	// request at all.
 	ResidentDictionary bool
+	// In a file whose payload offsets are in chunks (SPEC.md §5.5.1a), read
+	// every chunk at open, in one more request, and hold them: a query then
+	// costs what it would with resident offsets. Nothing to do in a file
+	// whose offsets are resident.
+	ResidentPayloadOffsets bool
 }
 
 // OpenWith is Open, holding what options say.
@@ -278,6 +283,11 @@ func OpenWith(ctx context.Context, src Source, options OpenOptions) (*Index, err
 			return nil, err
 		}
 		ix.termBlocks, ix.residentTerms = data, true
+	}
+	if options.ResidentPayloadOffsets && ix.offsetChunks != nil && ix.offsetChunks.count > 0 {
+		if err := ix.holdAllChunks(ctx); err != nil {
+			return nil, err
+		}
 	}
 	return ix, nil
 }
@@ -1008,6 +1018,47 @@ func (ix *Index) newOffsetChunks(index []byte) (*offsetChunks, error) {
 		payloadEnd:   payload.Offset + payload.Length,
 		held:         map[int][]uint64{},
 	}, nil
+}
+
+// holdAllChunks reads the whole chunks section in one request and holds
+// every chunk, each beginning where the one before it ends (SPEC.md
+// §5.5.1a); decode checks the first and the last against the payload.
+func (ix *Index) holdAllChunks(ctx context.Context) error {
+	chunks := ix.offsetChunks
+	s := ix.Sections[SectionPayloadOffsetChunks]
+	if s.Length > math.MaxUint32 {
+		return malformed("the payload offset chunks are too large to hold")
+	}
+	data, err := ix.readExact(ctx, s.Offset, s.Length)
+	if err != nil {
+		return err
+	}
+	held := make(map[int][]uint64)
+	var end uint64
+	for c := 0; c < chunks.count; c++ {
+		start, length, err := ix.offsetPair(ix.payloadOffsets, 16, c, SectionPayloadOffsetChunks)
+		if err != nil {
+			return err
+		}
+		at := start - s.Offset
+		raw, err := unit(data[at:at+length], chunks.codec)
+		if err != nil {
+			return err
+		}
+		starts, err := chunks.decode(c, ix.payloadBlocks, raw)
+		if err != nil {
+			return err
+		}
+		if c > 0 && starts[0] != end {
+			return malformed("payload offset chunks are not contiguous")
+		}
+		end = starts[len(starts)-1]
+		held[c] = starts
+	}
+	chunks.mu.Lock()
+	chunks.held = held
+	chunks.mu.Unlock()
+	return nil
 }
 
 // holdChunks reads the chunks of payload offsets that place these blocks and
