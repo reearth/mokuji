@@ -1,19 +1,20 @@
 import { MokujiIndex } from "../mokuji.js";
 import type { OpenOptions } from "../mokuji.js";
 import type { GraphParams, LonLat } from "./profile.js";
+import { Lists } from "./states.js";
 /** One cell, as read. @internal */
 export interface Cell {
     level: number;
     /** `n` as written: `vertexWidth` numbers a vertex, longitude and latitude first. */
-    n: number[];
+    n: Float64Array;
     /** `e` as written: `edgeWidth` numbers an edge. */
-    e: number[];
+    e: Float64Array;
     /** A vertex's place → the offsets in `e` of the edges leaving it. */
-    out: Map<number, number[]>;
+    out: Lists;
     /** A vertex's place → its keys at the other levels. */
-    up: Map<number, number[]>;
+    up: Lists;
     r: number[];
-    /** The whole payload, the application's keys included. */
+    /** The payload's keys but the profile's (`n`, `e`, `u`, `r`): the application's. */
     payload: Readonly<Record<string, unknown>>;
 }
 /** A vertex as a search reads it, for the application's rules. */
@@ -49,8 +50,9 @@ export interface Step {
     numbers: number[];
     /** Where the edge's numbers start in its cell's `e`; -1 for a change of level. */
     index: number;
-    /** The payload of the cell the edge is in: `from`'s, but for a hierarchy's
-     * edge down, which is kept with the vertex it goes to. */
+    /** The application's keys in the payload of the cell the edge is in:
+     * `from`'s, but for a hierarchy's edge down, which is kept with the vertex
+     * it goes to. */
     cell: Readonly<Record<string, unknown>>;
 }
 /** Rules an application adds to a search, such as turns a car may not
@@ -124,13 +126,6 @@ export interface Route {
     cellsRead: number;
     /** Rounds of payload reads for this graph so far. */
     rounds: number;
-}
-/** A binary heap of [priority, …], least first. @internal */
-export declare class Heap<T extends [number, ...unknown[]]> {
-    private items;
-    get size(): number;
-    push(item: T): void;
-    pop(): T;
 }
 /** A road network in a graph-cells file, and the cells of it read so far. */
 export declare class RoutingGraph {

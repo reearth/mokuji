@@ -4,47 +4,7 @@
 import { MokujiIndex } from "../mokuji.js";
 import { cellsAround } from "../query.js";
 import { RoutingError, metres, paramsOf } from "./profile.js";
-/** A binary heap of [priority, …], least first. @internal */
-export class Heap {
-    items = [];
-    get size() {
-        return this.items.length;
-    }
-    push(item) {
-        const a = this.items;
-        a.push(item);
-        let i = a.length - 1;
-        while (i > 0) {
-            const parent = (i - 1) >> 1;
-            if (a[parent][0] <= item[0])
-                break;
-            a[i] = a[parent];
-            i = parent;
-        }
-        a[i] = item;
-    }
-    pop() {
-        const a = this.items;
-        const top = a[0];
-        const last = a.pop();
-        if (a.length) {
-            let i = 0;
-            for (;;) {
-                const l = 2 * i + 1;
-                if (l >= a.length)
-                    break;
-                const r = l + 1;
-                const c = r < a.length && a[r][0] < a[l][0] ? r : l;
-                if (a[c][0] >= last[0])
-                    break;
-                a[i] = a[c];
-                i = c;
-            }
-            a[i] = last;
-        }
-        return top;
-    }
-}
+import { Lists, StateHeap, States } from "./states.js";
 const isInts = (value) => Array.isArray(value) && value.every((x) => Number.isSafeInteger(x));
 /** A road network in a graph-cells file, and the cells of it read so far. */
 export class RoutingGraph {
@@ -121,7 +81,7 @@ export class RoutingGraph {
         }
         if (value === null || typeof value !== "object" || Array.isArray(value))
             refuse("not an object");
-        const { n, e, u, r } = value;
+        const { n, e, u, r, ...payload } = value;
         if (!isInts(n) || n.length % vertexWidth)
             refuse("n");
         if (!isInts(e) || e.length % edgeWidth)
@@ -137,25 +97,34 @@ export class RoutingGraph {
             const d = Math.floor(key / this.unit);
             return key >= 0 && d < this.index.numDocs ? d : -1;
         };
-        const out = new Map();
-        for (let j = 0; j < e.length; j += edgeWidth) {
-            const from = e[j];
-            const to = docOf(e[j + 1]);
-            if (from < 0 || from >= vertices || to < 0 || this.levelOf(to) !== level || e[j + 2] < 0)
+        const es = e;
+        for (let j = 0; j < es.length; j += edgeWidth) {
+            const from = es[j];
+            const to = docOf(es[j + 1]);
+            if (from < 0 || from >= vertices || to < 0 || this.levelOf(to) !== level || es[j + 2] < 0)
                 refuse("e");
-            (out.get(from) ?? out.set(from, []).get(from)).push(j);
         }
-        const up = new Map();
-        for (let j = 0; j < u.length; j += 2) {
-            const at = u[j];
-            const other = docOf(u[j + 1]);
+        const us = u;
+        for (let j = 0; j < us.length; j += 2) {
+            const at = us[j];
+            const other = docOf(us[j + 1]);
             if (at < 0 || at >= vertices || other < 0 || this.levelOf(other) === level)
                 refuse("u");
-            (up.get(at) ?? up.set(at, []).get(at)).push(u[j + 1]);
         }
         if (r.some((d) => d < 0 || d >= this.index.numDocs || this.levelOf(d) !== level))
             refuse("r");
-        return { level, n: n, e: e, out, up, r: r, payload: value };
+        // In typed arrays, and the payload without the profile's keys: a long
+        // drive reads thousands of cells, which as parsed would hold several
+        // times as much.
+        return {
+            level,
+            n: Float64Array.from(n),
+            e: Float64Array.from(es),
+            out: Lists.of(vertices, es.length / edgeWidth, (i) => es[i * edgeWidth], (i) => i * edgeWidth),
+            up: Lists.of(vertices, us.length / 2, (i) => us[i * 2], (i) => us[i * 2 + 1]),
+            r: r,
+            payload,
+        };
     }
     /** A vertex of a cell read, for the application's rules. @internal */
     vertex(key) {
@@ -168,7 +137,7 @@ export class RoutingGraph {
             keys: [key, ...(cell.up.get(place) ?? [])],
             level: cell.level,
             point: this.point(key),
-            numbers: cell.n.slice(place * w, (place + 1) * w),
+            numbers: Array.from(cell.n.subarray(place * w, (place + 1) * w)),
             payload: cell.payload,
             place,
         };
@@ -244,65 +213,54 @@ export class RoutingGraph {
         // The goal is reached at any of its keys.
         const goalCell = this.cells.get(Math.floor(b.key / this.unit));
         const goalKeys = new Set([b.key, ...(goalCell.up.get(b.key % this.unit) ?? [])]);
-        // A state is a key, or with rules a key and the application's state, by
-        // an id: the key itself without rules, so that they cost nothing then.
+        // A state is a key, or with rules a key and the application's state,
+        // numbered as met; what is kept of each is in typed arrays (states.ts),
+        // so that a long route fits in a Worker's memory.
         const rules = options.rules;
-        const statesById = new Map();
-        const idOf = (key, state) => {
-            if (!rules)
-                return key;
-            const id = `${key}|${rules.id(state)}`;
-            if (!statesById.has(id))
-                statesById.set(id, { key, state });
-            return id;
-        };
-        const keyOf = (id) => (rules ? statesById.get(id).key : id);
-        const stateOf = (id) => (rules ? statesById.get(id).state : undefined);
-        const start = idOf(a.key, rules?.start(this.vertex(a.key)));
-        const best = new Map([[start, 0]]);
-        // The state before each, and the edge taken to it: its cell's document
-        // and where it is in `e` (-1 for a change of level), told as a RouteEdge
-        // only for the route found.
-        const prev = new Map();
-        const heap = new Heap();
-        heap.push([bound(this.point(a.key)), 0, start]);
-        let found = null;
+        const states = new States(!!rules);
+        const startState = rules?.start(this.vertex(a.key));
+        const start = states.make(a.key, startState, rules ? rules.id(startState) : undefined);
+        states.best[start] = 0;
+        const heap = new StateHeap();
+        heap.push(bound(this.point(a.key)), 0, start);
+        let found = -1;
         let reason = "not connected";
+        const ew = this.params.edgeWidth;
         while (heap.size) {
-            const [, g, id] = heap.pop();
-            if (g > best.get(id))
+            const [g, s] = heap.pop();
+            if (g > states.best[s])
                 continue;
-            const key = keyOf(id);
+            const key = states.key[s];
             if (goalKeys.has(key)) {
-                found = id;
+                found = s;
                 break;
             }
-            const cell = this.cells.get(Math.floor(key / this.unit));
+            const doc = Math.floor(key / this.unit);
+            const cell = this.cells.get(doc);
             const i = key % this.unit;
             const p = this.point(key);
             // Down to a finer level only where that level is followed; the level is
             // the key's document's, known without reading its cell.
-            const moves = (cell.up.get(i) ?? [])
-                .filter((next) => {
+            const moves = [];
+            for (const next of cell.up.get(i) ?? []) {
                 const level = this.levelOf(Math.floor(next / this.unit));
-                return level < cell.level || near(p, level);
-            })
-                .map((next) => ({ next, cost: 0, kind: "level", index: -1 }));
+                if (level < cell.level || near(p, level))
+                    moves.push({ next, cost: 0, kind: "level", index: -1 });
+            }
             if (near(p, cell.level)) {
                 for (const j of cell.out.get(i) ?? [])
                     moves.push({ next: cell.e[j + 1], cost: cell.e[j + 2], kind: "edge", index: j });
             }
             // Each move as a state, past the application's rules.
-            const ew = this.params.edgeWidth;
             let from;
             const steps = [];
             for (const m of moves) {
                 let cost = m.cost;
-                let state;
+                let ns;
                 if (rules) {
                     from ??= this.vertex(key);
-                    const numbers = m.index < 0 ? [] : cell.e.slice(m.index, m.index + ew);
-                    const r = rules.step(stateOf(id), { from, to: m.next, kind: m.kind, cost, numbers, index: m.index, cell: cell.payload });
+                    const numbers = m.index < 0 ? [] : Array.from(cell.e.subarray(m.index, m.index + ew));
+                    const r = rules.step(states.state(s), { from, to: m.next, kind: m.kind, cost, numbers, index: m.index, cell: cell.payload });
                     if (!r)
                         continue;
                     if (r.cost !== undefined) {
@@ -310,14 +268,19 @@ export class RoutingGraph {
                             throw new RangeError(`a rule made a step cost ${r.cost}, less than its ${cost}`);
                         cost = r.cost;
                     }
-                    state = r.state;
+                    const id = rules.id(r.state);
+                    const known = states.find(m.next, id);
+                    if (known >= 0 && g + cost >= states.best[known])
+                        continue;
+                    ns = known >= 0 ? known : states.add(m.next, r.state, id);
                 }
-                const nid = rules ? `${m.next}|${rules.id(state)}` : m.next;
-                if (g + cost >= (best.get(nid) ?? Infinity))
-                    continue;
-                if (rules && !statesById.has(nid))
-                    statesById.set(nid, { key: m.next, state });
-                steps.push({ next: m.next, cost, nid, index: m.index });
+                else {
+                    const known = states.find(m.next);
+                    if (known >= 0 && g + cost >= states.best[known])
+                        continue;
+                    ns = known >= 0 ? known : states.add(m.next);
+                }
+                steps.push({ next: m.next, cost, ns, index: m.index });
             }
             if (!steps.length)
                 continue;
@@ -328,38 +291,39 @@ export class RoutingGraph {
             }
             for (const m of steps) {
                 const ng = g + m.cost;
-                if (ng >= (best.get(m.nid) ?? Infinity))
+                if (ng >= states.best[m.ns])
                     continue;
                 const nextCell = this.cells.get(Math.floor(m.next / this.unit));
                 if (!nextCell || (m.next % this.unit) * this.params.vertexWidth >= nextCell.n.length) {
                     throw new RoutingError(`key ${m.next} names no vertex`);
                 }
-                const q = this.point(m.next);
-                best.set(m.nid, ng);
-                prev.set(m.nid, { id, doc: Math.floor(key / this.unit), index: m.index });
-                heap.push([ng + bound(q), ng, m.nid]);
+                states.best[m.ns] = ng;
+                states.prev[m.ns] = s;
+                states.prevDoc[m.ns] = m.index < 0 ? -1 : doc;
+                states.prevIndex[m.ns] = m.index;
+                heap.push(ng + bound(this.point(m.next)), ng, m.ns);
             }
         }
-        if (found === null)
+        if (found < 0)
             return { found: false, reason, snapped: [a.m, b.m], ...tally() };
-        const ids = [found];
-        for (let x = found; prev.has(x);) {
-            x = prev.get(x).id;
-            ids.push(x);
+        const path = [found];
+        for (let x = found; states.prev[x] >= 0;) {
+            x = states.prev[x];
+            path.push(x);
         }
-        ids.reverse();
+        path.reverse();
         // `keys` and `line` list a vertex once where the route stays at it (as
         // with rules, round a loop in another state); `edges` lists every edge.
         const keys = [];
         const edges = [];
         const line = [];
-        for (const x of ids) {
-            const k = keyOf(x);
-            const step = prev.get(x);
-            if (step && step.index >= 0) {
-                const c = this.cells.get(step.doc);
-                const w = this.params.edgeWidth;
-                edges.push({ from: step.doc * this.unit + c.e[step.index], to: k, level: c.level, extra: c.e.slice(step.index + 3, step.index + w) });
+        for (const x of path) {
+            const k = states.key[x];
+            const d = states.prevDoc[x];
+            if (d >= 0) {
+                const c = this.cells.get(d);
+                const j = states.prevIndex[x];
+                edges.push({ from: d * this.unit + c.e[j], to: k, level: c.level, extra: Array.from(c.e.subarray(j + 3, j + ew)) });
             }
             if (keys[keys.length - 1] !== k)
                 keys.push(k);
@@ -368,6 +332,6 @@ export class RoutingGraph {
             if (!last || last[0] !== pt[0] || last[1] !== pt[1])
                 line.push(pt);
         }
-        return { found: true, cost: best.get(found), keys, line, edges, snapped: [a.m, b.m], ...tally() };
+        return { found: true, cost: states.best[found], keys, line, edges, snapped: [a.m, b.m], ...tally() };
     }
 }

@@ -398,9 +398,10 @@ const route = await graph.route(from, to, { rules, snapTo: (v) => v.source === "
 
 `step` is asked before each step: an edge of the network, a change of level
 at a vertex, or a hierarchy's edge up, down or across its core. It sees the
-vertex it leaves (its level, its numbers, the application's included, and
-its cell's whole payload), the edge's numbers and the payload of the cell
-the edge is in, and answers null to refuse the step, or the state after it,
+vertex it leaves (its level, its keys at every level, its numbers, the
+application's included, and the application's keys in its cell's payload),
+the edge's numbers and the application's keys of the cell the edge is in,
+and answers null to refuse the step, or the state after it,
 with a cost no less than the step's own, since the search's bound assumes
 none is cheaper. A vertex is searched once in each state, by `id`, and the
 goal is reached in any. `snapTo` keeps an end off the vertices it refuses;

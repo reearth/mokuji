@@ -1,23 +1,24 @@
 import { MokujiIndex } from "../mokuji.js";
 import type { OpenOptions } from "../mokuji.js";
+import { Lists } from "./states.js";
 import type { Route, RouteOptions, RoutingGraph } from "./graph.js";
 import type { HierarchyParams, LonLat } from "./profile.js";
 /** One cell of the hierarchy, or its core, as read. @internal */
 export interface HierarchyCell {
     /** Its vertices' names. */
-    k: number[];
+    k: Float64Array;
     /** A name → its place in `k`. */
     local: Map<number, number>;
-    p: number[];
+    p: Float64Array;
     w: number;
-    e: number[];
+    e: Float64Array;
     /** A place → the offsets in `e` of the edges up from it, or across the core. */
-    out: Map<number, number[]>;
+    out: Lists;
     /** A place → the offsets in `e` of the edges down into it. */
-    into: Map<number, number[]>;
+    into: Lists;
     /** A place → the vertex's keys at the network's other levels. */
-    up: Map<number, number[]>;
-    /** The whole payload, the application's keys included. */
+    up: Lists;
+    /** The payload's keys but the profile's (`k`, `p`, `w`, `e`, `u`): the application's. */
     payload: Readonly<Record<string, unknown>>;
 }
 /** Contraction hierarchies over a network's upper levels, in a graph-ch file

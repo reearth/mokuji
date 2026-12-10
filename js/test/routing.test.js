@@ -485,6 +485,8 @@ function turnRules(byKey, banned) {
     start: () => -1,
     id: (state) => state,
     step(state, step) {
+      // The application's keys of the payload only, never the profile's.
+      for (const k of ["n", "e", "u", "r", "k", "p", "w"]) assert.ok(!(k in step.from.payload) && !(k in step.cell));
       if (step.kind === "level") return { state };
       const [via, next] = [byKey.get(step.from.key), byKey.get(step.to)];
       if (next === state || banned.has(`${state},${via},${next}`)) return null;
@@ -642,4 +644,50 @@ test("snapTo keeps an end off a vertex over a hierarchy that snaps in its own ce
   // Snapped in the hierarchy's cells, without the network's.
   assert.deepEqual([...seen], ["hierarchy"]);
   assert.equal(graph.cells.size, 0);
+});
+
+test("the search's typed-array maps, states, queue and lists hold what a Map, objects and arrays would", async () => {
+  const { KeyMap, Lists, StateHeap, States } = await import("../dist/routing/states.js");
+  // Keys past 2^32, as a key of a file with many cells is, and enough to grow.
+  const map = new KeyMap(4);
+  const keys = Array.from({ length: 5000 }, (_, i) => (i % 7) * 2 ** 40 + i * 2 ** 20 + (i % 13));
+  keys.forEach((k, i) => map.set(k, i));
+  keys.forEach((k, i) => assert.equal(map.get(k), i));
+  assert.equal(map.get(3 * 2 ** 41 + 1), -1);
+  map.set(keys[0], 99);
+  assert.equal(map.get(keys[0]), 99);
+  // A key in two application states is two states; the same twice is one.
+  const states = new States(true);
+  const a = states.make(7, { came: 1 }, 1);
+  const b = states.make(7, { came: 2 }, 2);
+  assert.notEqual(a, b);
+  assert.equal(states.make(7, { came: 1 }, 1), a);
+  assert.equal(states.find(7, 2), b);
+  assert.equal(states.find(7, 3), -1);
+  assert.deepEqual(states.state(b), { came: 2 });
+  for (let i = 0; i < 3000; i++) states.make(100 + i, null, 0);
+  assert.equal(states.size, 3002);
+  assert.equal(states.key[a], 7);
+  // Least first, however pushed.
+  const heap = new StateHeap();
+  const fs = Array.from({ length: 3000 }, (_, i) => (i * 7919) % 3001);
+  fs.forEach((f, i) => heap.push(f, f * 2, i));
+  const popped = [];
+  while (heap.size) popped.push(heap.pop()[0] / 2);
+  assert.deepEqual(popped, [...fs].sort((x, y) => x - y));
+  // Lists in the order their pairs come, empty where a place has none.
+  const pairs = [[2, 10], [0, 11], [2, 12], [3, 13]];
+  const lists = Lists.of(5, pairs.length, (i) => pairs[i][0], (i) => pairs[i][1]);
+  assert.deepEqual([0, 1, 2, 3, 4].map((p) => [...lists.get(p)]), [[11], [], [10, 12], [13], []]);
+  // Past the places, or none, a place has nothing.
+  assert.deepEqual([5, -1, undefined, NaN].map((p) => lists.get(p).length), [0, 0, 0, 0]);
+  // Ids are one as their strings are: 1 and "1", NaN and NaN.
+  const byString = new States(true);
+  assert.equal(byString.make(3, "a", 1), byString.make(3, "b", "1"));
+  assert.equal(byString.make(3, "c", NaN), byString.make(3, "d", NaN));
+  assert.equal(byString.size, 2);
+  // A value of 0, and key 0.
+  const zero = new KeyMap();
+  zero.set(0, 0);
+  assert.deepEqual([zero.get(0), zero.get(1)], [0, -1]);
 });

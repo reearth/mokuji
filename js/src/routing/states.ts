@@ -1,0 +1,242 @@
+// The states a search meets, and its queue of them, in typed arrays: a long
+// route meets hundreds of thousands, and as objects in Maps they would take
+// tens of MB where a Worker has 128 (Re:Earth Whereabouts measured 60 MB and
+// more for one drive). A state is a number; what is kept of it is in arrays
+// by that number. Internal.
+
+/** A map from keys (integers from 0 to 2^53, -1 marking an empty slot) to
+ * non-negative integers, by open addressing over typed arrays. */
+export class KeyMap {
+  private keys: Float64Array;
+  private values: Int32Array;
+  private used = 0;
+
+  constructor(capacity = 1024) {
+    let n = 16;
+    while (n < capacity * 2) n *= 2;
+    this.keys = new Float64Array(n).fill(-1);
+    this.values = new Int32Array(n);
+  }
+
+  private slot(key: number): number {
+    const mask = this.keys.length - 1;
+    // The low and high 32 bits mixed, so that keys of one cell spread out.
+    let h = (key % 4294967296) ^ Math.floor(key / 4294967296);
+    h = Math.imul(h ^ (h >>> 16), 0x45d9f3b);
+    h = Math.imul(h ^ (h >>> 16), 0x45d9f3b);
+    let i = (h ^ (h >>> 16)) & mask;
+    while (this.keys[i] !== -1 && this.keys[i] !== key) i = (i + 1) & mask;
+    return i;
+  }
+
+  /** The value of `key`, or -1. */
+  get(key: number): number {
+    const i = this.slot(key);
+    return this.keys[i] === key ? this.values[i]! : -1;
+  }
+
+  set(key: number, value: number): void {
+    const i = this.slot(key);
+    if (this.keys[i] !== key) {
+      this.keys[i] = key;
+      if (++this.used * 2 > this.keys.length) {
+        this.values[i] = value;
+        this.grow();
+        return;
+      }
+    }
+    this.values[i] = value;
+  }
+
+  private grow(): void {
+    const keys = this.keys;
+    const values = this.values;
+    this.keys = new Float64Array(keys.length * 2).fill(-1);
+    this.values = new Int32Array(keys.length * 2);
+    for (let i = 0; i < keys.length; i++) {
+      if (keys[i] === -1) continue;
+      const j = this.slot(keys[i]!);
+      this.keys[j] = keys[i]!;
+      this.values[j] = values[i]!;
+    }
+  }
+}
+
+/** The states a search has met: each a key (or a hierarchy's name) and,
+ * with rules, the application's state and its id; with the least cost it
+ * has been reached at, and the step that reached it. */
+export class States {
+  size = 0;
+  private capacity = 0;
+  key = new Float64Array(0);
+  /** The least cost it has been reached at; Infinity until it is. */
+  best = new Float64Array(0);
+  /** The state the step came from; -1 for none. */
+  prev = new Int32Array(0);
+  /** For a step by an edge of the network: its cell's document and where it
+   * is in `e`; -1 otherwise. */
+  prevDoc = new Int32Array(0);
+  prevIndex = new Int32Array(0);
+  /** For a step by a hierarchy's edge: its id and unpack document; -1 otherwise. */
+  takenId = new Float64Array(0);
+  takenUnpack = new Int32Array(0);
+  private next = new Int32Array(0);
+  private first = new KeyMap();
+  /** With rules: each state's application state and id. */
+  private appState: unknown[] = [];
+  private appId: string[] = [];
+
+  constructor(private readonly withRules: boolean) {
+    this.grow(1024);
+  }
+
+  /** The state of `key` (and with rules, of id `id`), or -1 if none has been met.
+   * Ids are the same as their strings are, as when the search keyed states
+   * by `${key}|${id}`: 1 and "1" are one state, and NaN is one. */
+  find(key: number, id?: string | number): number {
+    let s = this.first.get(key);
+    if (!this.withRules) return s;
+    const as = String(id);
+    while (s >= 0 && this.appId[s] !== as) s = this.next[s]!;
+    return s;
+  }
+
+  /** The state of `key` (and with rules, of `state`, whose id is `id`), made if none has been met. */
+  make(key: number, state?: unknown, id?: string | number): number {
+    const known = this.find(key, id);
+    if (known >= 0) return known;
+    return this.add(key, state, id);
+  }
+
+  /** A state for `key` (and `state`, of id `id`), which `find` has just not found. */
+  add(key: number, state?: unknown, id?: string | number): number {
+    if (this.size === this.capacity) this.grow(Math.ceil(this.capacity * 1.5));
+    const s = this.size++;
+    this.key[s] = key;
+    this.best[s] = Infinity;
+    this.prev[s] = -1;
+    this.prevDoc[s] = -1;
+    this.prevIndex[s] = -1;
+    this.takenId[s] = -1;
+    this.takenUnpack[s] = -1;
+    if (this.withRules) {
+      this.appState[s] = state;
+      this.appId[s] = String(id);
+      this.next[s] = this.first.get(key);
+    }
+    this.first.set(key, s);
+    return s;
+  }
+
+  /** The application's state of a state. */
+  state(s: number): unknown {
+    return this.appState[s];
+  }
+
+  private grow(n: number): void {
+    const more = <T extends Float64Array | Int32Array>(a: T): T => {
+      const b = new (a.constructor as new (n: number) => T)(n);
+      b.set(a);
+      return b;
+    };
+    this.key = more(this.key);
+    this.best = more(this.best);
+    this.prev = more(this.prev);
+    this.prevDoc = more(this.prevDoc);
+    this.prevIndex = more(this.prevIndex);
+    this.takenId = more(this.takenId);
+    this.takenUnpack = more(this.takenUnpack);
+    this.next = more(this.next);
+    this.capacity = n;
+  }
+}
+
+/** A queue of states, least priority first, over typed arrays: each entry a
+ * priority, the cost it was pushed at, and its state. */
+export class StateHeap {
+  size = 0;
+  private f = new Float64Array(1024);
+  private g = new Float64Array(1024);
+  private s = new Int32Array(1024);
+
+  push(f: number, g: number, s: number): void {
+    if (this.size === this.f.length) {
+      const grow = <T extends Float64Array | Int32Array>(a: T): T => {
+        const b = new (a.constructor as new (n: number) => T)(a.length * 2);
+        b.set(a);
+        return b;
+      };
+      this.f = grow(this.f);
+      this.g = grow(this.g);
+      this.s = grow(this.s);
+    }
+    let i = this.size++;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (this.f[parent]! <= f) break;
+      this.f[i] = this.f[parent]!;
+      this.g[i] = this.g[parent]!;
+      this.s[i] = this.s[parent]!;
+      i = parent;
+    }
+    this.f[i] = f;
+    this.g[i] = g;
+    this.s[i] = s;
+  }
+
+  /** The least entry's cost and state, removed: [g, s]. */
+  pop(): [number, number] {
+    const top: [number, number] = [this.g[0]!, this.s[0]!];
+    const n = --this.size;
+    if (n > 0) {
+      const f = this.f[n]!;
+      const g = this.g[n]!;
+      const s = this.s[n]!;
+      let i = 0;
+      for (;;) {
+        const l = 2 * i + 1;
+        if (l >= n) break;
+        const r = l + 1;
+        const c = r < n && this.f[r]! < this.f[l]! ? r : l;
+        if (this.f[c]! >= f) break;
+        this.f[i] = this.f[c]!;
+        this.g[i] = this.g[c]!;
+        this.s[i] = this.s[c]!;
+        i = c;
+      }
+      this.f[i] = f;
+      this.g[i] = g;
+      this.s[i] = s;
+    }
+    return top;
+  }
+}
+
+/** Lists of numbers by place, 0 to `count` − 1, in two typed arrays: where
+ * each place's list starts, and the lists end to end. A cell's edges by the
+ * vertex they leave, or a vertex's keys at other levels, without a Map and an
+ * array a vertex. `get` gives a view, empty where a place has none. */
+export class Lists {
+  private constructor(
+    private readonly first: Int32Array,
+    private readonly items: Float64Array,
+  ) {}
+
+  /** The lists of `pairs`, each a place (an integer from 0 to `count` − 1) and a
+   * number, kept in the order they come in. */
+  static of(count: number, pairs: number, placeOf: (i: number) => number, valueOf: (i: number) => number): Lists {
+    const first = new Int32Array(count + 1);
+    for (let i = 0; i < pairs; i++) first[placeOf(i) + 1]!++;
+    for (let i = 0; i < count; i++) first[i + 1]! += first[i]!;
+    const items = new Float64Array(pairs);
+    const at = first.slice(0, count);
+    for (let i = 0; i < pairs; i++) items[at[placeOf(i)]!++] = valueOf(i);
+    return new Lists(first, items);
+  }
+
+  get(place: number): Float64Array {
+    // Out of range (or undefined), a place has none, as a Map's absent key had.
+    if (!(place >= 0 && place < this.first.length - 1)) return this.items.subarray(0, 0);
+    return this.items.subarray(this.first[place]!, this.first[place + 1]!);
+  }
+}
