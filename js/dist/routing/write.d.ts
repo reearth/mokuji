@@ -32,6 +32,24 @@ export interface GraphInput {
      * graph-cells, whatever this says. */
     metadata: Omit<Metadata, "tokenizerId" | "profile">;
 }
+/** Where a network's vertices go in its graph-cells file: what the writers of
+ * the file and of a hierarchy over it both need, so that they agree on every
+ * key. Checks the input, and refuses what cannot be written. */
+export declare function layout(input: GraphInput): {
+    written: (readonly [number, number])[];
+    at: (v: number) => LonLat;
+    levelsOf: Set<number>[];
+    members: Map<string, number[]>;
+    terms: string[];
+    docOf: Map<string, number>;
+    placeAt: Map<string, number>;
+    key: (level: number, v: number) => number;
+    unit: number;
+    localBits: number;
+    vertexWidth: number;
+    edgeWidth: number;
+    vertexExtra: number[][];
+};
 /** The file, with `cost-per-km` the most the edges allow (PROFILES.md): every
  * edge costs at least its ends' distance times it. Left out when an edge
  * between two points costs nothing. Edges keep their order within a cell. */

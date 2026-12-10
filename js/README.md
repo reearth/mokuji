@@ -346,6 +346,30 @@ refused with a `RoutingError` when the graph is made; a cell not in the
 profile's form, or a key or document past the end of the file, when it is
 read.
 
+A long route spreads over many cells. Contraction hierarchies over the
+network's upper levels, in a second file of the
+[`graph-ch`](../PROFILES.md#graph-ch) profile bound to the first, let it
+read the hierarchy's core and a few of its cells instead:
+
+```js
+import { RoutingGraph, RoutingHierarchy, writeGraph, writeHierarchy } from "mokuji/routing";
+
+const network = await writeGraph(input);
+const ch = await writeHierarchy(input, network, { levels: 2, core: 2000 });
+
+const graph = await RoutingGraph.open("https://example.com/roads.mokuji");
+const hierarchy = await RoutingHierarchy.open("https://example.com/roads-ch.mokuji", graph);
+const route = await hierarchy.route([139.70, 35.65], [139.90, 35.80], { radius: [Infinity, Infinity, 3000] });
+```
+
+`levels` is how many of the network's levels, from 0, the hierarchy is over,
+and `core` how many vertices are left uncontracted, which a long search reads
+whole. A search through it follows the upper levels everywhere, so `radius`
+gives them none, and reads the network's own cells near the ends, where it
+leaves them, so `radius` has to give a finite one to each level below them.
+It costs what `graph.route` finds with the same options. A hierarchy not bound to the network's file is refused, since its
+keys may be another network's.
+
 The profile defines the network and its costs, and the search answers for
 that network. What an application adds to the payload is its own: turns a car
 may not make, roads a drive may keep off, the geometry of a road between its

@@ -33,3 +33,24 @@ export declare function paramsOf(index: MokujiIndex): GraphParams;
 /** Metres between two points along a sphere of radius 6,371 km, the distance
  * `cost-per-km` bounds edges over (PROFILES.md). */
 export declare function metres([lon1, lat1]: LonLat, [lon2, lat2]: LonLat): number;
+/** The hierarchy profile's identifier in the registry. */
+export declare const HIERARCHY_PROFILE = "graph-ch";
+/** A graph-ch file's parameters, as PROFILES.md names them. */
+export interface HierarchyParams {
+    /** How many of the network's levels, from 0, the hierarchy is over. */
+    levels: number;
+    /** The geohash length of its cells. */
+    precision: number;
+    /** The first unpack document; the core's is the one before. */
+    unpackStart: number;
+    /** Numbers a vertex takes in `p`. */
+    vertexWidth: number;
+    /** Numbers an edge takes in `e`. */
+    edgeWidth: number;
+    /** Numbers an original edge takes in `o`. */
+    originalWidth: number;
+}
+/** The parameters of a file that follows graph-ch, or a RoutingError saying
+ * why it cannot be searched. Parameters the profile does not name are
+ * ignored. */
+export declare function hierarchyParamsOf(index: MokujiIndex): HierarchyParams;

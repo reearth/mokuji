@@ -194,21 +194,100 @@ that, so that an A* search may use it and still find the cheapest route.
 
 **Conformance.** Tested with the routing engine (`js/test/routing.test.js`), the one reader so far.
 
+### `graph-ch`
+
+Contraction hierarchies over the first levels of a `graph-cells` network, in
+a file of its own, so that a long route is searched over a few thousand
+vertices and a short one reads nothing of it (Re:Earth Whereabouts'
+`pipeline/drive-route/ch.ts`). Read by the routing engine, `mokuji/routing`
+in TypeScript.
+
+**The network.** The file is bound to one `graph-cells` file (`SPEC.md`
+§6.1): a source with its digest. The hierarchy is over that network's levels
+0 to `levels` − 1, its *upper levels*: their edges, and the vertices that
+have one. A vertex there is named by its key at the first upper level it is
+at. The hierarchy is built over the edges' costs as the network has them.
+
+**Parameters.**
+
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `levels` | uint | yes | How many of the network's levels, from 0, the hierarchy is over; at least 1, at most the network's |
+| `precision` | uint | yes | The geohash length of the hierarchy's cells, 1 to 12 |
+| `unpack-start` | uint | yes | The first unpack document |
+| `vertex-width` | uint | yes | Numbers a vertex takes in `p`, at least 3 |
+| `edge-width` | uint | yes | Numbers an edge takes in `e`, at least 6 |
+| `original-width` | uint | yes | Numbers an original edge takes in `o`, at least 6 |
+
+A reader ignores a parameter it does not know, and does not search a file
+whose parameters it cannot use, or that is not bound to the network it is
+given.
+
+**The hierarchy.** The vertices are put in an order, their *rank*, and every
+vertex but those of the *core* is contracted in turn, lowest rank first: an
+edge is kept, and each path through a contracted vertex that might be the
+cheapest between its ends is replaced by a *shortcut*, an edge of the two it
+joins, costing their sum. The core's vertices are never contracted and rank
+above all others. Every edge, original or shortcut, has an `id`, unique in
+the file, and a shortcut's is greater than its two edges'. Between any two vertices of the upper levels, the hierarchy then
+holds a cheapest path of the network's upper levels that climbs by edges
+each to a higher rank, crosses the core by edges between core vertices, and
+descends by edges each to a lower rank. An edge is of one of three kinds,
+and kept with the end of lower rank, its *owner*: 0, *up*, from its owner to
+a vertex of higher rank; 1, *down*, from a vertex of higher rank to its
+owner; 2, between two core vertices, from its owner.
+
+**Terms and documents.** A vertex outside the core is in the cell of its
+point at `precision`, whose term is `c` then the geohash (`cxn76u`); the
+core's vertices are all in one document, whose term is `top`. The documents
+of those terms come first, in term order, so the core's is the last of them;
+the unpack documents follow from `unpack-start` and have no terms. Each
+payload block holds one document.
+
+**Payload.** A cell's payload, and the core's, is a JSON object in UTF-8:
+
+- `k`: its vertices' names.
+- `p`: its vertices, `vertex-width` numbers each: longitude and latitude as
+  the network writes them, then the vertex's unpack document less `w`.
+- `w`: where the unpack documents of its vertices begin; for a document
+  whose vertices own no edge, where they would.
+- `e`: the edges its vertices own, `edge-width` numbers each: the owner's
+  place in `k`, the kind, the other end's name, the cost, the `id`, and the
+  document the other end is in.
+- `u`: its vertices' keys at the network's other levels, two numbers each: a
+  place in `k` and a key, as the network's `u` has them.
+
+An unpack document is a JSON object holding what its owners' edges stand
+for, so that a path found in the hierarchy is told as the network's edges:
+
+- `s`: the shortcuts, four numbers each: the `id`, the `id`s of the two
+  edges it joins in order, and the unpack document of their owner, which is
+  the vertex the shortcut passes.
+- `o`: the original edges, `original-width` numbers each: the `id`, the
+  network level it is at, its start's key and its end's at that level, and
+  its end's longitude and latitude as the network writes them.
+
+As in `graph-cells`, each is a flat array of integers and may be empty,
+numbers past the profile's and other keys are the application's, and a
+payload otherwise not in this form makes the question unanswerable.
+
+**The question.** The cheapest route, as in `graph-cells`, with the network's
+upper levels searched through the hierarchy, everywhere, and the levels
+below them only within a distance of either end. A path leaves the upper
+levels only where it may take a lower level's edge, so within that distance
+of an end; and it comes down to such a vertex, or to an end, by edges each
+to a lower rank. A reader reads the core whole, since every long search
+reaches it; finds the hierarchy's vertices within the distance of either end
+by their cells, with the ends' own; collects the edges down into them, and
+into the vertices those come from, by climbing from them by document ID;
+then searches forward, up, across the core, down those edges, and off the
+upper levels near an end; and reads the unpack documents of the edges it
+took, a round for each depth of shortcuts.
+
 ## Candidates
 
 Written down from what a demo already does, and not registered until what is
 listed as open is settled.
-
-### `graph-ch`
-
-Contraction hierarchies over a `graph-cells` network, in a file of its own
-bound to the network's (`SPEC.md` §6.1), so that a long route is searched
-over a few thousand vertices and a short one reads nothing of it. Written down
-from Re:Earth Whereabouts' `pipeline/drive-route/ch.ts`: cells of their own
-keyed `c<geohash>`, a core document, and documents a shortcut is unpacked
-from. `demo/routing` lays one out differently.
-
-Open: everything, since only Whereabouts writes and reads this layout.
 
 ### `ivf-pq`
 

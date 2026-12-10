@@ -3,10 +3,10 @@ import { cellsAround, geohash } from "../query.js";
 import { MokujiBuilder, encodeMetadata, writeParams } from "../writer.js";
 import { PROFILE, RoutingError, metres } from "./profile.js";
 const isInt = (x) => typeof x === "number" && Number.isSafeInteger(x);
-/** The file, with `cost-per-km` the most the edges allow (PROFILES.md): every
- * edge costs at least its ends' distance times it. Left out when an edge
- * between two points costs nothing. Edges keep their order within a cell. */
-export async function writeGraph(input) {
+/** Where a network's vertices go in its graph-cells file: what the writers of
+ * the file and of a hierarchy over it both need, so that they agree on every
+ * key. Checks the input, and refuses what cannot be written. */
+export function layout(input) {
     const { points, edges, precisions, cost } = input;
     const localBits = input.localBits ?? 20;
     const refuse = (what) => {
@@ -76,6 +76,15 @@ export async function writeGraph(input) {
     const key = (level, v) => docOf.get(cellOf(v, level)) * unit + placeAt.get(`${level}:${v}`);
     if ((terms.length - 1) * unit + unit - 1 >= 2 ** 53)
         refuse("keys pass 2^53; fewer local bits would do");
+    return { written, at, levelsOf, members, terms, docOf, placeAt, key, unit, localBits, vertexWidth, edgeWidth, vertexExtra };
+}
+/** The file, with `cost-per-km` the most the edges allow (PROFILES.md): every
+ * edge costs at least its ends' distance times it. Left out when an edge
+ * between two points costs nothing. Edges keep their order within a cell. */
+export async function writeGraph(input) {
+    const { edges, precisions, cost } = input;
+    const { written, at, levelsOf, members, terms, docOf, placeAt, key, localBits, vertexWidth, edgeWidth, vertexExtra } = layout(input);
+    const cellOf = (v, level) => `${level}${geohash(at(v)[1], at(v)[0], precisions[level])}`;
     // The edges leaving each cell's vertices, at the cell's level.
     const leaving = new Map();
     for (const e of edges) {

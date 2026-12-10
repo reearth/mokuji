@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MokujiBuilder, MokujiIndex, encodeMetadata, geohash } from "../dist/index.js";
-import { RoutingError, RoutingGraph, metres, paramsOf, writeGraph } from "../dist/routing/index.js";
+import { RoutingError, RoutingGraph, RoutingHierarchy, metres, paramsOf, writeGraph, writeHierarchy } from "../dist/routing/index.js";
 
 const SOURCE = { sources: [{ contentHash: "sha2-256:" + "0".repeat(64) }] };
 
 /** A grid of streets, `size` by `size` points 0.003° apart near Tokyo, both
  * ways at level 2 (30 km/h), with row 5 a main road at level 1 (60 km/h) and
  * column 5 a trunk road at level 0 (90 km/h), each the only edge between its
- * two points. Costs are tenths of a second, rounded up. */
-function grid(size = 12) {
+ * two points; with `every`, every such row and column from 5 on. Costs are
+ * tenths of a second, rounded up. */
+function grid(size = 12, every = 0) {
+  const trunk = (x) => x === 5 || (every > 0 && x % every === 5);
   const points = [];
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) points.push([139.7 + x * 0.003, 35.65 + y * 0.003]);
   const at = (x, y) => y * size + x;
@@ -20,8 +22,8 @@ function grid(size = 12) {
   };
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      if (x + 1 < size) road(at(x, y), at(x + 1, y), y === 5 ? 60 : 30, y === 5 ? 1 : 2);
-      if (y + 1 < size) road(at(x, y), at(x, y + 1), x === 5 ? 90 : 30, x === 5 ? 0 : 2);
+      if (x + 1 < size) road(at(x, y), at(x + 1, y), trunk(y) ? 60 : 30, trunk(y) ? 1 : 2);
+      if (y + 1 < size) road(at(x, y), at(x, y + 1), trunk(x) ? 90 : 30, trunk(x) ? 0 : 2);
     }
   }
   return { points, edges, at };
@@ -270,4 +272,155 @@ test("a key or document past the file, or at another level, is an error", async 
   }
   const graph = await open(await twoCells(JSON.stringify({ n: [139700000, 35650000], e: [], u: [], r: [] })));
   await assert.rejects(graph.load([7]), RoutingError);
+});
+
+/** Every key of the network, by vertex: what a path's keys are checked against. */
+async function keysByVertex(file, points) {
+  const graph = await open(file);
+  const byKey = new Map();
+  for (let doc = 0; doc < graph.index.numDocs; doc++) {
+    await graph.load([doc]);
+    const cell = graph.cells.get(doc);
+    for (let i = 0; i * graph.params.vertexWidth < cell.n.length; i++) {
+      const point = [cell.n[i * graph.params.vertexWidth] / 1e6, cell.n[i * graph.params.vertexWidth + 1] / 1e6];
+      const v = points.findIndex((q) => written(q)[0] === point[0] && written(q)[1] === point[1]);
+      byKey.set(doc * graph.unit + i, v);
+    }
+  }
+  return byKey;
+}
+
+test("a route through a hierarchy costs what the search without it finds", async () => {
+  const { points, edges, at } = grid(20);
+  const input = { points, edges, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE };
+  const file = await writeGraph(input);
+  const byKey = await keysByVertex(file, points);
+  const isEdge = (a, b) => edges.some((e) => e.from === a && e.to === b);
+  for (const [levels, radius] of [
+    // The goal corner is 3.8 km from the trunk road and 4.7 km from the main
+    // road: the radii reach them.
+    [2, [Infinity, Infinity, 4000]],
+    [1, [Infinity, 5000, 4000]],
+    [3, []],
+  ]) {
+    const ch = await writeHierarchy(input, file, { levels, core: 4 });
+    for (const [a, b] of [
+      [at(0, 0), at(19, 19)],
+      [at(2, 17), at(18, 1)],
+      [at(5, 5), at(5, 6)],
+      [at(4, 4), at(4, 4)],
+    ]) {
+      const plain = await (await open(file)).route(points[a], points[b], { radius });
+      assert.equal(plain.found, true);
+      const graph = await open(file);
+      const hierarchy = await RoutingHierarchy.open(new Blob([ch]), graph);
+      const route = await hierarchy.route(points[a], points[b], { radius });
+      assert.equal(route.found, true, `${levels} ${a} ${b}`);
+      assert.equal(route.cost, plain.cost, `${levels} ${a} ${b}`);
+      if (levels === 3) assert.equal(route.cost, cheapest(points, edges, a, b));
+      assert.deepEqual(route.line[0], written(points[a]));
+      assert.deepEqual(route.line.at(-1), written(points[b]));
+      // The path is the network's: each key to the next by one of its edges,
+      // or the same vertex at another level.
+      const vs = route.keys.map((k) => byKey.get(k));
+      for (let i = 1; i < vs.length; i++) assert.ok(vs[i] === vs[i - 1] || isEdge(vs[i - 1], vs[i]), `${vs[i - 1]} → ${vs[i]}`);
+      assert.equal(vs[0], a);
+      assert.equal(vs.at(-1), b);
+    }
+  }
+});
+
+test("over every level, a hierarchy reads the network only around the ends", async () => {
+  const { points, edges, at } = grid(20);
+  const input = { points, edges, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE };
+  const file = await writeGraph(input);
+  const ch = await writeHierarchy(input, file, { levels: 3, core: 4 });
+  const plain = await open(file);
+  await plain.route(points[at(0, 0)], points[at(19, 19)]);
+  const graph = await open(file);
+  const hierarchy = await RoutingHierarchy.open(new Blob([ch]), graph);
+  const route = await hierarchy.route(points[at(0, 0)], points[at(19, 19)]);
+  assert.equal(route.found, true);
+  // What snapping the ends read, and nothing after.
+  const snapped = await open(file);
+  await snapped.snap(points[at(0, 0)], points[at(19, 19)], {});
+  assert.equal(graph.cells.size, snapped.cells.size);
+  assert.ok(graph.cells.size < plain.cells.size);
+});
+
+test("a hierarchy not bound to the network, or a search without a radius below it, is refused", async () => {
+  const { points, edges } = grid(12);
+  const input = { points, edges, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE };
+  const file = await writeGraph(input);
+  const ch = await writeHierarchy(input, file, { levels: 2, core: 4 });
+  const other = await writeGraph({ ...input, metadata: { ...SOURCE, generation: 2 } });
+  await assert.rejects(RoutingHierarchy.open(new Blob([ch]), await open(other)), RoutingError);
+  await assert.rejects(RoutingHierarchy.open(new Blob([file]), await open(file)), RoutingError);
+  const hierarchy = await RoutingHierarchy.open(new Blob([ch]), await open(file));
+  await assert.rejects(hierarchy.route(points[0], points[1]), RangeError);
+  await assert.rejects(writeHierarchy(input, file, { levels: 4 }), RoutingError);
+  await assert.rejects(writeHierarchy(input, file, { core: -1 }), RoutingError);
+  await assert.rejects(writeHierarchy(input, file, { core: Number.NaN }), RoutingError);
+  // A network written from other costs is not this input's.
+  const dearer = await writeGraph({ ...input, edges: edges.map((e, i) => (i === 0 ? { ...e, cost: e.cost + 1 } : e)) });
+  await assert.rejects(writeHierarchy(input, dearer), RoutingError);
+  // The hierarchy follows its levels everywhere: a radius for one is refused.
+  await assert.rejects(hierarchy.route(points[0], points[1], { radius: [Infinity, 500, 4000] }), RangeError);
+  await assert.rejects(writeHierarchy({ ...input, precisions: [4, 5, 7] }, file), RoutingError);
+});
+
+/** The cost of a path of vertices, each step by the cheapest edge between them. */
+function costOf(vs, edges) {
+  let sum = 0;
+  for (let i = 1; i < vs.length; i++) {
+    if (vs[i] === vs[i - 1]) continue;
+    sum += Math.min(...edges.filter((e) => e.from === vs[i - 1] && e.to === vs[i]).map((e) => e.cost));
+  }
+  return sum;
+}
+
+test("through a hierarchy with real shortcuts, a route leaves and comes back to its levels as the search without it does", async () => {
+  // Trunk roads every sixth column and main roads every sixth row: the upper
+  // levels are a network of their own, and streets only near the ends.
+  const { points, edges, at } = grid(24, 6);
+  const input = { points, edges, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE };
+  const file = await writeGraph(input);
+  const byKey = await keysByVertex(file, points);
+  const ch = await writeHierarchy(input, file, { levels: 2, core: 6 });
+  const radius = [Infinity, Infinity, 1500];
+  for (const [a, b] of [
+    [at(0, 0), at(23, 23)],
+    [at(1, 22), at(22, 2)],
+    [at(3, 0), at(20, 0)],
+    [at(7, 7), at(16, 9)],
+  ]) {
+    const plain = await (await open(file)).route(points[a], points[b], { radius });
+    const hierarchy = await RoutingHierarchy.open(new Blob([ch]), await open(file));
+    const route = await hierarchy.route(points[a], points[b], { radius });
+    assert.equal(plain.found, true);
+    assert.equal(route.cost, plain.cost, `${a} → ${b}`);
+    // The edges unpacked add up to the cost found.
+    assert.equal(costOf(route.keys.map((k) => byKey.get(k)), edges), route.cost);
+  }
+});
+
+test("a shortcut unpacked into itself is an error, not a loop", async () => {
+  const points = [[139.7, 35.65], [139.71, 35.65]];
+  const edges = [{ from: 0, to: 1, cost: 100, level: 0 }, { from: 1, to: 0, cost: 100, level: 0 }];
+  const file = await writeGraph({ points, edges, precisions: [6], cost: "ds", metadata: SOURCE });
+  const graph = await open(file);
+  const [a, b] = await graph.snap(points[0], points[1], {});
+  const network = await MokujiIndex.open(new Blob([file]));
+  const builder = new MokujiBuilder({ docsPerPayloadBlock: 1 });
+  const p = (q) => [Math.round(q[0] * 1e6), Math.round(q[1] * 1e6), 0];
+  builder.addDocument(JSON.stringify({ k: [a.key, b.key], p: [...p(points[0]), ...p(points[1])], w: 1, e: [0, 2, b.key, 100, 5, 0], u: [] }));
+  builder.addDocument(JSON.stringify({ s: [5, 5, 5, 1], o: [] }));
+  builder.addPosting("top", 0);
+  const ch = await builder.finish(encodeMetadata({
+    sources: [{ contentHash: SOURCE.sources[0].contentHash, bound: { digest: network.digest, length: file.length } }],
+    tokenizerId: "identity",
+    profile: { id: "graph-ch", params: { levels: 1, precision: 5, "unpack-start": 1, "vertex-width": 3, "edge-width": 6, "original-width": 6 } },
+  }));
+  const hierarchy = await RoutingHierarchy.open(new Blob([ch]), graph);
+  await assert.rejects(hierarchy.route(points[0], points[1]), RoutingError);
 });

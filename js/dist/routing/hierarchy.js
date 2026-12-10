@@ -1,0 +1,455 @@
+// A search through a graph-ch file (PROFILES.md): the network's upper levels
+// searched through their contraction hierarchy, the levels below them read
+// from the network's own file near the ends.
+import { MokujiIndex } from "../mokuji.js";
+import { geohash } from "../query.js";
+import { Heap } from "./graph.js";
+import { RoutingError, hierarchyParamsOf, metres } from "./profile.js";
+const isInts = (value) => Array.isArray(value) && value.every((x) => Number.isSafeInteger(x));
+const groupBy = (count, keyOf, valueOf) => {
+    const groups = new Map();
+    for (let j = 0; j < count; j++) {
+        const k = keyOf(j);
+        (groups.get(k) ?? groups.set(k, []).get(k)).push(valueOf(j));
+    }
+    return groups;
+};
+/** Contraction hierarchies over a network's upper levels, in a graph-ch file
+ * bound to the network's, and what of it has been read. */
+export class RoutingHierarchy {
+    index;
+    params;
+    graph;
+    cells = new Map();
+    unpacks = new Map();
+    /** Rounds of payload reads of this file so far. */
+    rounds = 0;
+    /** Opens a graph-ch file over `graph`'s network. The dictionary is held. */
+    static async open(source, graph, options = {}) {
+        return new RoutingHierarchy(await MokujiIndex.open(source, { residentDictionary: true, ...options }), graph);
+    }
+    /** A hierarchy over a file already open; a RoutingError if it does not
+     * follow graph-ch, its parameters are not usable, or it is not bound to
+     * `graph`'s file, so that its keys may be another network's. */
+    constructor(index, graph) {
+        this.params = hierarchyParamsOf(index);
+        if (!index.boundTo(graph.index))
+            throw new RoutingError("the hierarchy is not bound to this network's file");
+        if (this.params.levels > graph.params.precisions.length)
+            throw new RoutingError("the hierarchy is over more levels than the network has");
+        if (this.params.unpackStart > index.numDocs)
+            throw new RoutingError("the hierarchy's unpack-start is past its last document");
+        this.index = index;
+        this.graph = graph;
+    }
+    /** The core's document. */
+    get core() {
+        return this.params.unpackStart - 1;
+    }
+    /** Reads the cells not yet read among `docs`, in one round. */
+    async load(docs) {
+        const want = [...new Set(docs.filter((d) => !this.cells.has(d)))];
+        if (!want.length)
+            return;
+        for (const d of want)
+            if (d < 0 || d >= this.params.unpackStart)
+                throw new RoutingError(`document ${d} is not a cell of the hierarchy`);
+        this.rounds++;
+        const texts = await this.index.payloadSpan(want);
+        want.forEach((d, i) => this.cells.set(d, this.parse(d, texts[i])));
+    }
+    parse(doc, text) {
+        const { vertexWidth: vw, edgeWidth: ew, unpackStart } = this.params;
+        const refuse = (what) => {
+            throw new RoutingError(`cell ${doc}'s payload is not graph-ch: ${what}`);
+        };
+        let value;
+        try {
+            value = JSON.parse(text);
+        }
+        catch {
+            refuse("not JSON");
+        }
+        if (value === null || typeof value !== "object" || Array.isArray(value))
+            refuse("not an object");
+        const { k, p, w, e, u } = value;
+        if (!isInts(k))
+            refuse("k");
+        const count = k.length;
+        if (!isInts(p) || p.length !== count * vw)
+            refuse("p");
+        if (!Number.isSafeInteger(w) || w < unpackStart || w > this.index.numDocs)
+            refuse("w");
+        if (!isInts(e) || e.length % ew)
+            refuse("e");
+        if (!isInts(u) || u.length % 2)
+            refuse("u");
+        const edges = e;
+        for (let j = 0; j < edges.length; j += ew) {
+            const [at, kind, , cost, id, other] = edges.slice(j, j + 6);
+            if (at < 0 || at >= count || kind < 0 || kind > 2 || cost < 0 || id < 0 || other < 0 || other >= unpackStart)
+                refuse("e");
+        }
+        const ups = u;
+        for (let j = 0; j < ups.length; j += 2)
+            if (ups[j] < 0 || ups[j] >= count)
+                refuse("u");
+        const offsets = (into) => {
+            const groups = new Map();
+            for (let j = 0; j < edges.length; j += ew) {
+                if ((edges[j + 1] === 1) !== into)
+                    continue;
+                (groups.get(edges[j]) ?? groups.set(edges[j], []).get(edges[j])).push(j);
+            }
+            return groups;
+        };
+        return {
+            k: k,
+            local: new Map(k.map((name, i) => [name, i])),
+            p: p,
+            w: w,
+            e: edges,
+            out: offsets(false),
+            into: offsets(true),
+            up: groupBy(ups.length / 2, (j) => ups[j * 2], (j) => ups[j * 2 + 1]),
+        };
+    }
+    /** Reads the unpack documents not yet read among `docs`, in one round. */
+    async loadUnpack(docs) {
+        const want = [...new Set(docs.filter((d) => !this.unpacks.has(d)))];
+        if (!want.length)
+            return;
+        for (const d of want) {
+            if (d < this.params.unpackStart || d >= this.index.numDocs)
+                throw new RoutingError(`document ${d} is not an unpack document`);
+        }
+        this.rounds++;
+        const texts = await this.index.payloadSpan(want);
+        const ow = this.params.originalWidth;
+        want.forEach((d, i) => {
+            const refuse = (what) => {
+                throw new RoutingError(`unpack document ${d} is not graph-ch: ${what}`);
+            };
+            let value;
+            try {
+                value = JSON.parse(texts[i]);
+            }
+            catch {
+                refuse("not JSON");
+            }
+            if (value === null || typeof value !== "object" || Array.isArray(value))
+                refuse("not an object");
+            const { s, o } = value;
+            if (!isInts(s) || s.length % 4)
+                refuse("s");
+            if (!isInts(o) || o.length % ow)
+                refuse("o");
+            const shortcuts = new Map();
+            for (let j = 0; j < s.length; j += 4) {
+                const [id, c1, c2, at] = s.slice(j, j + 4);
+                // Children before their shortcut, so that unpacking ends.
+                if (c1 < 0 || c2 < 0 || c1 >= id || c2 >= id)
+                    refuse("s");
+                shortcuts.set(id, [c1, c2, at]);
+            }
+            const originals = new Map();
+            for (let j = 0; j < o.length; j += ow) {
+                const [id, level, from, to, lon, lat] = o.slice(j, j + 6);
+                originals.set(id, { level, from, to, point: [lon / 1e6, lat / 1e6] });
+            }
+            this.unpacks.set(d, { s: shortcuts, o: originals });
+        });
+    }
+    /** The documents of the hierarchy's cells within `r` metres of a point. */
+    async cover([lon, lat], r) {
+        const bits = 5 * this.params.precision;
+        const dLon = 360 / 2 ** Math.ceil(bits / 2);
+        const dLat = 180 / 2 ** Math.floor(bits / 2);
+        const rLat = r / 111_000;
+        const rLon = r / (111_000 * Math.max(Math.cos((lat * Math.PI) / 180), 0.01));
+        const terms = new Set();
+        for (let y = Math.max(-90, lat - rLat - dLat); y <= Math.min(90, lat + rLat + dLat); y += dLat) {
+            for (let x = lon - rLon - dLon; x <= lon + rLon + dLon; x += dLon) {
+                const wrapped = ((((x + 180) % 360) + 360) % 360) - 180;
+                terms.add(`c${geohash(y, wrapped, this.params.precision)}`);
+            }
+        }
+        const found = (await this.index.exactMany([...terms])).filter((e) => e !== null);
+        found.sort((a, b) => a.postingsOffset - b.postingsOffset);
+        return [...new Set((await this.index.postingsSpan(found)).flatMap((p) => p.docs))];
+    }
+    /** The document of the vertex named `name`, whose point is `point`: its
+     * cell, or the core. */
+    async docOf(name, point) {
+        const [entry] = await this.index.exactMany([`c${geohash(point[1], point[0], this.params.precision)}`]);
+        if (entry) {
+            const [postings] = await this.index.postingsSpan([entry]);
+            const doc = postings.docs[0];
+            await this.load([doc]);
+            if (this.cells.get(doc).local.has(name))
+                return doc;
+        }
+        await this.load([this.core]);
+        if (this.cells.get(this.core).local.has(name))
+            return this.core;
+        throw new RoutingError(`vertex ${name} is not in the hierarchy`);
+    }
+    /** The cheapest route between two points, as `RoutingGraph.route` finds it,
+     * with the network's upper levels searched through the hierarchy. The
+     * levels below them are followed only near the ends, so `radius` has to
+     * give each of them a finite one. */
+    async route(from, to, options = {}) {
+        const graph = this.graph;
+        const { radius = [], maxCells = Infinity, prefetch = true } = options;
+        const L = this.params.levels;
+        const levels = graph.params.precisions.length;
+        // The hierarchy follows its levels everywhere, as a search does with no
+        // radius for them: one that gives them a radius would find another route.
+        for (let level = 1; level < L; level++) {
+            if (Number.isFinite(radius[level] ?? Infinity)) {
+                throw new RangeError(`the hierarchy is over levels 0 to ${L - 1}, which a search through it follows everywhere: radius[${level}] has to be Infinity`);
+            }
+        }
+        let reach = 0;
+        for (let level = L; level < levels; level++)
+            reach = Math.max(reach, radius[level] ?? Infinity);
+        if (!Number.isFinite(reach)) {
+            throw new RangeError(`a search through a hierarchy over ${L} level(s) needs a finite radius for levels ${L} to ${levels - 1}`);
+        }
+        const tally = () => ({ cellsRead: graph.cells.size + this.cells.size, rounds: graph.rounds + this.rounds });
+        const snapped = await graph.snap(from, to, options);
+        if (!snapped)
+            return { found: false, reason: "no vertex near an end", ...tally() };
+        const [a, b] = snapped;
+        const unit = graph.unit;
+        const levelOfKey = (key) => graph.levelOf(Math.floor(key / unit));
+        // A state is a key of the network below the upper levels, or a vertex of
+        // the hierarchy by its name, itself a key at an upper level.
+        const upper = (key) => levelOfKey(key) < L;
+        const baseCell = (key) => graph.cells.get(Math.floor(key / unit));
+        const keysOf = (key) => [key, ...(baseCell(key).up.get(key % unit) ?? [])];
+        // A vertex's name: its key at the first upper level it is at.
+        const nameOf = (keys) => {
+            const uppers = keys.filter(upper).sort((x, y) => levelOfKey(x) - levelOfKey(y));
+            return uppers.length ? uppers[0] : null;
+        };
+        const where = new Map(); // a name → its document
+        const place = (name) => this.cells.get(where.get(name)).local.get(name);
+        const hPoint = (name) => {
+            const cell = this.cells.get(where.get(name));
+            const i = cell.local.get(name) * this.params.vertexWidth;
+            return [cell.p[i] / 1e6, cell.p[i + 1] / 1e6];
+        };
+        const unpackOf = (name) => {
+            const cell = this.cells.get(where.get(name));
+            return cell.w + cell.p[cell.local.get(name) * this.params.vertexWidth + 2];
+        };
+        const enter = async (name, point) => {
+            if (!where.has(name))
+                where.set(name, await this.docOf(name, point));
+            return name;
+        };
+        const stateOf = async (key) => {
+            const name = nameOf(keysOf(key));
+            return upper(key) && name !== null ? enter(name, graph.point(key)) : key;
+        };
+        const pointOf = (state) => (upper(state) ? hPoint(state) : graph.point(state));
+        const start = await stateOf(a.key);
+        const ends = [graph.point(a.key), graph.point(b.key)];
+        const goalKeys = keysOf(b.key);
+        const goalName = nameOf(goalKeys);
+        const goals = new Set(goalKeys.filter((k) => !upper(k)));
+        if (goalName !== null)
+            goals.add(await enter(goalName, ends[1]));
+        const near = (p, level) => {
+            const r = level === 0 ? Infinity : (radius[level] ?? Infinity);
+            return r === Infinity || Math.min(metres(p, ends[0]), metres(p, ends[1])) <= r;
+        };
+        // The vertices a search may come down into: those within reach of an end,
+        // where it may leave the upper levels, and those it reaches them from going
+        // down, found by climbing from them.
+        const [nearFrom, nearTo] = await Promise.all([this.cover(ends[0], reach), this.cover(ends[1], reach)]);
+        await this.load([this.core, ...nearFrom, ...nearTo]);
+        const seeds = new Set();
+        for (const doc of [this.core, ...nearFrom, ...nearTo]) {
+            const cell = this.cells.get(doc);
+            cell.k.forEach((name, i) => {
+                const p = [cell.p[i * this.params.vertexWidth] / 1e6, cell.p[i * this.params.vertexWidth + 1] / 1e6];
+                if (Math.min(metres(p, ends[0]), metres(p, ends[1])) <= reach) {
+                    seeds.add(name);
+                    where.set(name, doc);
+                }
+            });
+        }
+        if (upper(start))
+            seeds.add(start);
+        if (goalName !== null)
+            seeds.add(goalName);
+        const down = new Map();
+        let frontier = [...seeds];
+        const climbed = new Set(frontier);
+        while (frontier.length) {
+            const next = [];
+            for (const y of frontier) {
+                const cell = this.cells.get(where.get(y));
+                for (const j of cell.into.get(place(y)) ?? []) {
+                    const x = cell.e[j + 2];
+                    const edge = { next: y, cost: cell.e[j + 3], taken: { id: cell.e[j + 4], unpack: unpackOf(y) } };
+                    (down.get(x) ?? down.set(x, []).get(x)).push(edge);
+                    if (!climbed.has(x)) {
+                        climbed.add(x);
+                        where.set(x, cell.e[j + 5]);
+                        next.push(x);
+                    }
+                }
+            }
+            await this.load(next.map((x) => where.get(x)));
+            frontier = next;
+        }
+        // Forward, from the start: below the upper levels as RoutingGraph.route
+        // goes; through them up, across the core, and down where the climb found.
+        const before = tally().cellsRead;
+        const perMetre = (graph.params.costPerKm ?? 0) / 1000;
+        const bound = (p) => metres(p, ends[1]) * perMetre;
+        const best = new Map([[start, 0]]);
+        const prev = new Map();
+        const heap = new Heap();
+        heap.push([bound(pointOf(start)), 0, start]);
+        let found = null;
+        let reason = "not connected";
+        while (heap.size) {
+            const [, g, state] = heap.pop();
+            if (g > best.get(state))
+                continue;
+            if (goals.has(state)) {
+                found = state;
+                break;
+            }
+            const p = pointOf(state);
+            const moves = [];
+            if (upper(state)) {
+                const cell = this.cells.get(where.get(state));
+                const i = place(state);
+                for (const j of cell.out.get(i) ?? []) {
+                    moves.push({ next: cell.e[j + 2], cost: cell.e[j + 3], taken: { id: cell.e[j + 4], unpack: unpackOf(state) }, doc: cell.e[j + 5] });
+                }
+                for (const m of down.get(state) ?? [])
+                    moves.push({ ...m, doc: where.get(m.next) });
+                // Off the upper levels, near an end.
+                for (const k of cell.up.get(i) ?? [])
+                    if (!upper(k) && near(p, levelOfKey(k)))
+                        moves.push({ next: k, cost: 0 });
+            }
+            else {
+                const cell = baseCell(state);
+                const i = state % unit;
+                const level = cell.level;
+                for (const k of cell.up.get(i) ?? []) {
+                    if (upper(k))
+                        continue; // onto the upper levels below, by the vertex's name
+                    const l = levelOfKey(k);
+                    if (l < level || near(p, l))
+                        moves.push({ next: k, cost: 0 });
+                }
+                const name = nameOf(keysOf(state));
+                if (name !== null)
+                    moves.push({ next: await enter(name, p), cost: 0 });
+                if (near(p, level))
+                    for (const j of cell.out.get(i) ?? [])
+                        moves.push({ next: cell.e[j + 1], cost: cell.e[j + 2] });
+            }
+            const better = moves.filter((m) => g + m.cost < (best.get(m.next) ?? Infinity));
+            if (!better.length)
+                continue;
+            const hDocs = [];
+            const baseDocs = [];
+            for (const m of better) {
+                if (upper(m.next)) {
+                    if (m.doc !== undefined && !where.has(m.next))
+                        where.set(m.next, m.doc);
+                    hDocs.push(where.get(m.next));
+                }
+                else
+                    baseDocs.push(Math.floor(m.next / unit));
+            }
+            await Promise.all([this.load(hDocs), graph.load(baseDocs, prefetch && !upper(state) ? baseCell(state).r : [])]);
+            if (tally().cellsRead - before > maxCells) {
+                reason = `gave up after ${maxCells} cells`;
+                break;
+            }
+            for (const m of better) {
+                const ng = g + m.cost;
+                if (ng >= (best.get(m.next) ?? Infinity))
+                    continue;
+                if (upper(m.next) && !this.cells.get(where.get(m.next)).local.has(m.next))
+                    throw new RoutingError(`vertex ${m.next} is not in its cell`);
+                if (!upper(m.next)) {
+                    const nextCell = graph.cells.get(Math.floor(m.next / unit));
+                    if (!nextCell || (m.next % unit) * graph.params.vertexWidth >= nextCell.n.length)
+                        throw new RoutingError(`key ${m.next} names no vertex`);
+                }
+                best.set(m.next, ng);
+                prev.set(m.next, { state, ...(m.taken ? { taken: m.taken } : {}) });
+                heap.push([ng + bound(pointOf(m.next)), ng, m.next]);
+            }
+        }
+        if (found === null)
+            return { found: false, reason, snapped: [a.m, b.m], ...tally() };
+        // The path, its hierarchy edges told as the network's, a round a depth.
+        const steps = [];
+        for (let s = found;;) {
+            const step = prev.get(s);
+            steps.push({ state: s, ...(step?.taken ? { taken: step.taken } : {}) });
+            if (!step)
+                break;
+            s = step.state;
+        }
+        steps.reverse();
+        const pieces = steps.map((s) => (s.taken ? [{ taken: s.taken }] : null));
+        for (;;) {
+            const open = pieces.flatMap((ps) => (ps ?? []).flatMap((x) => ("taken" in x ? [x.taken.unpack] : [])));
+            if (!open.length)
+                break;
+            await this.loadUnpack(open);
+            for (let i = 0; i < pieces.length; i++) {
+                const ps = pieces[i];
+                if (!ps)
+                    continue;
+                pieces[i] = ps.flatMap((x) => {
+                    if (!("taken" in x))
+                        return [x];
+                    const unpack = this.unpacks.get(x.taken.unpack);
+                    const shortcut = unpack.s.get(x.taken.id);
+                    if (shortcut)
+                        return [{ taken: { id: shortcut[0], unpack: shortcut[2] } }, { taken: { id: shortcut[1], unpack: shortcut[2] } }];
+                    const original = unpack.o.get(x.taken.id);
+                    if (!original)
+                        throw new RoutingError(`edge ${x.taken.id} is not in its unpack document ${x.taken.unpack}`);
+                    return [original];
+                });
+            }
+        }
+        const keys = [];
+        const line = [];
+        const visit = (key, point) => {
+            if (keys[keys.length - 1] !== key)
+                keys.push(key);
+            const last = line[line.length - 1];
+            if (!last || last[0] !== point[0] || last[1] !== point[1])
+                line.push(point);
+        };
+        steps.forEach((step, i) => {
+            const ps = pieces[i];
+            if (!ps) {
+                visit(step.state, pointOf(step.state));
+                return;
+            }
+            for (const x of ps) {
+                if (keys[keys.length - 1] !== x.from)
+                    keys.push(x.from);
+                visit(x.to, x.point);
+            }
+        });
+        return { found: true, cost: best.get(found), keys, line, snapped: [a.m, b.m], ...tally() };
+    }
+}

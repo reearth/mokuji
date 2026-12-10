@@ -4,5 +4,7 @@
 // now, and experimental, outside the package's version promises until its
 // README section says otherwise.
 export { RoutingGraph } from "./graph.js";
-export { PROFILE, RoutingError, metres, paramsOf } from "./profile.js";
+export { RoutingHierarchy } from "./hierarchy.js";
+export { writeHierarchy } from "./hierarchy-write.js";
+export { HIERARCHY_PROFILE, PROFILE, RoutingError, hierarchyParamsOf, metres, paramsOf } from "./profile.js";
 export { writeGraph } from "./write.js";

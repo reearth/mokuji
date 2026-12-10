@@ -65,3 +65,31 @@ export function metres([lon1, lat1], [lon2, lat2]) {
     const a = Math.sin(((lat2 - lat1) * RAD) / 2) ** 2 + Math.cos(lat1 * RAD) * Math.cos(lat2 * RAD) * Math.sin(((lon2 - lon1) * RAD) / 2) ** 2;
     return 2 * RADIUS * Math.asin(Math.sqrt(Math.min(1, a)));
 }
+/** The hierarchy profile's identifier in the registry. */
+export const HIERARCHY_PROFILE = "graph-ch";
+/** The parameters of a file that follows graph-ch, or a RoutingError saying
+ * why it cannot be searched. Parameters the profile does not name are
+ * ignored. */
+export function hierarchyParamsOf(index) {
+    if (index.profile?.id !== HIERARCHY_PROFILE) {
+        throw new RoutingError(`the file follows ${index.profile ? `the profile ${index.profile.id}` : "no profile"}, not ${HIERARCHY_PROFILE}`);
+    }
+    const p = index.profile.params;
+    const refuse = (what) => {
+        throw new RoutingError(`the file's ${HIERARCHY_PROFILE} parameters are not usable: ${what}`);
+    };
+    const at = (name, least, most = Number.MAX_SAFE_INTEGER) => {
+        const value = p[name];
+        if (!uint(value) || value < least || value > most)
+            refuse(name);
+        return value;
+    };
+    return {
+        levels: at("levels", 1, 10),
+        precision: at("precision", 1, 12),
+        unpackStart: at("unpack-start", 1),
+        vertexWidth: at("vertex-width", 3),
+        edgeWidth: at("edge-width", 6),
+        originalWidth: at("original-width", 6),
+    };
+}

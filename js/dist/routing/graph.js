@@ -4,8 +4,8 @@
 import { MokujiIndex } from "../mokuji.js";
 import { cellsAround } from "../query.js";
 import { RoutingError, metres, paramsOf } from "./profile.js";
-/** A binary heap of [priority, …], least first. */
-class Heap {
+/** A binary heap of [priority, …], least first. @internal */
+export class Heap {
     items = [];
     get size() {
         return this.items.length;
@@ -50,8 +50,9 @@ const isInts = (value) => Array.isArray(value) && value.every((x) => Number.isSa
 export class RoutingGraph {
     index;
     params;
-    /** Keys a cell: a key is doc × unit + the vertex's place. */
+    /** Keys a cell: a key is doc × unit + the vertex's place. @internal */
     unit;
+    /** The cells read so far, by document. @internal */
     cells = new Map();
     /** Rounds of payload reads so far. */
     rounds = 0;
@@ -170,11 +171,11 @@ export class RoutingGraph {
         }
         return best;
     }
-    /** The cheapest route between two points, each snapped to the nearest
-     * vertex of the cells around it. */
-    async route(from, to, options = {}) {
+    /** Checks the options both searches take, and snaps each end to the
+     * nearest vertex of the cells around it; null if there is none. @internal */
+    async snap(from, to, options) {
         const levels = this.params.precisions.length;
-        const { radius = [], snapLevels = this.params.precisions.map((_, level) => level), maxCells = Infinity, prefetch = true } = options;
+        const { radius = [], snapLevels = this.params.precisions.map((_, level) => level), maxCells = Infinity } = options;
         for (const level of snapLevels) {
             if (!Number.isInteger(level) || level < 0 || level >= levels) {
                 throw new RangeError(`snapLevels has ${level}: the file has levels 0 to ${levels - 1}`);
@@ -188,14 +189,22 @@ export class RoutingGraph {
             throw new RangeError(`radius is metres, none negative: ${radius}`);
         if (!(maxCells >= 0))
             throw new RangeError(`maxCells is a count: ${maxCells}`);
-        const tally = () => ({ cellsRead: this.cells.size, rounds: this.rounds });
         const aroundAll = async (p) => [...new Set((await Promise.all(snapLevels.map((level) => this.cellsAround(p, level)))).flat())];
         const [around, aroundTo] = await Promise.all([aroundAll(from), aroundAll(to)]);
         await this.load([...around, ...aroundTo]);
         const a = this.nearest(from, around);
         const b = this.nearest(to, aroundTo);
-        if (!a || !b)
+        return a && b ? [a, b] : null;
+    }
+    /** The cheapest route between two points, each snapped to the nearest
+     * vertex of the cells around it. */
+    async route(from, to, options = {}) {
+        const { radius = [], maxCells = Infinity, prefetch = true } = options;
+        const tally = () => ({ cellsRead: this.cells.size, rounds: this.rounds });
+        const snapped = await this.snap(from, to, options);
+        if (!snapped)
             return { found: false, reason: "no vertex near an end", ...tally() };
+        const [a, b] = snapped;
         const before = this.cells.size;
         const goal = this.point(b.key);
         const perMetre = (this.params.costPerKm ?? 0) / 1000;

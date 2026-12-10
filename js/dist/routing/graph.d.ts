@@ -1,6 +1,19 @@
 import { MokujiIndex } from "../mokuji.js";
 import type { OpenOptions } from "../mokuji.js";
 import type { GraphParams, LonLat } from "./profile.js";
+/** One cell, as read. @internal */
+export interface Cell {
+    level: number;
+    /** `n` as written: `vertexWidth` numbers a vertex, longitude and latitude first. */
+    n: number[];
+    /** `e` as written: `edgeWidth` numbers an edge. */
+    e: number[];
+    /** A vertex's place → the offsets in `e` of the edges leaving it. */
+    out: Map<number, number[]>;
+    /** A vertex's place → its keys at the other levels. */
+    up: Map<number, number[]>;
+    r: number[];
+}
 /** How a route is searched. */
 export interface RouteOptions {
     /** For each level, how far from either end, in metres, the search follows
@@ -41,13 +54,21 @@ export interface Route {
     /** Rounds of payload reads for this graph so far. */
     rounds: number;
 }
+/** A binary heap of [priority, …], least first. @internal */
+export declare class Heap<T extends [number, ...unknown[]]> {
+    private items;
+    get size(): number;
+    push(item: T): void;
+    pop(): T;
+}
 /** A road network in a graph-cells file, and the cells of it read so far. */
 export declare class RoutingGraph {
     readonly index: MokujiIndex;
     readonly params: GraphParams;
-    /** Keys a cell: a key is doc × unit + the vertex's place. */
-    private readonly unit;
-    private readonly cells;
+    /** Keys a cell: a key is doc × unit + the vertex's place. @internal */
+    readonly unit: number;
+    /** The cells read so far, by document. @internal */
+    readonly cells: Map<number, Cell>;
     /** Rounds of payload reads so far. */
     rounds: number;
     /** Opens a graph-cells file. The dictionary is held, so that looking up the
@@ -68,7 +89,19 @@ export declare class RoutingGraph {
     load(docs: number[], extra?: number[]): Promise<void>;
     private parse;
     /** The vertex of the cells read among `docs` nearest a point, and how far it is. */
-    private nearest;
+    nearest(p: LonLat, docs: number[]): {
+        key: number;
+        m: number;
+    } | null;
+    /** Checks the options both searches take, and snaps each end to the
+     * nearest vertex of the cells around it; null if there is none. @internal */
+    snap(from: LonLat, to: LonLat, options: RouteOptions): Promise<[{
+        key: number;
+        m: number;
+    }, {
+        key: number;
+        m: number;
+    }] | null>;
     /** The cheapest route between two points, each snapped to the nearest
      * vertex of the cells around it. */
     route(from: LonLat, to: LonLat, options?: RouteOptions): Promise<Route>;
