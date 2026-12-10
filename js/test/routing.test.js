@@ -330,22 +330,31 @@ test("a route through a hierarchy costs what the search without it finds", async
   }
 });
 
-test("over every level, a hierarchy reads the network only around the ends", async () => {
+test("over every level, a hierarchy is searched without reading the network", async () => {
   const { points, edges, at } = grid(20);
   const input = { points, edges, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE };
   const file = await writeGraph(input);
   const ch = await writeHierarchy(input, file, { levels: 3, core: 4 });
+  // Ends off the grid, so that snapping has a choice to make.
+  const [from, to] = [[points[at(0, 0)][0] + 0.0011, points[at(0, 0)][1] + 0.0004], [points[at(19, 19)][0] - 0.0013, points[at(19, 19)][1] - 0.0002]];
   const plain = await open(file);
-  await plain.route(points[at(0, 0)], points[at(19, 19)]);
+  const expected = await plain.route(from, to);
   const graph = await open(file);
   const hierarchy = await RoutingHierarchy.open(new Blob([ch]), graph);
-  const route = await hierarchy.route(points[at(0, 0)], points[at(19, 19)]);
+  const route = await hierarchy.route(from, to);
   assert.equal(route.found, true);
-  // What snapping the ends read, and nothing after.
+  assert.equal(route.cost, expected.cost);
+  // Snapped to vertices as far away as the network's own snap finds.
+  assert.deepEqual(route.snapped, expected.snapped);
+  assert.equal(graph.cells.size, 0);
+  // Snapping to some levels only is the network's to do: it reads the cells
+  // around the ends, and nothing after.
+  const some = await open(file);
+  const found = await (await RoutingHierarchy.open(new Blob([ch]), some)).route(from, to, { snapLevels: [2] });
+  assert.equal(found.found, true);
   const snapped = await open(file);
-  await snapped.snap(points[at(0, 0)], points[at(19, 19)], {});
-  assert.equal(graph.cells.size, snapped.cells.size);
-  assert.ok(graph.cells.size < plain.cells.size);
+  await snapped.snap(from, to, { snapLevels: [2] });
+  assert.equal(some.cells.size, snapped.cells.size);
 });
 
 test("a hierarchy not bound to the network, or a search without a radius below it, is refused", async () => {
@@ -423,4 +432,24 @@ test("a shortcut unpacked into itself is an error, not a loop", async () => {
   }));
   const hierarchy = await RoutingHierarchy.open(new Blob([ch]), graph);
   await assert.rejects(hierarchy.route(points[0], points[1]), RoutingError);
+});
+
+test("over every level, an end with no vertex in the hierarchy's cells around it snaps in the network", async () => {
+  // Two places 3 km apart; level 0 in geohash-4 cells, the hierarchy's in
+  // geohash-6, so that a point 4 km off has no vertex in the cells around it
+  // in the hierarchy, and does in the network's.
+  const points = [[139.7, 35.65], [139.733, 35.65]];
+  const edges = [{ from: 0, to: 1, cost: 300, level: 0 }, { from: 1, to: 0, cost: 300, level: 0 }];
+  const input = { points, edges, precisions: [4], cost: "ds", metadata: SOURCE };
+  const file = await writeGraph(input);
+  const ch = await writeHierarchy(input, file, { levels: 1, precision: 6, core: 0 });
+  const far = [139.7, 35.686];
+  const expected = await (await open(file)).route(far, points[1]);
+  assert.equal(expected.found, true);
+  const graph = await open(file);
+  const route = await (await RoutingHierarchy.open(new Blob([ch]), graph)).route(far, points[1]);
+  assert.equal(route.found, true);
+  assert.equal(route.cost, expected.cost);
+  assert.deepEqual(route.snapped, expected.snapped);
+  assert.ok(graph.cells.size > 0);
 });

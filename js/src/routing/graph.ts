@@ -225,11 +225,10 @@ export class RoutingGraph {
     return best;
   }
 
-  /** Checks the options both searches take, and snaps each end to the
-   * nearest vertex of the cells around it; null if there is none. @internal */
-  async snap(from: LonLat, to: LonLat, options: RouteOptions): Promise<[{ key: number; m: number }, { key: number; m: number }] | null> {
+  /** Checks the ends and the options both searches take. @internal */
+  check(from: LonLat, to: LonLat, options: RouteOptions): void {
     const levels = this.params.precisions.length;
-    const { radius = [], snapLevels = this.params.precisions.map((_, level) => level), maxCells = Infinity } = options;
+    const { radius = [], snapLevels = [], maxCells = Infinity } = options;
     for (const level of snapLevels) {
       if (!Number.isInteger(level) || level < 0 || level >= levels) {
         throw new RangeError(`snapLevels has ${level}: the file has levels 0 to ${levels - 1}`);
@@ -240,6 +239,13 @@ export class RoutingGraph {
     }
     if (!radius.every((r) => r >= 0)) throw new RangeError(`radius is metres, none negative: ${radius}`);
     if (!(maxCells >= 0)) throw new RangeError(`maxCells is a count: ${maxCells}`);
+  }
+
+  /** Checks the options both searches take, and snaps each end to the
+   * nearest vertex of the cells around it; null if there is none. @internal */
+  async snap(from: LonLat, to: LonLat, options: RouteOptions): Promise<[{ key: number; m: number }, { key: number; m: number }] | null> {
+    this.check(from, to, options);
+    const { snapLevels = this.params.precisions.map((_, level) => level) } = options;
     const aroundAll = async (p: LonLat) => [...new Set((await Promise.all(snapLevels.map((level) => this.cellsAround(p, level)))).flat())];
     const [around, aroundTo] = await Promise.all([aroundAll(from), aroundAll(to)]);
     await this.load([...around, ...aroundTo]);

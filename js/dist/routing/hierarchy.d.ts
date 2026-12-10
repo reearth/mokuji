@@ -2,13 +2,30 @@ import { MokujiIndex } from "../mokuji.js";
 import type { OpenOptions } from "../mokuji.js";
 import type { Route, RouteOptions, RoutingGraph } from "./graph.js";
 import type { HierarchyParams, LonLat } from "./profile.js";
+/** One cell of the hierarchy, or its core, as read. @internal */
+export interface HierarchyCell {
+    /** Its vertices' names. */
+    k: number[];
+    /** A name → its place in `k`. */
+    local: Map<number, number>;
+    p: number[];
+    w: number;
+    e: number[];
+    /** A place → the offsets in `e` of the edges up from it, or across the core. */
+    out: Map<number, number[]>;
+    /** A place → the offsets in `e` of the edges down into it. */
+    into: Map<number, number[]>;
+    /** A place → the vertex's keys at the network's other levels. */
+    up: Map<number, number[]>;
+}
 /** Contraction hierarchies over a network's upper levels, in a graph-ch file
  * bound to the network's, and what of it has been read. */
 export declare class RoutingHierarchy {
     readonly index: MokujiIndex;
     readonly params: HierarchyParams;
     readonly graph: RoutingGraph;
-    private readonly cells;
+    /** The cells read so far, by document. @internal */
+    readonly cells: Map<number, HierarchyCell>;
     private readonly unpacks;
     /** Rounds of payload reads of this file so far. */
     rounds: number;
@@ -25,6 +42,14 @@ export declare class RoutingHierarchy {
     private parse;
     /** Reads the unpack documents not yet read among `docs`, in one round. */
     private loadUnpack;
+    /** The vertex nearest a point among those in the cells `terms`, by its
+     * name: in their documents (read), and in the core. */
+    private nearest;
+    /** The point of the vertex named `name`, in one of the cells `docs` (read). */
+    private pointIn;
+    /** The terms of the hierarchy's cells within `r` metres of a point, read
+     * or not: with `r` 0, the cell holding it and the eight around. */
+    private termsAround;
     /** The documents of the hierarchy's cells within `r` metres of a point. */
     private cover;
     /** The document of the vertex named `name`, whose point is `point`: its
@@ -33,6 +58,7 @@ export declare class RoutingHierarchy {
     /** The cheapest route between two points, as `RoutingGraph.route` finds it,
      * with the network's upper levels searched through the hierarchy. The
      * levels below them are followed only near the ends, so `radius` has to
-     * give each of them a finite one. */
+     * give each of them a finite one. Over every level, the network's file is
+     * not read, unless `snapLevels` asks it to snap the ends. */
     route(from: LonLat, to: LonLat, options?: RouteOptions): Promise<Route>;
 }

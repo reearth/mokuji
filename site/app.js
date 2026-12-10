@@ -12,6 +12,7 @@
 // repeated here in a few lines.
 
 import { MokujiIndex, geohash, jaAddress, locate, lookupPrefix } from "./mokuji/index.js";
+import { RoutingGraph, RoutingHierarchy, metres } from "./mokuji/routing/index.js";
 
 const ORIGIN = "https://whereabouts.reearth.land";
 const DATASETS = `${ORIGIN}/v1/datasets`;
@@ -868,23 +869,18 @@ function addLayers(map) {
 
 // --- routing -------------------------------------------------------------------
 
-// demo/routing's hierarchy: contraction hierarchies over Overture's roads
-// around 和光市, a geohash cell a document, as demo/routing/ch.py writes it.
-// What this reads and how mirrors demo/routing/route.py's Hierarchy; change
-// the two together. The constants are graph.py's, which the file's attrs
-// confirm.
-const ROADS = new URL("./roads-ch.mokuji", import.meta.url).href;
+// demo/routing's files: Overture's roads around 和光市 as a graph-cells file,
+// and contraction hierarchies over every level of it in a graph-ch file bound
+// to it (PROFILES.md), both as demo/routing/build.mjs writes them. The search
+// is mokuji/routing's: over every level, it reads the hierarchy alone, and
+// opens the network only to check the two belong together.
+const ROADS = new URL("./roads.mokuji", import.meta.url).href;
+const ROADS_CH = new URL("./roads-ch.mokuji", import.meta.url).href;
 const ROADS_BOX = [139.52, 35.71, 139.73, 35.86];
 const EXAMPLE = [
   [139.6123, 35.7881], // 和光市駅
   [139.7209, 35.7778], // 赤羽駅
 ];
-
-function metres([lon1, lat1], [lon2, lat2]) {
-  const r = Math.PI / 180;
-  const h = Math.sin(((lat2 - lat1) * r) / 2) ** 2 + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(((lon2 - lon1) * r) / 2) ** 2;
-  return 2 * 6371008.8 * Math.asin(Math.sqrt(h));
-}
 
 /** A geohash cell's bounds, [west, south, east, north]. */
 function cellBounds(hash) {
@@ -903,236 +899,7 @@ function cellBounds(hash) {
   return [lo[0], lo[1], hi[0], hi[1]];
 }
 
-const doc = (key) => Math.floor(key / 65536);
-const slot = (key) => key % 65536;
-
-/** Whether a sorts before b, as Python's tuples do: by each item in turn. */
-function before(a, b) {
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i];
-  return false;
-}
-
-/** A heap of tuples, least first, as route.py's heapq. */
-class Heap {
-  constructor() {
-    this.a = [];
-  }
-  get size() {
-    return this.a.length;
-  }
-  push(x) {
-    const a = this.a;
-    a.push(x);
-    for (let i = a.length - 1; i > 0; ) {
-      const p = (i - 1) >> 1;
-      if (!before(a[i], a[p])) break;
-      [a[p], a[i]] = [a[i], a[p]];
-      i = p;
-    }
-  }
-  pop() {
-    const a = this.a;
-    const top = a[0];
-    const last = a.pop();
-    if (a.length) {
-      a[0] = last;
-      for (let i = 0; ; ) {
-        const l = 2 * i + 1;
-        const r = l + 1;
-        let m = i;
-        if (l < a.length && before(a[l], a[m])) m = l;
-        if (r < a.length && before(a[r], a[m])) m = r;
-        if (m === i) break;
-        [a[m], a[i]] = [a[i], a[m]];
-        i = m;
-      }
-    }
-    return top;
-  }
-}
-
-class Hierarchy {
-  constructor(index, onRound) {
-    this.index = index;
-    const attrs = index.attrs ?? {};
-    this.precision = Number(attrs["cell-precision"]);
-    if (!(this.precision >= 2) || Number(attrs["place-bits"]) !== 16 || !("core" in attrs)) {
-      throw new Error(`${ROADS.split("/").pop()} is not a file of demo/routing/ch.py's`);
-    }
-    this.cells = new Map(); // doc -> { n, up, down, hash }, and the core's
-    this.rounds = 0;
-    this.onRound = onRound;
-  }
-
-  async open() {
-    const top = await this.index.exact("top");
-    this.top = this.index.implied(top).docs[0];
-  }
-
-  /** Reads the cells of `docs` not read yet, in one round. */
-  async load(docs) {
-    const want = [...new Set(docs.filter((d) => !this.cells.has(d)))].sort((a, b) => a - b);
-    if (!want.length) return;
-    this.rounds += 1;
-    const texts = await this.index.payloadSpan(want);
-    want.forEach((d, i) => {
-      const cell = JSON.parse(texts[i]);
-      const add = (m, key, edge) => {
-        if (!m.has(key)) m.set(key, []);
-        m.get(key).push(edge);
-      };
-      cell.up = new Map();
-      cell.down = new Map();
-      if (d === this.top) {
-        const { k, n, e } = cell;
-        cell.point = new Map(k.map((key, j) => [key, [n[2 * j] / 1e6, n[2 * j + 1] / 1e6]]));
-        for (let j = 0; j < e.length; j += 4) {
-          add(cell.up, k[e[j]], [k[e[j + 1]], e[j + 2], e[j + 3]]);
-          add(cell.down, k[e[j + 1]], [k[e[j]], e[j + 2], e[j + 3]]);
-        }
-      } else {
-        for (let j = 0; j < cell.u.length; j += 4) add(cell.up, d * 65536 + cell.u[j], cell.u.slice(j + 1, j + 4));
-        for (let j = 0; j < cell.d.length; j += 4) add(cell.down, d * 65536 + cell.d[j], cell.d.slice(j + 1, j + 4));
-        cell.hash = geohash(cell.n[1] / 1e6, cell.n[0] / 1e6, this.precision);
-      }
-      this.cells.set(d, cell);
-    });
-    this.onRound?.(this);
-  }
-
-  async docsAround([lon, lat]) {
-    const sx = 360 / 2 ** Math.ceil((this.precision * 5) / 2);
-    const sy = 180 / 2 ** Math.floor((this.precision * 5) / 2);
-    const terms = [];
-    for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) terms.push(geohash(lat + dy * sy, lon + dx * sx, this.precision));
-    return (await this.index.exactMany(terms)).map((e) => (e ? this.index.implied(e).docs[0] : null));
-  }
-
-  isCore(key) {
-    return this.cells.get(this.top).point.has(key);
-  }
-
-  point(key) {
-    const core = this.cells.get(this.top).point.get(key);
-    if (core) return core;
-    const n = this.cells.get(doc(key)).n;
-    const i = slot(key) * 2;
-    return [n[i] / 1e6, n[i + 1] / 1e6];
-  }
-
-  /** The edges up from `key` ("up"), or down into it ("down"); null while
-   * its cell is not read. */
-  edges(key, way) {
-    const cell = this.isCore(key) ? this.cells.get(this.top) : this.cells.get(doc(key));
-    return cell ? (cell[way].get(key) ?? []) : null;
-  }
-
-  nearest(at, docs) {
-    let best = null;
-    for (const d of new Set(docs)) {
-      if (d === null) continue;
-      const n = this.cells.get(d).n;
-      for (let i = 0; i < n.length; i += 2) {
-        const m = metres(at, [n[i] / 1e6, n[i + 1] / 1e6]);
-        if (!best || m < best[0]) best = [m, d * 65536 + i / 2];
-      }
-    }
-    return best?.[1] ?? null;
-  }
-
-  /** The quickest route: two searches upwards, from each end, then the
-   * shortcuts on the way unpacked, a round for each depth. */
-  async route(start, end) {
-    if (this.top === undefined) await this.open();
-    const [aroundA, aroundB] = [await this.docsAround(start), await this.docsAround(end)];
-    await this.load([...aroundA, ...aroundB].filter((d) => d !== null).concat([this.top]));
-    const a = this.nearest(start, aroundA);
-    const b = this.nearest(end, aroundB);
-    if (a === null || b === null) return null;
-    const best = [new Map([[a, 0]]), new Map([[b, 0]])];
-    const prev = [new Map(), new Map()];
-    const heaps = [new Heap(), new Heap()];
-    heaps[0].push([0, a]);
-    heaps[1].push([0, b]);
-    let meet = null;
-    let mu = Infinity;
-    if (a === b) [meet, mu] = [a, 0];
-    for (;;) {
-      let waiting = [];
-      for (const [side, way] of [
-        [0, "up"],
-        [1, "down"],
-      ]) {
-        const heap = heaps[side];
-        const dist = best[side];
-        const held = [];
-        while (heap.size) {
-          const [g, key] = heap.pop();
-          if (g > dist.get(key) || g >= mu) continue;
-          const out = this.edges(key, way);
-          if (out === null) {
-            held.push([g, key]);
-            continue;
-          }
-          for (const [other, t, mid] of out) {
-            if (g + t < (dist.get(other) ?? Infinity)) {
-              dist.set(other, g + t);
-              prev[side].set(other, [key, mid]);
-              heap.push([g + t, other]);
-              const there = best[1 - side].get(other);
-              if (there !== undefined && g + t + there < mu) [meet, mu] = [other, g + t + there];
-            }
-          }
-        }
-        waiting = waiting.concat(held);
-        for (const x of held) heap.push(x);
-      }
-      waiting = waiting.filter(([g]) => g < mu);
-      if (!waiting.length) break;
-      await this.load(waiting.map(([, key]) => doc(key)));
-    }
-    if (meet === null) return null;
-    const back = [];
-    for (let key = meet; prev[0].has(key); ) {
-      const [p, mid] = prev[0].get(key);
-      back.push([p, mid]);
-      key = p;
-    }
-    back.reverse();
-    let path = back.map(([p]) => p).concat([meet]);
-    let mids = back.map(([, m]) => m);
-    for (let key = meet; prev[1].has(key); ) {
-      const [next, mid] = prev[1].get(key);
-      path.push(next);
-      mids.push(mid);
-      key = next;
-    }
-    // path[i] -> path[i + 1] by an edge whose middle vertex is mids[i].
-    while (mids.some((m) => m >= 0)) {
-      await this.load(mids.filter((m) => m >= 0).map(doc));
-      const nextPath = [path[0]];
-      const nextMids = [];
-      mids.forEach((m, i) => {
-        const y = path[i + 1];
-        if (m < 0) {
-          nextMids.push(m);
-          nextPath.push(y);
-          return;
-        }
-        const into = new Map(this.edges(m, "down").map(([other, , mm]) => [other, mm]));
-        const out = new Map(this.edges(m, "up").map(([other, , mm]) => [other, mm]));
-        nextMids.push(into.get(path[i]), out.get(y));
-        nextPath.push(m, y);
-      });
-      path = nextPath;
-      mids = nextMids;
-    }
-    await this.load(path.filter((k) => !this.isCore(k)).map(doc));
-    return { tenths: mu, line: path.map((k) => this.point(k)) };
-  }
-}
-
-const route = { file: null, ends: [], last: null, run: 0, drawn: { cells: [], line: [] } };
+const route = { network: null, file: null, ready: false, ends: [], last: null, run: 0, drawn: { cells: [], line: [] } };
 
 function inBox([lon, lat]) {
   const [w, s, e, n] = ROADS_BOX;
@@ -1141,9 +908,16 @@ function inBox([lon, lat]) {
 
 const feature = (geometry) => ({ type: "Feature", properties: {}, geometry });
 
-function cellFeatures(roads) {
-  return [...roads.cells.values()].filter((c) => c.hash).map((c) => {
-    const [w, s, e, n] = cellBounds(c.hash);
+/** The cells a search has read, of either file, as squares on the map; the
+ * core, which is no cell, is not drawn. */
+function cellFeatures(hierarchy) {
+  const hashes = new Set();
+  const at = (n, precision) => geohash(n[1] / 1e6, n[0] / 1e6, precision);
+  for (const [doc, cell] of hierarchy.cells) if (doc !== hierarchy.core && cell.p.length) hashes.add(at(cell.p, hierarchy.params.precision));
+  const graph = hierarchy.graph;
+  for (const cell of graph.cells.values()) if (cell.n.length) hashes.add(at(cell.n, graph.params.precisions[cell.level]));
+  return [...hashes].map((hash) => {
+    const [w, s, e, n] = cellBounds(hash);
     return feature({ type: "Polygon", coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]] });
   });
 }
@@ -1168,11 +942,11 @@ function drawRoute() {
   }
   const km = (metres(a.from, a.to) / 1000).toFixed(1);
   $("reverse-answer").innerHTML = a.found
-    ? `${escape(t(`${(a.found.tenths / 600).toFixed(1)} min by car`, `車で ${(a.found.tenths / 600).toFixed(1)} 分`))}` +
+    ? `${escape(t(`${(a.found.cost / 600).toFixed(1)} min by car`, `車で ${(a.found.cost / 600).toFixed(1)} 分`))}` +
       `<small>${escape(t(`${km} km apart · ${plural(a.rounds, "round")} of reads · ${plural(a.cells, "cell")}`, `直線 ${km} km · ${a.rounds} 往復 · ${a.cells} セル`))}</small>`
     : `${escape(t("No route between them", "この2点を結ぶ道がありません"))}<small>${escape(t(`${plural(a.rounds, "round")}`, `${a.rounds} 往復`))}</small>`;
-  drawReceipt($("reverse-receipt"), { reads: a.reads, bytes: a.bytes, of: route.file.length, ms: a.ms, opened: a.opened });
-  drawShelf($("reverse-shelf"), [route.file]);
+  drawReceipt($("reverse-receipt"), { reads: a.reads, bytes: a.bytes, of: route.network.length + route.file.length, ms: a.ms, opened: a.opened });
+  drawShelf($("reverse-shelf"), [route.network, route.file]);
 }
 
 /** Searches between two points. A search started later, or a switch away
@@ -1180,53 +954,68 @@ function drawRoute() {
 async function routeBetween(from, to) {
   const run = ++route.run;
   const live = () => run === route.run && rev.mode === "route";
-  const file = route.file;
+  const books = [route.network, route.file];
   const log = [];
-  file.source.listener = (r) => log.push(r);
   route.drawn = { cells: [], line: [] };
   drawRouteMap();
   const start = performance.now();
-  let roads;
-  let found = null;
+  let done = false;
+  // A search from nothing read: a reader of each file, with no cells yet.
+  const hierarchy = new RoutingHierarchy(route.file.index, new RoutingGraph(route.network.index));
+  // Each read shows as it comes: the cells read so far, and how many rounds.
+  // A read is logged before its cells are parsed, so the drawing waits a turn.
+  const progress = () => {
+    if (!live() || done) return;
+    route.drawn.cells = cellFeatures(hierarchy);
+    setData("cells", route.drawn.cells);
+    const rounds = hierarchy.rounds + hierarchy.graph.rounds;
+    $("reverse-answer").innerHTML = `${escape(t("Searching…", "探索中…"))}<small>${escape(t(plural(rounds, "round"), `${rounds} 往復`))}</small>`;
+  };
+  // A search still reading when the next starts has its later reads counted
+  // in the next one's receipt: the files are shared, and so is a read.
+  for (const book of books) {
+    book.source.listener = (r) => {
+      log.push(r);
+      setTimeout(progress, 0);
+    };
+  }
+  let found;
   try {
-    // Each round shows as it comes: the cells read so far, and how many rounds.
-    roads = new Hierarchy(file.index, (r) => {
-      if (!live()) return;
-      route.drawn.cells = cellFeatures(r);
-      setData("cells", route.drawn.cells);
-      $("reverse-answer").innerHTML = `${escape(t("Searching…", "探索中…"))}<small>${escape(t(plural(r.rounds, "round"), `${r.rounds} 往復`))}</small>`;
-    });
-    found = await roads.route(from, to);
+    found = await hierarchy.route(from, to);
   } catch (err) {
+    done = true;
     if (live()) $("reverse-answer").textContent = err.message;
     return;
   }
+  done = true;
   const ms = performance.now() - start;
   if (!live()) return;
-  age(file);
-  for (const r of log) file.slices.push({ offset: r.offset, length: r.length, kind: "query" });
+  for (const book of books) {
+    age(book);
+    for (const r of log) if (r.file === book) book.slices.push({ offset: r.offset, length: r.length, kind: "query" });
+  }
   route.last = {
     from,
     to,
-    found,
+    found: found.found ? found : null,
     ms,
-    rounds: roads.rounds,
-    cells: cellFeatures(roads).length,
+    rounds: found.rounds,
+    cells: cellFeatures(hierarchy).length,
     reads: log.length,
     bytes: log.reduce((n, r) => n + r.length, 0),
-    opened: route.opened ? [] : [file],
+    opened: route.opened ? [] : books,
   };
   route.opened = true;
   route.drawn = {
-    cells: cellFeatures(roads),
-    line: found ? [feature({ type: "LineString", coordinates: found.line })] : [],
+    cells: cellFeatures(hierarchy),
+    line: found.found ? [feature({ type: "LineString", coordinates: found.line })] : [],
   };
   drawRouteMap();
   drawRoute();
 }
 
 function routeClick(p) {
-  if (!route.file?.index) return; // still opening
+  if (!route.ready) return; // still opening, or the files did not belong together
   if (!inBox(p)) {
     $("reverse-answer").innerHTML = `${escape(t("Outside the roads", "道路データの外です"))}<small>${escape(HINT())}</small>`;
     return;
@@ -1268,13 +1057,19 @@ async function setMapMode(mode) {
   const [w, s, e, n] = ROADS_BOX;
   rev.map?.fitBounds([[w, s], [e, n]], { padding: 16 });
   drawRouteMap();
-  if (!route.file?.index) {
+  if (!route.ready) {
     $("reverse-answer").textContent = t("Opening the roads…", "道路のファイルを開いています…");
-    route.file ??= new Book(ROADS);
+    route.network ??= new Book(ROADS);
+    route.file ??= new Book(ROADS_CH);
     try {
-      await route.file.open(null, { residentDictionary: true });
+      await Promise.all([route.network.open(null, { residentDictionary: true }), route.file.open(null, { residentDictionary: true })]);
+      // Refused here, not at the first search, if the two do not belong together.
+      new RoutingHierarchy(route.file.index, new RoutingGraph(route.network.index));
+      route.ready = true;
     } catch (err) {
-      route.file = null; // to try again on the next visit to the tab
+      // To try again on the next visit to the tab.
+      route.network = null;
+      route.file = null;
       if (rev.mode === "route") $("reverse-answer").textContent = err.message;
       return;
     }

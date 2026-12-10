@@ -93,6 +93,8 @@ export declare class RoutingGraph {
         key: number;
         m: number;
     } | null;
+    /** Checks the ends and the options both searches take. @internal */
+    check(from: LonLat, to: LonLat, options: RouteOptions): void;
     /** Checks the options both searches take, and snaps each end to the
      * nearest vertex of the cells around it; null if there is none. @internal */
     snap(from: LonLat, to: LonLat, options: RouteOptions): Promise<[{

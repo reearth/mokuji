@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Draw what route.py reads, for the landing page's figure of this demo.
+"""Draw what a search reads, for the landing page's figure of this demo.
 
-    python3 figure.py roads.mokuji roads-ch.mokuji ../../site/routing.json
+    node route.mjs --figure search.json
+    python3 figure.py search.json ../../site/routing.json
 
-Runs route.py's search from 和光市 to 成増 by the hierarchy, as the landing
-page does, and writes, in the figure's own coordinates, the cells it read,
+Takes route.mjs's search from 和光市 to 成増 by the hierarchy, as the landing
+page runs it, and writes, in the figure's own coordinates, the cells it read,
 the route it found and the roads around, for site/figures.js to draw. The roads are Overture's
 (© OpenStreetMap contributors, Overture Maps Foundation, ODbL 1.0), as
 fetch-roads.sh fetched them, thinned to what a figure 320 units wide shows;
@@ -17,10 +18,8 @@ import math
 import pathlib
 import re
 
-from graph import MAIN, cell_size, closed, geohash, stretches
-from route import STATIONS, Hierarchy, Roads
+from graph import MAIN, cell_size, closed, stretches
 
-FROM, TO = "和光市", "成増"
 HEIGHT = 172  # of the figure's 320 × 200, at most; the count goes to the right
 WIDTH = 240  # at most, to leave the count room
 TOP = 14
@@ -30,17 +29,15 @@ STEP = 1.5  # a point closer than this to the one before it is dropped
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("index")
-    parser.add_argument("ch", help="ch.py's file, bound to the index")
+    parser.add_argument("search", help="from route.mjs --figure")
     parser.add_argument("out")
     parser.add_argument("--segments", default=str(pathlib.Path(__file__).resolve().parent / "segments.jsonl"))
     args = parser.parse_args()
 
-    roads = Hierarchy(args.ch, Roads(args.index))
-    found = roads.route(STATIONS[FROM], STATIONS[TO])
-    sx, sy = cell_size()
-    # A cell's name is that of any vertex in it; the core is no cell.
-    read = sorted({geohash(c["n"][1] / 1e6, c["n"][0] / 1e6) for d, c in roads.cells.items() if d != roads.top})
+    found = json.loads(pathlib.Path(args.search).read_text())
+    # The cells are the hierarchy's, of its precision.
+    sx, sy = cell_size(found["precision"])
+    read = found["read"]
     boxes = [cell_box(name) for name in read]
     # The window: the cells read and one more cell all round.
     x0 = min(b[0] for b in boxes) - sx
@@ -125,9 +122,10 @@ def main():
                         lines.setdefault(ends, stretch)
                     if "backward" not in shut:
                         lines.setdefault(ends[::-1], stretch[::-1])
-    route = [roads.point(found["path"][0])]
-    for a, b in zip(found["path"], found["path"][1:]):
-        pa, pb = roads.point(a), roads.point(b)
+    # The route's vertices, rounded as the files hold them.
+    points = [(round(lon, 6), round(lat, 6)) for lon, lat in found["line"]]
+    route = [points[0]]
+    for pa, pb in zip(points, points[1:]):
         route += lines.get((pa, pb), [pa, pb])[1:]
 
     cols = round((x1 - x0) / sx)
@@ -142,20 +140,17 @@ def main():
         "cols": cols,
         "rows": rows,
         "read": [[round(v, 1) for v in (*at(b[0], b[3]), (b[2] - b[0]) * kx, (b[3] - b[1]) * k)] for b in boxes],
-        "cells": sum(
-            1
-            for i in range(cols)
-            for j in range(rows)
-            if roads.index.exact(geohash(y0 + (j + 0.5) * sy, x0 + (i + 0.5) * sx)) is not None
-        ),
-        "rounds": roads.rounds,
+        # The hierarchy's cells: a place whose vertices are all in the core
+        # has none, and is not counted.
+        "cells": sum(1 for name in found["cells"] if within(cell_box(name), (x0, y0, x1, y1))),
+        "rounds": found["rounds"],
         "streets": path(streets),
         "mains": path(mains),
         "route": path([route]),
-        "ends": [[round(v, 1) for v in at(*roads.point(found[e]))] for e in ("from", "to")],
+        "ends": [[round(v, 1) for v in at(*p)] for p in (points[0], points[-1])],
     }
     pathlib.Path(args.out).write_text(json.dumps(figure, ensure_ascii=False, separators=(",", ":")) + "\n")
-    print(f"{args.out}: {len(read)} cells of {figure['cells']} read in {roads.rounds} rounds, "
+    print(f"{args.out}: {len(read)} cells of {figure['cells']} read in {found['rounds']} rounds, "
           f"{len(streets)} streets, {len(mains)} main roads, {pathlib.Path(args.out).stat().st_size // 1024} KB")
 
 
@@ -176,6 +171,12 @@ def numbers(texts):
         out += text
         prev = text
     return out
+
+
+def within(box, window):
+    """Whether a cell's centre is inside the window."""
+    x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return window[0] <= x <= window[2] and window[1] <= y <= window[3]
 
 
 def cell_box(name):

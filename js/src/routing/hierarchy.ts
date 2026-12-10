@@ -10,8 +10,8 @@ import type { Route, RouteOptions, RoutingGraph } from "./graph.js";
 import { RoutingError, hierarchyParamsOf, metres } from "./profile.js";
 import type { HierarchyParams, LonLat } from "./profile.js";
 
-/** One cell of the hierarchy, or its core, as read. */
-interface HierarchyCell {
+/** One cell of the hierarchy, or its core, as read. @internal */
+export interface HierarchyCell {
   /** Its vertices' names. */
   k: number[];
   /** A name → its place in `k`. */
@@ -58,7 +58,8 @@ export class RoutingHierarchy {
   readonly index: MokujiIndex;
   readonly params: HierarchyParams;
   readonly graph: RoutingGraph;
-  private readonly cells = new Map<number, HierarchyCell>();
+  /** The cells read so far, by document. @internal */
+  readonly cells = new Map<number, HierarchyCell>();
   private readonly unpacks = new Map<number, Unpack>();
   /** Rounds of payload reads of this file so far. */
   rounds = 0;
@@ -181,8 +182,39 @@ export class RoutingHierarchy {
     });
   }
 
-  /** The documents of the hierarchy's cells within `r` metres of a point. */
-  private async cover([lon, lat]: LonLat, r: number): Promise<number[]> {
+  /** The vertex nearest a point among those in the cells `terms`, by its
+   * name: in their documents (read), and in the core. */
+  private nearest(p: LonLat, terms: string[], docs: number[]): { key: number; m: number; doc: number } | null {
+    const vw = this.params.vertexWidth;
+    const cells = new Set(terms);
+    let best: { key: number; m: number; doc: number } | null = null;
+    const consider = (doc: number, inside: (q: LonLat) => boolean) => {
+      const cell = this.cells.get(doc)!;
+      cell.k.forEach((name, i) => {
+        const q: LonLat = [cell.p[i * vw]! / 1e6, cell.p[i * vw + 1]! / 1e6];
+        const m = metres(p, q);
+        if ((!best || m < best.m) && inside(q)) best = { key: name, m, doc };
+      });
+    };
+    for (const d of docs) consider(d, () => true);
+    consider(this.core, (q) => cells.has(`c${geohash(q[1], q[0], this.params.precision)}`));
+    return best;
+  }
+
+  /** The point of the vertex named `name`, in one of the cells `docs` (read). */
+  private pointIn(name: number, docs: Iterable<number>): LonLat {
+    const vw = this.params.vertexWidth;
+    for (const d of docs) {
+      const cell = this.cells.get(d);
+      const i = cell?.local.get(name);
+      if (cell && i !== undefined) return [cell.p[i * vw]! / 1e6, cell.p[i * vw + 1]! / 1e6];
+    }
+    throw new RoutingError(`vertex ${name} is not in the cells read`);
+  }
+
+  /** The terms of the hierarchy's cells within `r` metres of a point, read
+   * or not: with `r` 0, the cell holding it and the eight around. */
+  private termsAround([lon, lat]: LonLat, r: number): string[] {
     const bits = 5 * this.params.precision;
     const dLon = 360 / 2 ** Math.ceil(bits / 2);
     const dLat = 180 / 2 ** Math.floor(bits / 2);
@@ -195,7 +227,12 @@ export class RoutingHierarchy {
         terms.add(`c${geohash(y, wrapped, this.params.precision)}`);
       }
     }
-    const found = (await this.index.exactMany([...terms])).filter((e) => e !== null);
+    return [...terms];
+  }
+
+  /** The documents of the hierarchy's cells within `r` metres of a point. */
+  private async cover(point: LonLat, r: number): Promise<number[]> {
+    const found = (await this.index.exactMany(this.termsAround(point, r))).filter((e) => e !== null);
     found.sort((a, b) => a.postingsOffset - b.postingsOffset);
     return [...new Set((await this.index.postingsSpan(found)).flatMap((p) => p.docs))];
   }
@@ -218,7 +255,8 @@ export class RoutingHierarchy {
   /** The cheapest route between two points, as `RoutingGraph.route` finds it,
    * with the network's upper levels searched through the hierarchy. The
    * levels below them are followed only near the ends, so `radius` has to
-   * give each of them a finite one. */
+   * give each of them a finite one. Over every level, the network's file is
+   * not read, unless `snapLevels` asks it to snap the ends. */
   async route(from: LonLat, to: LonLat, options: RouteOptions = {}): Promise<Route> {
     const graph = this.graph;
     const { radius = [], maxCells = Infinity, prefetch = true } = options;
@@ -237,7 +275,29 @@ export class RoutingHierarchy {
       throw new RangeError(`a search through a hierarchy over ${L} level(s) needs a finite radius for levels ${L} to ${levels - 1}`);
     }
     const tally = () => ({ cellsRead: graph.cells.size + this.cells.size, rounds: graph.rounds + this.rounds });
-    const snapped = await graph.snap(from, to, options);
+    // Over every level, the hierarchy's cells hold every vertex and its point:
+    // the ends snap there, in the round that reads the core, and the network
+    // is not read at all. Snapping to some levels only takes the network's.
+    // The candidates are the vertices in the 3 × 3 cells of the hierarchy's
+    // precision around each end, which are the network's own only where its
+    // levels' precisions are the same: elsewhere an end may snap to another
+    // vertex than RoutingGraph.snap's. An end with none there snaps in the
+    // network instead, so that a sparse place is not left without a route.
+    let alone = L === levels && options.snapLevels === undefined;
+    type Snap = { key: number; m: number; doc?: number };
+    let snapped: [Snap, Snap] | null = null;
+    if (alone) {
+      graph.check(from, to, options);
+      const [aroundFrom, aroundTo] = await Promise.all([this.cover(from, 0), this.cover(to, 0)]);
+      await this.load([this.core, ...aroundFrom, ...aroundTo]);
+      const sa = this.nearest(from, this.termsAround(from, 0), aroundFrom);
+      const sb = this.nearest(to, this.termsAround(to, 0), aroundTo);
+      snapped = sa && sb ? [sa, sb] : null;
+      if (!snapped) alone = false;
+    }
+    if (!alone) snapped = await graph.snap(from, to, options);
+    const known = new Map<number, number>(); // a snapped end's name → its document
+    for (const s of snapped ?? []) if (alone && s.doc !== undefined) known.set(s.key, s.doc);
     if (!snapped) return { found: false, reason: "no vertex near an end", ...tally() };
     const [a, b] = snapped;
 
@@ -247,7 +307,9 @@ export class RoutingHierarchy {
     // the hierarchy by its name, itself a key at an upper level.
     const upper = (key: number) => levelOfKey(key) < L;
     const baseCell = (key: number) => graph.cells.get(Math.floor(key / unit))!;
-    const keysOf = (key: number) => [key, ...(baseCell(key).up.get(key % unit) ?? [])];
+    // Snapped in the hierarchy, an end is a vertex's name, every key of which
+    // is at an upper level.
+    const keysOf = (key: number) => (alone ? [key] : [key, ...(baseCell(key).up.get(key % unit) ?? [])]);
     // A vertex's name: its key at the first upper level it is at.
     const nameOf = (keys: number[]) => {
       const uppers = keys.filter(upper).sort((x, y) => levelOfKey(x) - levelOfKey(y));
@@ -265,21 +327,17 @@ export class RoutingHierarchy {
       return cell.w + cell.p[cell.local.get(name)! * this.params.vertexWidth + 2]!;
     };
     const enter = async (name: number, point: LonLat) => {
-      if (!where.has(name)) where.set(name, await this.docOf(name, point));
+      if (!where.has(name)) where.set(name, known.get(name) ?? (await this.docOf(name, point)));
       return name;
     };
+    const endPoint = (key: number) => (alone ? this.pointIn(key, [this.core, ...this.cells.keys()]) : graph.point(key));
     const stateOf = async (key: number) => {
       const name = nameOf(keysOf(key));
-      return upper(key) && name !== null ? enter(name, graph.point(key)) : key;
+      return upper(key) && name !== null ? enter(name, endPoint(key)) : key;
     };
     const pointOf = (state: number) => (upper(state) ? hPoint(state) : graph.point(state));
 
-    const start = await stateOf(a.key);
-    const ends: LonLat[] = [graph.point(a.key), graph.point(b.key)];
-    const goalKeys = keysOf(b.key);
-    const goalName = nameOf(goalKeys);
-    const goals = new Set(goalKeys.filter((k) => !upper(k)));
-    if (goalName !== null) goals.add(await enter(goalName, ends[1]!));
+    const ends: LonLat[] = [endPoint(a.key), endPoint(b.key)];
     const near = (p: LonLat, level: number) => {
       const r = level === 0 ? Infinity : (radius[level] ?? Infinity);
       return r === Infinity || Math.min(metres(p, ends[0]!), metres(p, ends[1]!)) <= r;
@@ -287,9 +345,16 @@ export class RoutingHierarchy {
 
     // The vertices a search may come down into: those within reach of an end,
     // where it may leave the upper levels, and those it reaches them from going
-    // down, found by climbing from them.
-    const [nearFrom, nearTo] = await Promise.all([this.cover(ends[0]!, reach), this.cover(ends[1]!, reach)]);
+    // down, found by climbing from them. The cells covering the ends come in
+    // one round with the core, and hold the ends' own vertices.
+    // With no levels below the hierarchy, the ends' own names are the seeds.
+    const [nearFrom, nearTo] = alone ? [[], []] : await Promise.all([this.cover(ends[0]!, reach), this.cover(ends[1]!, reach)]);
     await this.load([this.core, ...nearFrom, ...nearTo]);
+    const start = await stateOf(a.key);
+    const goalKeys = keysOf(b.key);
+    const goalName = nameOf(goalKeys);
+    const goals = new Set(goalKeys.filter((k) => !upper(k)));
+    if (goalName !== null) goals.add(await enter(goalName, ends[1]!));
     const seeds = new Set<number>();
     for (const doc of [this.core, ...nearFrom, ...nearTo]) {
       const cell = this.cells.get(doc)!;

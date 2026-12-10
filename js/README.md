@@ -367,8 +367,14 @@ and `core` how many vertices are left uncontracted, which a long search reads
 whole. A search through it follows the upper levels everywhere, so `radius`
 gives them none, and reads the network's own cells near the ends, where it
 leaves them, so `radius` has to give a finite one to each level below them.
-It costs what `graph.route` finds with the same options. A hierarchy not bound to the network's file is refused, since its
-keys may be another network's.
+It costs what `graph.route` finds with the same options, from the same
+vertices. Over every level, the hierarchy holds every vertex and its point,
+so a search snaps the ends in the 3 × 3 cells of the hierarchy's precision
+around each, in the round that reads the core, and reads none of the
+network's. Where those cells are not the network's, an end may snap to
+another vertex than `graph.route`'s; where they hold none, and with
+`snapLevels`, the network snaps the ends. A hierarchy not bound
+to the network's file is refused, since its keys may be another network's.
 
 The profile defines the network and its costs, and the search answers for
 that network. What an application adds to the payload is its own: turns a car

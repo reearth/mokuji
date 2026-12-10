@@ -8,6 +8,7 @@
 # The landing page's own files, built in demo/aozora, demo/classics and demo/routing.
 !site/aozora.mokuji
 !site/classics.mokuji
+!site/roads.mokuji
 !site/roads-ch.mokuji
 .DS_Store
 

@@ -35,7 +35,9 @@ searching anyway.
   page `aozora.mokuji`, demo/aozora's, crediting 青空文庫. Routing,
   on the map beside reverse geocoding, reads `roads-ch.mokuji`,
   demo/routing's contraction hierarchies over Overture's roads around
-  和光市, whose roads are credited, with ODbL, wherever they are drawn.
+  和光市, by mokuji/routing, and opens `roads.mokuji`, the network it is
+  bound to, to check the pair. The roads are credited, with ODbL, wherever
+  they are drawn.
 - **A file is drawn as a book's fore-edge.** Fine vertical lines are its
   pages, to scale; vermilion is what a query read; grey is what opening it read
   (the table of contents, kept). That is the only visual metaphor. Do not add a

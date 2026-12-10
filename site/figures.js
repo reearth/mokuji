@@ -295,9 +295,10 @@ function stac() {
 
 // --- a cell is a document; a route reads the cells it reaches ------------------
 
-/** What demo/routing's route.py read from 和光市 to 成増, on Overture's roads:
- *  the cells, the route, and the roads around. figure.py there writes
- *  routing.json; this only draws it. The roads are credited under the cards. */
+/** What demo/routing's search by the hierarchy read from 和光市 to 成増, on
+ *  Overture's roads: the cells, the route, and the roads around. figure.py
+ *  there writes routing.json; this only draws it. The roads are credited
+ *  under the cards. */
 async function routing() {
   const res = await fetch(new URL("./routing.json", import.meta.url));
   if (!res.ok) throw new Error(`routing.json: ${res.status}`);

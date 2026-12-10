@@ -1,29 +1,18 @@
 #!/usr/bin/env python3
-"""Read a road network, and write it as a corpus of cells that a route can be
-found in a cell at a time.
+"""Read a road network, and write it as the vertices and edges build.mjs
+writes a `graph-cells` file from (PROFILES.md).
 
-A road network is not text, and a route is not a search, but the graph can be
-cut into geohash cells, and a cell is a term: its document holds the cell's
-vertices and every edge leaving one of them. A vertex is named by its cell's
-document and its place in the cell, `doc * 65536 + place`, so an edge into
-another cell says which document to read next, by its ID, without the
-dictionary. A route search reads the cells it reaches, not the file.
+    python3 graph.py segments.jsonl --out roads.json
 
-    python3 graph.py segments.jsonl --out roads.tsv
+The roads are Overture's, as fetch-roads.sh fetched them. A vertex is a
+connector, an edge a segment's stretch between two, one way: a road open
+both ways is two edges. The main roads (MAIN) are level 0, in geohash-5
+cells; the rest level 1, in geohash-6. Output, one JSON object:
 
-The roads are Overture's, as fetch-roads.sh fetched them; route.py reads
-them again to check its routes against Dijkstra over the whole graph.
+    {"points": [[lon, lat], ...], "edges": [[from, to, tenths of a second, level], ...]}
 
-Output, one line a cell, in geohash order, which is document order:
-
-    <cell>\\t{"n": [lon * 1e6, lat * 1e6, ...], "e": [place, other's key, tenths of a second, ...],
-             "r": [docs of the cells around], "m": [place, its key among the main roads, ...]}
-
-and then the main roads alone, in cells a precision coarser, for a search
-that keeps to them away from its ends (route.py --levels):
-
-    ~<cell>\\t{"n": [lon * 1e6, lat * 1e6, key among the streets, ...],
-              "e": [place, other's key among the streets, among the main roads, tenths, ...]}
+route.mjs reads it again to check its routes against Dijkstra over the whole
+graph in memory.
 """
 
 import argparse
@@ -36,7 +25,7 @@ PRECISION = 6
 BBOX = (139.52, 35.71, 139.73, 35.86)
 # How fast each class of road is taken, in km/h: a guess at a town's
 # traffic, not its limits, which Overture has for few streets. The first four are the
-# main roads, which --levels keeps to away from the ends.
+# main roads, level 0.
 SPEED = {
     "motorway": 80,
     "trunk": 50,
@@ -249,84 +238,20 @@ def largest_strong(n, edges):
     return {v for v in range(n) if group[v] == biggest}
 
 
-def cells_of(points, edges):
-    """The cells, in geohash order, and each vertex's key."""
-    cell = [geohash(lat, lon) for lon, lat in points]
-    names = sorted(set(cell))
-    doc = {c: d for d, c in enumerate(names)}
-    members = [[] for _ in names]
-    key = [0] * len(points)
-    for v, c in enumerate(cell):
-        key[v] = doc[c] * 65536 + len(members[doc[c]])
-        members[doc[c]].append(v)
-    return names, members, key
-
-
-def main_cells_of(points, edges, first_doc):
-    """The main roads on their own, in cells a precision coarser, numbered
-    from `first_doc` on: their names and each main-road vertex's key there."""
-    on_main = sorted({v for a, b, _, main in edges if main for v in (a, b)})
-    cell = {v: geohash(points[v][1], points[v][0], PRECISION - 1) for v in on_main}
-    names = sorted(set(cell.values()))
-    doc = {c: first_doc + d for d, c in enumerate(names)}
-    count = {}
-    key = {}
-    for v in on_main:
-        d = doc[cell[v]]
-        key[v] = d * 65536 + count.get(d, 0)
-        count[d] = count.get(d, 0) + 1
-    return names, key
-
-
-def corpus(points, edges):
-    names, members, key = cells_of(points, edges)
-    doc = {c: d for d, c in enumerate(names)}
-    main_names, main_key = main_cells_of(points, edges, len(names))
-    at = [[] for _ in names]
-    for a, b, t, _ in edges:
-        at[key[a] // 65536].append((key[a] % 65536, key[b], t))
-    sx, sy = cell_size()
-    for d, name in enumerate(names):
-        n = []
-        for v in members[d]:
-            n += [round(points[v][0] * 1e6), round(points[v][1] * 1e6)]
-        e = [x for edge in at[d] for x in edge]
-        # The cells around, for a reader that reads them in the same round.
-        lon, lat = points[members[d][0]]
-        ring = sorted({doc[c] for dx in (-1, 0, 1) for dy in (-1, 0, 1)
-                       if (c := geohash(lat + dy * sy, lon + dx * sx)) in doc and c != name})
-        # A main-road vertex's key among the main roads, to go up to them.
-        up = [x for i, v in enumerate(members[d]) if v in main_key for x in (i, main_key[v])]
-        yield name + "\t" + json.dumps({"n": n, "e": e, "r": ring, "m": up}, separators=(",", ":"))
-    # The main roads' cells, after the streets': `~` and the cell, each main
-    # vertex's point and key among the streets, and the main edges leaving it, with
-    # the other end's keys among the streets and among the main roads.
-    members_main = [[] for _ in main_names]
-    for v, k in main_key.items():
-        members_main[k // 65536 - len(names)].append(v)
-    main_at = [[] for _ in main_names]
-    for a, b, t, main in edges:
-        if main:
-            main_at[main_key[a] // 65536 - len(names)].append((main_key[a] % 65536, key[b], main_key[b], t))
-    for d, name in enumerate(main_names):
-        vs = sorted(members_main[d], key=lambda v: main_key[v])
-        n = [x for v in vs for x in (round(points[v][0] * 1e6), round(points[v][1] * 1e6), key[v])]
-        e = [x for edge in main_at[d] for x in edge]
-        yield "~" + name + "\t" + json.dumps({"n": n, "e": e}, separators=(",", ":"))
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("segments", nargs="?", default="segments.jsonl", help="from fetch-roads.sh")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     points, edges = load(args.segments)
+    network = {
+        "points": [list(p) for p in points],
+        "edges": [[a, b, t, 0 if main else 1] for a, b, t, main in edges],
+    }
     with open(args.out, "w") as f:
-        for line in corpus(points, edges):
-            f.write(line + "\n")
-    streets = len(cells_of(points, edges)[0])
-    mains = len(main_cells_of(points, edges, streets)[0])
-    print(f"{len(points)} vertices, {len(edges)} edges, {streets} cells of streets, {mains} of main roads")
+        json.dump(network, f, separators=(",", ":"))
+    mains = sum(1 for e in edges if e[3])
+    print(f"{len(points)} vertices, {len(edges)} edges, {mains} of them on main roads")
 
 
 if __name__ == "__main__":
