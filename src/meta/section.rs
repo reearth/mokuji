@@ -119,6 +119,18 @@ pub struct Tokenizer {
     pub params: Value,
 }
 
+/// Which conventions the file's terms and payload follow (`SPEC.md` §6,
+/// `PROFILES.md`): what lets a reader written by someone else answer the
+/// question the file was built for. Adds meaning; changes nothing about how
+/// the file is read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    /// Identifier from the profile registry.
+    pub id: String,
+    /// The profile's parameters, a map.
+    pub params: Value,
+}
+
 /// The metadata section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Meta {
@@ -133,6 +145,8 @@ pub struct Meta {
     pub generator: Generator,
     /// How it was tokenized.
     pub tokenizer: Tokenizer,
+    /// The profile the file follows, or `None`.
+    pub profile: Option<Profile>,
     /// Application-defined additions, or `None` if absent.
     pub attrs: Option<Value>,
     /// The license the index itself is published under, as an SPDX license
@@ -192,6 +206,15 @@ impl Meta {
                 ]),
             ),
         ];
+        if let Some(profile) = &self.profile {
+            entries.push((
+                "profile",
+                cbor::map([
+                    ("id", Value::Text(profile.id.clone())),
+                    ("params", profile.params.clone()),
+                ]),
+            ));
+        }
         if let Some(attrs) = &self.attrs {
             entries.push(("attrs", attrs.clone()));
         }
@@ -293,6 +316,23 @@ impl Meta {
                 params: tokenizer.get("params").cloned().ok_or(Error::Malformed {
                     detail: "metadata tokenizer has no params",
                 })?,
+            },
+            profile: match value.get("profile") {
+                None => None,
+                // SPEC.md §6 makes its shape the format's, so one without an
+                // id or a params map is malformed; only which profiles there
+                // are is the registry's, and an unknown one is read past.
+                Some(profile) => Some(Profile {
+                    id: text(profile, "id", "metadata profile has no id")?,
+                    params: match profile.get("params") {
+                        Some(params @ Value::Map(_)) => params.clone(),
+                        _ => {
+                            return Err(Error::Malformed {
+                                detail: "metadata profile has no params map",
+                            })
+                        }
+                    },
+                }),
             },
             attrs: value.get("attrs").cloned(),
             license: optional_text(&value, "license", "metadata license is not text")?,
@@ -396,6 +436,7 @@ mod tests {
                 id: "space-split".into(),
                 params: cbor::map::<&str>([]),
             },
+            profile: None,
             attrs: None,
             license: None,
             attribution: None,
@@ -406,6 +447,52 @@ mod tests {
     fn round_trips() {
         let meta = sample();
         assert_eq!(Meta::parse(&meta.encode()).unwrap(), meta);
+    }
+
+    #[test]
+    fn a_profile_round_trips_and_one_without_an_id_or_params_map_is_malformed() {
+        let mut meta = sample();
+        meta.profile = Some(Profile {
+            id: "x-anything".into(),
+            params: cbor::map([("precisions", Value::Array(vec![Value::Uint(6)]))]),
+        });
+        assert_eq!(Meta::parse(&meta.encode()).unwrap(), meta);
+
+        // The profile as written, with one field taken out or changed.
+        let with = |profile: Value| {
+            let Value::Map(mut entries) = cbor::decode(&sample().encode()).unwrap() else {
+                unreachable!()
+            };
+            entries.push((Value::Text("profile".into()), profile));
+            entries.sort_by_key(|(k, _)| cbor::encode(k));
+            Meta::parse(&cbor::encode(&Value::Map(entries)))
+        };
+        for (profile, detail) in [
+            (
+                cbor::map([("params", cbor::map::<&str>([]))]),
+                "metadata profile has no id",
+            ),
+            (
+                cbor::map([("id", Value::Text("x-a".into()))]),
+                "metadata profile has no params map",
+            ),
+            (
+                cbor::map([
+                    ("id", Value::Text("x-a".into())),
+                    ("params", Value::Text("precisions=6".into())),
+                ]),
+                "metadata profile has no params map",
+            ),
+            (
+                Value::Text("geohash-cover".into()),
+                "metadata profile has no id",
+            ),
+        ] {
+            assert!(
+                matches!(with(profile), Err(Error::Malformed { detail: d }) if d == detail),
+                "{detail}"
+            );
+        }
     }
 
     #[test]

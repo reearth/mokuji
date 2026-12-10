@@ -238,6 +238,46 @@ fn compaction_refuses_to_mix_licenses() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("license"));
 }
 
+#[test]
+fn compaction_refuses_a_segment_that_follows_another_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = build(dir.path(), "base", BASE);
+    let tsv = dir.path().join("cover.tsv");
+    let cover = dir.path().join("cover.mokuji");
+    std::fs::write(&tsv, DELTA).unwrap();
+    ok(mokuji(&[
+        "build",
+        tsv.to_str().unwrap(),
+        cover.to_str().unwrap(),
+        "--tokenizer",
+        "name-list",
+        "--completions",
+        "2,0,2",
+        "--terms-per-block",
+        "2",
+        "--docs-per-payload-block",
+        "2",
+        "--profile",
+        "x-other",
+    ]));
+    let manifest = dir.path().join("mixed.json");
+    let m = manifest.to_str().unwrap();
+    ok(mokuji(&[
+        "manifest",
+        "new",
+        m,
+        base.to_str().unwrap(),
+        cover.to_str().unwrap(),
+    ]));
+    let output = mokuji(&[
+        "compact",
+        m,
+        dir.path().join("out.mokuji").to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("profile"));
+}
+
 mod folding {
     //! The same property, on generated collections: any split into segments,
     //! any deletes, every prefix, every limit.

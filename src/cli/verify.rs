@@ -66,6 +66,27 @@ pub fn run(path: &Path, source: Option<&Path>) -> Result<(), Error> {
     Ok(())
 }
 
+/// A CBOR value as JSON would write it, for a person to read.
+fn display(value: &crate::meta::Value) -> String {
+    use crate::meta::Value;
+    match value {
+        Value::Uint(n) => n.to_string(),
+        Value::Text(t) => serde_json::to_string(t).expect("a string serializes"),
+        Value::Array(items) => format!(
+            "[{}]",
+            items.iter().map(display).collect::<Vec<_>>().join(",")
+        ),
+        Value::Map(entries) => format!(
+            "{{{}}}",
+            entries
+                .iter()
+                .map(|(k, v)| format!("{}:{}", display(k), display(v)))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    }
+}
+
 /// Prints what the metadata says about the file and where it came from.
 ///
 /// Shared with `info`, which reads only the resident set, so that a reader
@@ -82,6 +103,15 @@ pub fn print_meta(meta: &Meta) {
     }
     if let Some(attribution) = &meta.attribution {
         println!("attribution     {attribution}");
+    }
+    if let Some(profile) = &meta.profile {
+        println!("profile         {}", profile.id);
+        if let crate::meta::Value::Map(entries) = &profile.params {
+            for (key, value) in entries {
+                let key = key.as_text().map_or_else(|| display(key), str::to_string);
+                println!("  {key} = {}", display(value));
+            }
+        }
     }
     if let Some(crate::meta::Value::Map(entries)) = &meta.attrs {
         for (key, value) in entries {

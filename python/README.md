@@ -71,9 +71,12 @@ Every result is accompanied by `index.stats` — the range requests and bytes it
 cost since opening or `reset_stats()` — and `index.attribution` /
 `index.license`, the credit the file states. `index.generator` is the writer
 and every build parameter it records, including any a pipeline added to check
-when it opens the file. `index.generation`, `index.attrs` (the application's
-additions, None when there are none) and `index.tokenizer_params` are the rest
-of what the metadata says, and `index.meta` all of it; `decode_cbor` decodes
+when it opens the file. `index.profile` is the profile the file follows
+(`PROFILES.md`), a `Profile` with its `id` and `params`, or None; a profile
+without an id or a params map makes the file malformed, and one this reader
+does not know is read past. `index.generation`, `index.attrs` (the
+application's additions, None when there are none) and `index.tokenizer_params`
+are the rest of what the metadata says, and `index.meta` all of it; `decode_cbor` decodes
 other CBOR the same way.
 
 ### A file bound to another
@@ -160,9 +163,11 @@ hits = lookup_prefix(index, q, 10, [q])
 
 `locate` answers from a file of geohash coverings, as `demo/reverse` builds:
 each polygon a document keyed by the cells that cover it, its label and rings
-as payload, and the file's `attrs` saying how (`geohash-precisions`,
-`geometry=delta-int-1e…`, and `payload-fields` for a label cut at U+001F).
-It looks up the point's cell at every precision at once and tests the
+as payload, and the file's `geohash-cover` profile (`PROFILES.md`) saying how:
+its `precisions`, its `geometry` (`delta-int-1e…`), and `fields` for a label
+cut at U+001F. A file with no profile may say the same in `attrs`, as files
+did before the registry (`geohash-precisions`, `geometry`, `payload-fields`);
+a file following another profile is not read as one. It looks up the point's cell at every precision at once and tests the
 candidates' rings even-odd.
 
 ```python
@@ -262,6 +267,18 @@ from mokuji import Bound
 names = MokujiIndex.open("names.mokuji")
 built_against = Provenance(
     "sha2-256:…", "names.mokuji", None, None, Bound(names.digest, names.file_length)
+)
+```
+
+A file that follows a profile from `PROFILES.md` says so with `profile`, a dict
+of its `id` and `params`; `Metadata` raises `BuildError` for one without a text
+id or a params dict:
+
+```python
+meta = Metadata(
+    sources=[…],
+    tokenizer_id="space-split",
+    profile={"id": "geohash-cover", "params": {"precisions": [5, 6], "geometry": "delta-int-1e5"}},
 )
 ```
 

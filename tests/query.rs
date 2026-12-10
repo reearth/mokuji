@@ -3,10 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mokuji::meta::{cbor_map, ContentHash, Generator, Meta, Source, Tokenizer, Value};
+use mokuji::meta::{cbor_map, ContentHash, Generator, Meta, Profile, Source, Tokenizer, Value};
 use mokuji::query::{
-    cells_around, contains, decode_rings, geohash, locate, lookup_prefix, LocateOptions,
-    PrefixMatch,
+    cells_around, contains, decode_rings, fields_of, geohash, locate, lookup_prefix, precisions_of,
+    scale_of, LocateOptions, PrefixMatch,
 };
 use mokuji::write::{Builder, Options};
 use mokuji::{block_on, Error, MokujiIndex, SliceReader};
@@ -172,6 +172,37 @@ fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f64; 2]> {
 /// Two blocks side by side, the first with a courtyard, each keyed by the
 /// cells its corners are in at precisions 5 and 6.
 fn coverings() -> MokujiIndex<SliceReader> {
+    let text = |s: &str| Value::Text(s.to_string());
+    coverings_declared(
+        Some(Profile {
+            id: "geohash-cover".to_string(),
+            params: cbor_map([
+                (
+                    "precisions",
+                    Value::Array(vec![Value::Uint(5), Value::Uint(6)]),
+                ),
+                ("geometry", text("delta-int-1e5")),
+                ("fields", Value::Array(vec![text("CODE"), text("NAME")])),
+            ]),
+        }),
+        None,
+    )
+}
+
+/// The same file, saying so in `attrs` as files did before `PROFILES.md`.
+fn coverings_in_attrs() -> MokujiIndex<SliceReader> {
+    let text = |s: &str| Value::Text(s.to_string());
+    coverings_declared(
+        None,
+        Some(cbor_map([
+            ("geohash-precisions", text("5,6")),
+            ("geometry", text("delta-int-1e5")),
+            ("payload-fields", text("CODE,NAME")),
+        ])),
+    )
+}
+
+fn coverings_declared(profile: Option<Profile>, attrs: Option<Value>) -> MokujiIndex<SliceReader> {
     let places = [
         (
             "A",
@@ -212,7 +243,6 @@ fn coverings() -> MokujiIndex<SliceReader> {
             builder.add_posting(cell.as_bytes(), doc, 1).unwrap();
         }
     }
-    let text = |s: &str| Value::Text(s.to_string());
     let meta = Meta {
         generation: 1,
         sources: vec![Source {
@@ -231,11 +261,8 @@ fn coverings() -> MokujiIndex<SliceReader> {
             id: "identity".to_string(),
             params: cbor_map(Vec::<(String, Value)>::new()),
         },
-        attrs: Some(cbor_map([
-            ("geohash-precisions", text("5,6")),
-            ("geometry", text("delta-int-1e5")),
-            ("payload-fields", text("CODE,NAME")),
-        ])),
+        profile,
+        attrs,
         license: None,
         attribution: None,
     };
@@ -271,6 +298,77 @@ fn locate_finds_the_polygons_holding_a_point_named_by_the_files_fields() {
     let courtyard = block_on(locate(&index, 35.6825, 139.7625, &options)).unwrap();
     assert!(courtyard.candidates >= 1);
     assert!(courtyard.inside.is_empty());
+}
+
+#[test]
+fn locate_reads_a_file_that_says_so_in_attrs_as_one_with_the_profile() {
+    let options = LocateOptions::default();
+    let profiled = block_on(locate(&coverings(), 35.6801, 139.7699, &options)).unwrap();
+    let older = block_on(locate(&coverings_in_attrs(), 35.6801, 139.7699, &options)).unwrap();
+    let labels = |found: &mokuji::query::Located| {
+        found
+            .inside
+            .iter()
+            .map(|p| p.label.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&profiled), labels(&older));
+    assert_eq!(profiled.candidates, older.candidates);
+    assert_eq!(
+        fields_of(&coverings()),
+        Some(vec!["CODE".into(), "NAME".into()])
+    );
+    assert_eq!(precisions_of(&coverings_in_attrs()), Some(vec![5, 6]));
+}
+
+#[test]
+fn a_profile_says_what_it_says_and_attrs_beside_another_are_not_read() {
+    let text = |s: &str| Value::Text(s.to_string());
+    let attrs = || {
+        Some(cbor_map([
+            ("geohash-precisions", text("5,6")),
+            ("geometry", text("delta-int-1e5")),
+        ]))
+    };
+    // Another profile: its file is not a covering, whatever its attrs say.
+    let other = coverings_declared(
+        Some(Profile {
+            id: "x-other".to_string(),
+            params: cbor_map(Vec::<(String, Value)>::new()),
+        }),
+        attrs(),
+    );
+    assert_eq!(precisions_of(&other), None);
+    assert_eq!(scale_of(&other), None);
+    assert_eq!(fields_of(&other), None);
+    // Precisions out of order, or out of range, are no precisions.
+    for precisions in [vec![6, 5], vec![0], vec![13], vec![]] {
+        let index = coverings_declared(
+            Some(Profile {
+                id: "geohash-cover".to_string(),
+                params: cbor_map([(
+                    "precisions",
+                    Value::Array(precisions.iter().map(|&p| Value::Uint(p)).collect()),
+                )]),
+            }),
+            None,
+        );
+        assert_eq!(precisions_of(&index), None, "{precisions:?}");
+    }
+    // A scale finer than a geohash can tell apart is no scale, in either form.
+    let cover = |geometry: &str| {
+        coverings_declared(
+            Some(Profile {
+                id: "geohash-cover".to_string(),
+                params: cbor_map([("geometry", text(geometry))]),
+            }),
+            None,
+        )
+    };
+    assert_eq!(scale_of(&cover("delta-int-1e12")), Some(1e12));
+    assert_eq!(scale_of(&cover("delta-int-1e13")), None);
+    let old = coverings_declared(None, Some(cbor_map([("geometry", text("delta-int-1e13"))])));
+    assert_eq!(scale_of(&old), None);
 }
 
 #[test]

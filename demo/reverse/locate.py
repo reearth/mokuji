@@ -8,13 +8,15 @@ against it.
 
     python3 locate.py reverse.mokuji 35.681236 139.767125
 
-The index records which geohash precisions it holds under `geohash-precisions`,
-so a reader learns how many lookups to make from the file rather than from an
-agreement with whoever built it. Without that it would have to try every
+The index records which geohash precisions it holds, as the `geohash-cover`
+profile's `precisions` (PROFILES.md) or, in a file built before the registry,
+under `geohash-precisions` in its attrs, so a reader learns how many lookups to
+make from the file rather than from an agreement with whoever built it. Without that it would have to try every
 precision, which is still bounded — just wastefully.
 """
 
 import argparse
+import json
 import pathlib
 import subprocess
 import sys
@@ -34,10 +36,32 @@ def attrs(mokuji, path):
         [mokuji, "info", str(path)], capture_output=True, text=True, check=True
     ).stdout
     found = {}
+    declared = {}
+    profiles = []
+    profile = None
     for line in out.splitlines():
+        if not line.startswith("  "):
+            # A profile's parameters are the indented lines right after it.
+            profile = None
         if line.startswith("attr "):
             key, _, value = line[len("attr ") :].strip().partition(" = ")
             found[key] = value
+        elif line.startswith("profile "):
+            profile = line[len("profile ") :].strip()
+            profiles.append(profile)
+        elif profile == "geohash-cover":
+            # A profile's parameters, as JSON, under the names files used in
+            # attrs before it.
+            key, _, value = line.strip().partition(" = ")
+            value = json.loads(value)
+            old = {"precisions": "geohash-precisions", "fields": "payload-fields"}
+            declared[old.get(key, key)] = (
+                ",".join(str(v) for v in value) if isinstance(value, list) else value
+            )
+    # As the libraries read it: the profile's parameters, attrs only in a file
+    # that names no profile, and nothing from a file that follows another.
+    if profiles:
+        return declared if profiles == ["geohash-cover"] else {}
     return found
 
 
@@ -64,7 +88,8 @@ def lookup(mokuji, path, term):
 def scale_of(meta):
     """Integers per degree the geometry is stored at, as the file records it.
 
-    `--meta geometry=delta-int-1e6` from the build; a file built with
+    The profile's `geometry`, or `--meta geometry=delta-int-1e6` from an
+    older build; a file built with
     `covering.py --decimals 5` says `1e5`. Absent, the encoder's default.
     """
     declared = meta.get("geometry", "")

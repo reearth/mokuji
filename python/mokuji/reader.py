@@ -149,6 +149,19 @@ class Generator:
 
 
 @dataclass(frozen=True)
+class Profile:
+    """Which conventions the file's terms and payload follow (SPEC.md §6,
+    PROFILES.md): what lets a reader written by someone else answer the
+    question the file was built for. Adds meaning; changes nothing about how
+    the file is read."""
+
+    # Identifier from the profile registry.
+    id: str
+    # The profile's parameters, a map.
+    params: dict
+
+
+@dataclass(frozen=True)
 class Bound:
     """The Mokuji file a source entry binds a file to (SPEC.md §6.1): its
     digest (§5.9) and its length, both of which a reader holds once it has
@@ -884,11 +897,25 @@ class MokujiIndex:
         self.tokenizer_id = _text(_field(_field(self.meta, "tokenizer"), "id")) or "identity"
         tokenizer_params = _field(_field(self.meta, "tokenizer"), "params")
         # The tokenizer's parameters, and the application's own additions
-        # (SPEC.md §6): a file of geohash coverings says in `attrs` how it was
-        # built, and a reader acts on that rather than on an agreement.
+        # (SPEC.md §6). A file of geohash coverings built before the profile
+        # registry says in `attrs` how it was built.
         self.tokenizer_params = tokenizer_params if isinstance(tokenizer_params, dict) else {}
         attrs = _field(self.meta, "attrs")
         self.attrs = attrs if isinstance(attrs, dict) else None
+        # The profile the file follows, or None. SPEC.md §6 makes its shape the
+        # format's, so one without an id or a params map, or a null, is a
+        # malformed file; only which profiles there are is the registry's, and
+        # an unknown one is read past.
+        profile = _field(self.meta, "profile")
+        self.profile = None
+        if isinstance(self.meta, dict) and "profile" in self.meta:
+            profile_id = _text(_field(profile, "id"))
+            if profile_id is None:
+                raise MokujiError("metadata profile has no id")
+            profile_params = _field(profile, "params")
+            if not isinstance(profile_params, dict):
+                raise MokujiError("metadata profile has no params map")
+            self.profile = Profile(profile_id, profile_params)
         generation = _field(self.meta, "generation")
         self.generation = (
             generation if isinstance(generation, int) and not isinstance(generation, bool) and generation >= 0 else 0

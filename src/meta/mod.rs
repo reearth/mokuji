@@ -16,4 +16,4 @@ mod cbor;
 mod section;
 
 pub use cbor::{decode, encode, map as cbor_map, Value};
-pub use section::{is_rfc3339, Bound, ContentHash, Generator, Meta, Source, Tokenizer};
+pub use section::{is_rfc3339, Bound, ContentHash, Generator, Meta, Profile, Source, Tokenizer};

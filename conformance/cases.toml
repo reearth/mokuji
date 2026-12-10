@@ -33,6 +33,7 @@
 # them: a chunk costs a read the first time, and none once held.
 # `names-companion` is bound to `names`, and `names-longer` is `names` with a
 # byte after its last section (SPEC.md §6.1); the pair cases use them.
+# `cover` and `cover-attrs` are polygons for the located cases below.
 
 [[case]]
 name = "single term"
@@ -401,6 +402,114 @@ source = "names"
 holds = false
 reads = 0
 
+# Located cases (PROFILES.md, geohash-cover): the polygons holding a point at
+# `lat`, `lon`. `cell` is the point's cell at the finest precision the file
+# declares, `candidates` how many documents its cells name, and `inside` the
+# labels of those holding the point, in document order. Reads exclude opening.
+#
+# `cover` declares the profile; `cover-attrs` says the same in `attrs`, as
+# files did before the profile registry, and is answered the same.
+
+[[locate]]
+name = "in two polygons, one inside the other"
+fixture = "cover"
+lat = 35.6815
+lon = 139.7633
+cell = "xn76urs"
+candidates = 2
+inside = ["A\u001FOuter", "B\u001FInner"]
+reads = 2
+
+[[locate]]
+name = "in one polygon, whose finer cell names nothing"
+fixture = "cover"
+lat = 35.68
+lon = 139.76
+cell = "xn76ur6"
+candidates = 1
+inside = ["A\u001FOuter"]
+reads = 2
+
+[[locate]]
+name = "in a ring with a hole"
+fixture = "cover"
+lat = 35.6825
+lon = 139.77
+cell = "xn76uxc"
+candidates = 2
+inside = ["C\u001FCourtyard"]
+reads = 2
+
+[[locate]]
+name = "in the hole"
+fixture = "cover"
+lat = 35.6808
+lon = 139.7735
+cell = "xn76ux7"
+candidates = 2
+inside = []
+reads = 2
+
+[[locate]]
+name = "where no cell is"
+fixture = "cover"
+lat = 35.6
+lon = 139.6
+cell = "xn7688v"
+candidates = 0
+inside = []
+reads = 1
+
+[[locate]]
+name = "in two polygons, one inside the other"
+fixture = "cover-attrs"
+lat = 35.6815
+lon = 139.7633
+cell = "xn76urs"
+candidates = 2
+inside = ["A\u001FOuter", "B\u001FInner"]
+reads = 2
+
+[[locate]]
+name = "in one polygon, whose finer cell names nothing"
+fixture = "cover-attrs"
+lat = 35.68
+lon = 139.76
+cell = "xn76ur6"
+candidates = 1
+inside = ["A\u001FOuter"]
+reads = 2
+
+[[locate]]
+name = "in a ring with a hole"
+fixture = "cover-attrs"
+lat = 35.6825
+lon = 139.77
+cell = "xn76uxc"
+candidates = 2
+inside = ["C\u001FCourtyard"]
+reads = 2
+
+[[locate]]
+name = "in the hole"
+fixture = "cover-attrs"
+lat = 35.6808
+lon = 139.7735
+cell = "xn76ux7"
+candidates = 2
+inside = []
+reads = 2
+
+[[locate]]
+name = "where no cell is"
+fixture = "cover-attrs"
+lat = 35.6
+lon = 139.6
+cell = "xn7688v"
+candidates = 0
+inside = []
+reads = 1
+
 # Collection cases (MANIFEST.md §3.2). `manifest` names a manifest in
 # fixtures/; `segments` and `docs` give each result as the segment it is in and
 # its ID there. Reads include the payload, and exclude opening.
@@ -676,3 +785,15 @@ name = "chunk-zero-length"
 fixture = "malformed/chunk-zero-length"
 rule = "SPEC.md §5.5.1a: a payload block of length zero"
 query = "tokyo"
+
+[[malformed]]
+name = "profile-no-id"
+fixture = "malformed/profile-no-id"
+rule = "SPEC.md §6: a profile with no id"
+query = "outer"
+
+[[malformed]]
+name = "profile-no-params"
+fixture = "malformed/profile-no-params"
+rule = "SPEC.md §6: a profile with no params map"
+query = "outer"

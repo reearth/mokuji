@@ -29,6 +29,10 @@ type Metadata struct {
 	// parameters.
 	TokenizerID     string
 	TokenizerParams map[string]any
+	// The profile the file follows (PROFILES.md), recorded when not nil: an
+	// identifier from the registry, which must not be empty, and its
+	// parameters, recorded as an empty map when nil.
+	Profile *Profile
 	// Application-defined additions; recorded when not nil.
 	Attrs map[string]any
 	// The license the index itself is published under, as an SPDX
@@ -81,6 +85,15 @@ func (m *Metadata) Encode() ([]byte, error) {
 			"id":     m.TokenizerID,
 			"params": orEmptyMap(m.TokenizerParams),
 		},
+	}
+	if m.Profile != nil {
+		if m.Profile.ID == "" {
+			return nil, buildError("a profile has no id")
+		}
+		root["profile"] = map[string]any{
+			"id":     m.Profile.ID,
+			"params": orEmptyMap(m.Profile.Params),
+		}
 	}
 	if m.Attrs != nil {
 		root["attrs"] = m.Attrs

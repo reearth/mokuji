@@ -82,31 +82,46 @@ export function contains(rings, x, y) {
   return inside;
 }
 
+/** Where the file says how it was built: the `geohash-cover` profile's
+ * parameters (PROFILES.md), its attrs if it names no profile, as files did
+ * before the registry, or nothing if it follows another profile. Read as the
+ * libraries read them, with the older attrs' names. */
+function declared(index) {
+  const profile = index.meta?.profile;
+  if (profile === undefined) {
+    const attrs = index.meta?.attrs ?? {};
+    return { precisions: attrs["geohash-precisions"], geometry: attrs.geometry };
+  }
+  return profile?.id === "geohash-cover" ? profile.params ?? {} : {};
+}
+
 /** Which geohash precisions this index holds, as it records them itself.
  *
- * The format has no opinion about geohashes, so it does not define this. It
- * carries it: `--meta geohash-precisions=6,7` puts it in the application-defined
- * `attrs` map (SPEC.md §6). Without it a reader has to probe every precision —
- * still bounded, just wasteful.
+ * The format has no opinion about geohashes, so it does not define this. The
+ * `geohash-cover` profile does: `--profile-param precisions=[6,7]`. A file
+ * built before the profile registry said `--meta geohash-precisions=6,7`, in
+ * the application-defined `attrs` map (SPEC.md §6). Without either a reader
+ * has to probe every precision — still bounded, just wasteful.
  */
 export function precisionsOf(index, fallback = [1, 2, 3, 4, 5, 6, 7]) {
-  const declared = index.meta?.attrs?.["geohash-precisions"];
-  if (typeof declared !== "string") return fallback;
-  const parsed = declared
-    .split(",")
-    .map((p) => Number(p.trim()))
+  const given = declared(index).precisions;
+  const listed = Array.isArray(given) ? given : typeof given === "string" ? given.split(",") : null;
+  if (!listed) return fallback;
+  const parsed = listed
+    .map((p) => Number(String(p).trim()))
     .filter((p) => Number.isInteger(p) && p > 0 && p <= 12);
   return parsed.length > 0 ? parsed : fallback;
 }
 
 /** Integers per degree the geometry is stored at, as the file records it.
  *
- * `--meta geometry=delta-int-1e6` from the build; an index built with
+ * The profile's `geometry`, or `--meta geometry=delta-int-1e6` from an older
+ * build; an index built with
  * `covering.py --decimals 5` says `1e5`. Absent, the encoder's default.
  */
 export function scaleOf(index, fallback = 1e6) {
-  const declared = index.meta?.attrs?.geometry;
-  const match = typeof declared === "string" && /^delta-int-1e(\d{1,2})$/.exec(declared);
+  const given = declared(index).geometry;
+  const match = typeof given === "string" && /^delta-int-1e(\d{1,2})$/.exec(given);
   return match ? 10 ** Number(match[1]) : fallback;
 }
 

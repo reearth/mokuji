@@ -11,7 +11,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
-import { MokujiCollection, MokujiError, MokujiIndex, bigram, jaAddress, nameList } from "../dist/index.js";
+import { MokujiCollection, MokujiError, MokujiIndex, bigram, jaAddress, nameList, locate } from "../dist/index.js";
 
 const CONFORMANCE = fileURLToPath(new URL("../../conformance/", import.meta.url));
 
@@ -214,6 +214,30 @@ test("a source of another length is not the one a file was bound to", async () =
   const far = await unsized(padded);
   assert.equal(far.fileLength, undefined);
   assert.equal(companion.boundTo(far), true);
+});
+
+for (const testCase of tables.locate ?? []) {
+  test(`locate: ${testCase.name} (${testCase.fixture})`, async () => {
+    const index = await MokujiIndex.open(await fileSource(testCase.fixture));
+    index.coalesce = false;
+    index.resetStats();
+    const found = await locate(index, testCase.lat, testCase.lon);
+    assert.equal(found.cell, testCase.cell);
+    assert.equal(found.candidates, testCase.candidates);
+    assert.deepEqual(found.inside.map((p) => p.label), testCase.inside);
+    assert.equal(index.stats.requests, testCase.reads, "read count");
+  });
+}
+
+test("the locate cases were read", () => {
+  assert.ok((tables.locate ?? []).length > 0);
+});
+
+test("a file under a profile says which, and one before the registry says none", async () => {
+  const cover = await MokujiIndex.open(await fileSource("cover"));
+  assert.equal(cover.profile.id, "geohash-cover");
+  assert.ok(Array.isArray(cover.profile.params.precisions));
+  assert.equal((await MokujiIndex.open(await fileSource("cover-attrs"))).profile, null);
 });
 
 for (const testCase of tables.collection ?? []) {

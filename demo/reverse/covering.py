@@ -307,7 +307,8 @@ def main():
         type=int,
         default=6,
         help="decimal places of a degree to store coordinates at: 6 is about "
-        "10 cm, 5 about a metre. Record it with --meta geometry=delta-int-1e<N>",
+        "10 cm, 5 about a metre. Record it with "
+        "--profile-param 'geometry=\"delta-int-1e<N>\"'",
     )
     parser.add_argument(
         "--terms",

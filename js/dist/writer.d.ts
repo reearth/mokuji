@@ -128,6 +128,14 @@ export interface Metadata {
     /** An identifier from TOKENIZERS.md. */
     tokenizerId: string;
     tokenizerParams?: Record<string, CborInput>;
+    /** The profile the file follows (PROFILES.md): an identifier from the
+     * registry and its parameters. What a profile defines goes here rather
+     * than in `attrs`, so that an application's keys and a registry's never
+     * meet. */
+    profile?: {
+        id: string;
+        params: Record<string, CborInput>;
+    } | null;
     /** Application-defined additions. */
     attrs?: Record<string, CborInput> | null;
     /** The index's own license, as an SPDX expression. */

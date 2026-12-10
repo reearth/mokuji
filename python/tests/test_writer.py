@@ -233,7 +233,7 @@ class Fixtures(unittest.TestCase):
 class Meta(unittest.TestCase):
     def test_encodes_as_the_fixtures_do(self):
         # Canonical CBOR has one encoding for one value.
-        for name in ("tiny", "dict", "names", "names-delta", "names-companion"):
+        for name in ("tiny", "dict", "names", "names-delta", "names-companion", "cover", "cover-attrs"):
             with self.subTest(name):
                 file = fixture_bytes(name)
                 index = MokujiIndex.open(BytesSource(file))
@@ -245,11 +245,23 @@ class Meta(unittest.TestCase):
                     generator_params=index.meta["generator"]["params"],
                     tokenizer_id=index.tokenizer_id,
                     tokenizer_params=index.meta["tokenizer"]["params"],
+                    profile=index.meta.get("profile"),
                     attrs=index.meta.get("attrs"),
                     license=index.license,
                     attribution=index.attribution,
                 )
                 self.assertEqual(meta.encode(), meta_of(file))
+
+    def test_rejects_a_profile_no_reader_would_open(self):
+        for profile in ({"params": {}}, {"id": 1, "params": {}}, {"id": "", "params": {}}, {"id": "geohash-cover"}, {"id": "x", "params": []}, "x"):
+            with self.subTest(profile):
+                with self.assertRaises(BuildError):
+                    Metadata(profile=profile)
+        # Nor one spoiled after it was given.
+        meta = Metadata(profile={"id": "x-mine", "params": {}})
+        meta.profile["params"] = None
+        with self.assertRaises(BuildError):
+            meta.encode()
 
     def test_canonical_cbor(self):
         for value, hex_ in [

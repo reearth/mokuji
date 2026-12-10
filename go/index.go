@@ -123,6 +123,18 @@ type Generator struct {
 	Params map[string]any
 }
 
+// Profile is which conventions a file's terms and payload follow (SPEC.md
+// §6, PROFILES.md): what lets a reader written by someone else answer the
+// question the file was built for. It adds meaning, and changes nothing about
+// how the file is read.
+type Profile struct {
+	// Identifier from the profile registry.
+	ID string
+	// The profile's parameters, with values as the metadata decodes them
+	// (see decodeCBOR for the Go types).
+	Params map[string]any
+}
+
 type Provenance struct {
 	// `<algorithm>:<lowercase hex>`.
 	ContentHash string
@@ -190,9 +202,13 @@ type Index struct {
 	// The tokenizer's parameters, empty when the file states none.
 	TokenizerParams map[string]any
 	// The application-defined additions, nil when the file has none. What
-	// they mean is the application's: demo/reverse records how a file of
-	// geohash coverings was built here, and Locate reads it.
+	// they mean is the application's. Files of geohash coverings said how
+	// they were built here before the profile registry, and Locate still
+	// reads it from a file with no profile.
 	Attrs map[string]any
+	// The profile the file follows, nil when it names none. Locate reads
+	// `geohash-cover`'s parameters.
+	Profile *Profile
 
 	// Resident sections, nil when the file has none.
 	DocLengths  []uint64
@@ -625,7 +641,9 @@ func (ix *Index) open(ctx context.Context) error {
 	if end != len(meta) {
 		return malformed("trailing bytes after the metadata")
 	}
-	ix.readMeta()
+	if err := ix.readMeta(); err != nil {
+		return err
+	}
 
 	// A digest by an algorithm this reader does not know is no digest to it,
 	// and does not make the file unreadable (SPEC.md §5.9).
@@ -735,7 +753,7 @@ func (ix *Index) open(ctx context.Context) error {
 	return nil
 }
 
-func (ix *Index) readMeta() {
+func (ix *Index) readMeta() error {
 	tokenizer := field(field(ix.Meta, "tokenizer"), "id")
 	ix.TokenizerID = text(tokenizer)
 	if ix.TokenizerID == "" {
@@ -758,6 +776,14 @@ func (ix *Index) readMeta() {
 		ix.TokenizerParams = map[string]any{}
 	}
 	ix.Attrs = textKeys(field(ix.Meta, "attrs"))
+	// Present is present, null included: a null profile has no id.
+	if root, _ := ix.Meta.(map[any]any); root != nil {
+		if _, present := root["profile"]; present {
+			if err := ix.readProfile(root["profile"]); err != nil {
+				return err
+			}
+		}
+	}
 	if sources, ok := field(ix.Meta, "source").([]any); ok {
 		for _, s := range sources {
 			length, _ := field(s, "length").(uint64)
@@ -774,6 +800,23 @@ func (ix *Index) readMeta() {
 	// A tokenizer this reader does not know leaves the file readable, just
 	// not reachable by an unnormalized query: it is used as typed.
 	ix.tokenize = tokenizers[ix.TokenizerID]
+	return nil
+}
+
+func (ix *Index) readProfile(profile any) error {
+	// SPEC.md §6 makes its shape the format's, so a profile without an id or
+	// a params map is malformed; only which profiles there are is the
+	// registry's, and an unknown one is read past.
+	id, ok := field(profile, "id").(string)
+	if !ok {
+		return malformed("metadata profile has no id")
+	}
+	params := textKeys(field(profile, "params"))
+	if params == nil {
+		return malformed("metadata profile has no params map")
+	}
+	ix.Profile = &Profile{ID: id, Params: params}
+	return nil
 }
 
 // textKeys is a decoded map's entries under text keys, nil when v is not a

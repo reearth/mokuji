@@ -24,7 +24,8 @@ python3 covering.py --geojson boundaries/boundaries.geojson --out reverse.tsv \
 mokuji build reverse.tsv reverse.mokuji --tokenizer space-split \
     --no-freqs --no-doc-lengths \
     $(python3 ../provenance.py args boundaries/pref13.zip) --source covering.py \
-    --meta geohash-precisions=6,7 --meta geometry=delta-int-1e6 \
+    --profile geohash-cover --profile-param 'precisions=[6,7]' \
+    --profile-param 'geometry="delta-int-1e6"' \
     --attribution "出典：政府統計の総合窓口(e-Stat)（令和2年国勢調査 小地域境界）を加工して作成"
 ```
 
@@ -118,11 +119,14 @@ lookup per precision the index declares, plus the payload blocks the candidates
 land in. Nothing about it is spatial from the format's side.
 
 **A file can carry what the format has no opinion about.** A reader has to know
-which precisions to probe, and the format has no business defining that — so
-`--meta geohash-precisions=6,7` records it in the application-defined `attrs`
-map the specification already reserved (§6). Without it a reader would have to
-try every precision from 1 up: still bounded, just seven lookups instead of two.
-This demo is why the flag exists.
+which precisions to probe, and the format has no business defining that. This
+demo first recorded them with `--meta geohash-precisions=6,7`, in the
+application-defined `attrs` map (`SPEC.md` §6), which only a reader that had
+read this demo knew to look for. Now the file says it follows the
+`geohash-cover` profile (`../../PROFILES.md`), which writes down what its terms
+and payload are and what a reader needs, so `locate` in each library answers
+from it. Without the precisions a reader would have to try every one from 1 up:
+still bounded, just seven lookups instead of two.
 
 **Documents in spatial order make payload blocks work.** The candidates for any
 query are always polygons near each other, and a payload block holds 64
@@ -199,7 +203,8 @@ mokuji build national.tsv reverse-jp.mokuji --tokenizer space-split \
     $(python3 ../provenance.py args boundaries/pref??.zip \
         ../addresses/abr/mt_town_fullset_all.csv.zip) \
     --source covering.py --source link.py \
-    --meta geohash-precisions=5,6,7 --meta geometry=delta-int-1e6 \
+    --profile geohash-cover --profile-param 'precisions=[5,6,7]' \
+    --profile-param 'geometry="delta-int-1e6"' \
     --attribution "出典：政府統計の総合窓口(e-Stat)（令和2年国勢調査 小地域境界）を加工して作成。アドレス・ベース・レジストリ（デジタル庁）, CC BY 4.0"
 ```
 
@@ -260,10 +265,10 @@ used for, so both are built and the file says which it is:
 
 ```sh
 python3 covering.py ... --decimals 5         # the same arguments otherwise
-mokuji build ... --meta geometry=delta-int-1e5
+mokuji build ... --profile-param 'geometry="delta-int-1e5"'
 ```
 
-`locate.py` and `../web/reverse.js` read the scale from that attribute rather
+`locate.py` and `../web/reverse.js` read the scale from that parameter rather
 than assuming one.
 
 | | 10⁻⁶° (as published) | 10⁻⁵° (a metre) |
@@ -290,7 +295,7 @@ agreed with brute force over its own geometry.
 
 Rural boundaries are larger than any precision-6 cell, so the national covering
 uses precision 5 where Tokyo's never does, and the file says so:
-`geohash-precisions=5,6,7`, three lookups to Tokyo's two.
+`precisions=[5,6,7]`, three lookups to Tokyo's two.
 
 **Water areas are left out.** The census layer includes 351 polygons for lakes
 and bays (`HCODE` 8154), most with no 町丁目 name. Kept, a point in Tokyo Bay
@@ -364,7 +369,8 @@ python3 link.py ... --out links.tsv     # now with a third column, below
 python3 covering.py ... --terms links.tsv \
     --payload-fields KEY_CODE,PREF_NAME,MUNICIPALITY,S_NAME,LINKED_ADDRESS \
     --municipalities ../addresses/abr/mt_town_fullset_all.csv
-mokuji build ... --meta payload-fields=KEY_CODE,PREF_NAME,MUNICIPALITY,S_NAME,LINKED_ADDRESS
+mokuji build ... \
+    --profile-param 'fields=["KEY_CODE","PREF_NAME","MUNICIPALITY","S_NAME","LINKED_ADDRESS"]'
 ```
 
 - `link.py` writes, beside an area's keys, the one 町字 its name matched,
@@ -377,7 +383,7 @@ mokuji build ... --meta payload-fields=KEY_CODE,PREF_NAME,MUNICIPALITY,S_NAME,LI
   Hamamatsu's seven wards, replaced in 2024, and an unnamed area of Tokyo.
 - `--payload-fields` writes those properties into the payload in place of
   the label, separated by U+001F, so a reader gets the parts and the codes
-  on their own; `--meta payload-fields` says which they are.
+  on their own; the profile's `fields` says which they are.
 
 A reader then answers with `LINKED_ADDRESS` where there is one, and
 otherwise with the prefecture, `MUNICIPALITY` and `S_NAME` normalized by

@@ -277,6 +277,10 @@ class Metadata:
     # An identifier from TOKENIZERS.md, and its parameters.
     tokenizer_id: str = "identity"
     tokenizer_params: dict = field(default_factory=dict)
+    # The profile the file follows (PROFILES.md), as {"id": ..., "params":
+    # {...}}, recorded when not None: `geohash-cover` for a file `locate`
+    # reads.
+    profile: dict | None = None
     # Application-defined additions, recorded when not None.
     attrs: dict | None = None
     # The index's own license, as an SPDX expression, and the credit its
@@ -284,8 +288,22 @@ class Metadata:
     license: str | None = None
     attribution: str | None = None
 
+    def __post_init__(self):
+        self._check_profile()
+
+    def _check_profile(self):
+        # The shape a reader requires (SPEC.md §6): refused here rather than
+        # written into a file no reader will open.
+        if self.profile is None:
+            return
+        if not isinstance(self.profile, dict) or not isinstance(self.profile.get("id"), str) or not self.profile["id"]:
+            raise BuildError("the profile has no id")
+        if not isinstance(self.profile.get("params"), dict):
+            raise BuildError("the profile has no params map")
+
     def encode(self):
         """The section, as canonical CBOR."""
+        self._check_profile()
         sources = []
         for source in self.sources:
             if not source.content_hash:
@@ -313,6 +331,8 @@ class Metadata:
             },
             "tokenizer": {"id": self.tokenizer_id, "params": self.tokenizer_params},
         }
+        if self.profile is not None:
+            root["profile"] = {"id": self.profile["id"], "params": self.profile["params"]}
         if self.attrs is not None:
             root["attrs"] = self.attrs
         if self.license is not None:

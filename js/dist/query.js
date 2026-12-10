@@ -55,8 +55,9 @@ export async function lookupPrefix(index, normalized, limit = 20, readings = [])
 // A file in the shape demo/reverse builds: each polygon is a document, keyed
 // by the geohash cells that cover it, coarse in its interior and fine along
 // its boundary, with its label and rings as payload (`label|rings`). The
-// format has no opinion about geohashes; the file says how it was built in
-// its application-defined `attrs` (SPEC.md §6), and this reads them.
+// format has no opinion about geohashes; the file says how it was built under
+// the `geohash-cover` profile (SPEC.md §6, PROFILES.md), or, written before
+// the profile registry, in its `attrs`, and this reads either.
 const BASE32 = "0123456789bcdefghjkmnpqrstuvwxyz";
 /** The geohash cell of `precision` characters holding (lat, lon). */
 export function geohash(lat, lon, precision) {
@@ -126,39 +127,71 @@ export function cellsAround(lat, lon, precision, nearest = false) {
     }
     return out;
 }
-function attr(index, name) {
-    const meta = index.meta;
-    if (!meta || typeof meta !== "object" || Array.isArray(meta) || meta instanceof Uint8Array)
-        return undefined;
-    const attrs = meta.attrs;
-    if (!attrs || typeof attrs !== "object" || Array.isArray(attrs) || attrs instanceof Uint8Array)
-        return undefined;
-    return attrs[name];
+/**
+ * Where a file says how its coverings were built: the parameters of its
+ * `geohash-cover` profile (PROFILES.md), or, in a file with no profile, the
+ * `attrs` files carried before the registry, under their older names. A file
+ * following another profile says nothing here, whatever its attrs hold.
+ */
+function declared(index) {
+    const profile = index.profile;
+    if (profile)
+        return profile.id === "geohash-cover" ? { profile: true, params: profile.params } : null;
+    return { profile: false, params: index.attrs ?? {} };
 }
-/** The geohash precisions the file is keyed at (`geohash-precisions`, such
- * as `5,6,7`), or null when it does not say. */
+/** A geohash length, 1 to 12. */
+// The CBOR decoder gives integers and floats alike as numbers, so a precision
+// written as the float 6.0 passes here where the other languages refuse it.
+// No writer of this repository writes one.
+const sanePrecision = (p) => Number.isInteger(p) && p >= 1 && p <= 12;
+/** The geohash precisions the file is keyed at, or null when it does not
+ * say: `precisions` of its `geohash-cover` profile, ascending, or the older
+ * `geohash-precisions` attr (`5,6,7`). */
 export function precisionsOf(index) {
-    const declared = attr(index, "geohash-precisions");
-    if (typeof declared !== "string")
+    const d = declared(index);
+    if (!d)
         return null;
-    const parts = declared.split(",").map((p) => p.trim());
+    if (d.profile) {
+        const items = d.params.precisions;
+        if (!Array.isArray(items) || !items.length)
+            return null;
+        if (!items.every((p) => typeof p === "number" && sanePrecision(p)))
+            return null;
+        // Ascending without repeats, as the registry has it. A list that is not
+        // was not written to it, and a parameter a reader cannot use counts as
+        // not given (PROFILES.md), so every reader refuses the same files.
+        return items.every((p, i) => i === 0 || items[i - 1] < p) ? items : null;
+    }
+    const declaredText = d.params["geohash-precisions"];
+    if (typeof declaredText !== "string")
+        return null;
+    const parts = declaredText.split(",").map((p) => p.trim());
     if (!parts.every((p) => /^\d+$/.test(p)))
         return null;
     const parsed = parts.map(Number);
-    return parsed.every((p) => p > 0 && p <= 12) ? parsed : null;
+    return parsed.every(sanePrecision) ? parsed : null;
 }
-/** Integers per degree the rings are stored in (`geometry`, such as
- * `delta-int-1e5`), or null when the file does not say. */
+/** Integers per degree the rings are stored in, or null when the file does
+ * not say: `geometry` of its profile, or the older `geometry` attr, either as
+ * `delta-int-1e5`, the exponent 0 to 12. */
 export function scaleOf(index) {
-    const declared = attr(index, "geometry");
-    const m = typeof declared === "string" ? /^delta-int-1e(\d{1,2})$/.exec(declared) : null;
-    return m ? 10 ** Number(m[1]) : null;
+    const geometry = declared(index)?.params.geometry;
+    const m = typeof geometry === "string" ? /^delta-int-1e(\d{1,2})$/.exec(geometry) : null;
+    return m && Number(m[1]) <= 12 ? 10 ** Number(m[1]) : null;
 }
-/** The names of the fields a label is cut into at U+001F
- * (`payload-fields`), or null when a label is one name. */
+/** The names of the fields a label is cut into at U+001F, or null when a
+ * label is one name: `fields` of its profile, or the older `payload-fields`
+ * attr (`CODE,NAME`). */
 export function fieldsOf(index) {
-    const declared = attr(index, "payload-fields");
-    return typeof declared === "string" && declared ? declared.split(",").map((f) => f.trim()) : null;
+    const d = declared(index);
+    if (!d)
+        return null;
+    if (d.profile) {
+        const items = d.params.fields;
+        return Array.isArray(items) && items.length && items.every((f) => typeof f === "string") ? items : null;
+    }
+    const declaredText = d.params["payload-fields"];
+    return typeof declaredText === "string" && declaredText ? declaredText.split(",").map((f) => f.trim()) : null;
 }
 /** Rings as `geometry=delta-int-1e…` writes them: `;` between rings, each the
  * first vertex then the difference from the vertex before, in integers of

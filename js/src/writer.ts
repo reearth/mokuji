@@ -386,6 +386,11 @@ export interface Metadata {
   /** An identifier from TOKENIZERS.md. */
   tokenizerId: string;
   tokenizerParams?: Record<string, CborInput>;
+  /** The profile the file follows (PROFILES.md): an identifier from the
+   * registry and its parameters. What a profile defines goes here rather
+   * than in `attrs`, so that an application's keys and a registry's never
+   * meet. */
+  profile?: { id: string; params: Record<string, CborInput> } | null;
   /** Application-defined additions. */
   attrs?: Record<string, CborInput> | null;
   /** The index's own license, as an SPDX expression. */
@@ -420,6 +425,16 @@ export function encodeMetadata(meta: Metadata): Uint8Array {
     },
     tokenizer: { id: meta.tokenizerId, params: meta.tokenizerParams ?? {} },
   };
+  if (meta.profile != null) {
+    // A reader refuses a profile without these (SPEC.md §6), so a file that
+    // would be refused is not written.
+    const { id, params } = meta.profile;
+    if (typeof id !== "string" || id === "") throw new BuildError("a profile has no id");
+    if (params === null || typeof params !== "object" || Object.getPrototypeOf(params) !== Object.prototype) {
+      throw new BuildError("a profile's params are not a map");
+    }
+    root.profile = { id, params };
+  }
   if (meta.attrs != null) root.attrs = meta.attrs;
   if (meta.license != null) root.license = meta.license;
   if (meta.attribution != null) root.attribution = meta.attribution;

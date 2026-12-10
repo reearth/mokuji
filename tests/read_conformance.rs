@@ -25,6 +25,8 @@ struct Suite {
     #[serde(default)]
     pair: Vec<Pair>,
     #[serde(default)]
+    locate: Vec<Locate>,
+    #[serde(default)]
     malformed: Vec<Malformed>,
 }
 
@@ -35,6 +37,20 @@ struct Pair {
     fixture: String,
     source: String,
     holds: bool,
+    reads: u32,
+}
+
+/// The polygons holding a point, in a file of geohash coverings
+/// (`PROFILES.md`, `geohash-cover`).
+#[derive(Deserialize)]
+struct Locate {
+    name: String,
+    fixture: String,
+    lat: f64,
+    lon: f64,
+    cell: String,
+    candidates: usize,
+    inside: Vec<String>,
     reads: u32,
 }
 
@@ -294,6 +310,35 @@ fn a_bound_file_holds_only_with_its_source_and_reads_nothing_to_say_so() {
 }
 
 #[test]
+fn a_point_is_located_from_what_the_file_declares() {
+    let suite = suite();
+    assert!(!suite.locate.is_empty(), "no locate cases were loaded");
+
+    for case in &suite.locate {
+        let mut index = block_on(mokuji::MokujiIndex::open(SliceReader::new(load(
+            &case.fixture,
+        ))))
+        .expect(&case.name);
+        // Counted a read a range, as the other languages' runners count.
+        index.set_coalesce(false);
+        index.reset_stats();
+        let found = block_on(mokuji::query::locate(
+            &index,
+            case.lat,
+            case.lon,
+            &mokuji::query::LocateOptions::default(),
+        ))
+        .expect(&case.name);
+        let what = format!("{} ({})", case.name, case.fixture);
+        assert_eq!(found.cell, case.cell, "{what}");
+        assert_eq!(found.candidates, case.candidates, "{what}");
+        let inside: Vec<_> = found.inside.iter().map(|p| p.label.clone()).collect();
+        assert_eq!(inside, case.inside, "{what}");
+        assert_eq!(index.stats().reads, case.reads, "{what}: read count");
+    }
+}
+
+#[test]
 fn the_digest_is_the_hash_the_specification_describes() {
     // Recomputed here from the bytes, as SPEC.md §5.9 states it: the header
     // from the version to the statistics, then every other section by the
@@ -415,6 +460,11 @@ fn rejected(case: &Malformed) -> bool {
     let Ok(index) = block_on(Index::open(&reader)) else {
         return true;
     };
+    // The section reader holds the metadata as bytes; what it says is read by
+    // `meta`, as `MokujiIndex::open` reads it.
+    if mokuji::meta::Meta::parse(index.meta()).is_err() {
+        return true;
+    }
     if let Some(term) = &case.query {
         return block_on(index.search(&[term.as_bytes()])).is_err();
     }
@@ -514,6 +564,7 @@ fn one_document_a_block_with(docs: u64, above: usize) -> Vec<u8> {
             id: "identity".into(),
             params: cbor_map(Vec::<(String, Value)>::new()),
         },
+        profile: None,
         attrs: None,
         license: None,
         attribution: None,

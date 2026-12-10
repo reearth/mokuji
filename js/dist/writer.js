@@ -296,6 +296,17 @@ export function encodeMetadata(meta) {
         },
         tokenizer: { id: meta.tokenizerId, params: meta.tokenizerParams ?? {} },
     };
+    if (meta.profile != null) {
+        // A reader refuses a profile without these (SPEC.md §6), so a file that
+        // would be refused is not written.
+        const { id, params } = meta.profile;
+        if (typeof id !== "string" || id === "")
+            throw new BuildError("a profile has no id");
+        if (params === null || typeof params !== "object" || Object.getPrototypeOf(params) !== Object.prototype) {
+            throw new BuildError("a profile's params are not a map");
+        }
+        root.profile = { id, params };
+    }
     if (meta.attrs != null)
         root.attrs = meta.attrs;
     if (meta.license != null)

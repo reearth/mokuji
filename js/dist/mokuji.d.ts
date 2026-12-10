@@ -85,6 +85,18 @@ export interface Generator {
      * beside the writer's, and check them when it opens the file. */
     params: Record<string, CborValue>;
 }
+/** Which conventions a file's terms and payload follow (SPEC.md §6,
+ * PROFILES.md): what lets a reader written by someone else answer the
+ * question the file was built for. It adds meaning, and changes nothing about
+ * how the file is read. */
+export interface Profile {
+    /** Identifier from the profile registry. */
+    id: string;
+    /** The profile's parameters. */
+    params: {
+        [key: string]: CborValue;
+    };
+}
 export interface Provenance {
     /** `<algorithm>:<lowercase hex>`. */
     contentHash: string;
@@ -213,6 +225,8 @@ export declare class MokujiIndex {
     meta: CborValue;
     /** Which state of the index this is: a new index is a new generation. */
     generation: number;
+    /** The profile the file follows, or null when it names none. */
+    profile: Profile | null;
     /** The application-defined additions (`attrs`), or null when there are none. */
     attrs: {
         [key: string]: CborValue;

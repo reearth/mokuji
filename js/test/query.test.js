@@ -14,9 +14,11 @@ import {
   contains,
   decodeRings,
   encodeMetadata,
+  fieldsOf,
   geohash,
   locate,
   lookupPrefix,
+  precisionsOf,
 } from "../dist/index.js";
 
 const FIXTURES = fileURLToPath(new URL("../../conformance/fixtures/", import.meta.url));
@@ -91,7 +93,21 @@ const square = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
 
 /** Two blocks side by side, the first with a courtyard, each keyed by the
  * cells its corners are in at precisions 5 and 6. */
-async function coverings() {
+const coverings = () =>
+  coveringsDeclared({
+    profile: {
+      id: "geohash-cover",
+      params: { precisions: [5, 6], geometry: "delta-int-1e5", fields: ["CODE", "NAME"] },
+    },
+  });
+
+/** The same file, saying so in `attrs` as files did before PROFILES.md. */
+const coveringsInAttrs = () =>
+  coveringsDeclared({
+    attrs: { "geohash-precisions": "5,6", geometry: "delta-int-1e5", "payload-fields": "CODE,NAME" },
+  });
+
+async function coveringsDeclared({ profile = null, attrs = null }) {
   const places = [
     { code: "A", name: "Marunouchi", rings: [square(139.76, 35.68, 139.765, 35.685), square(139.762, 35.682, 139.763, 35.683)] },
     { code: "B", name: "Otemachi", rings: [square(139.765, 35.68, 139.77, 35.685)] },
@@ -114,7 +130,8 @@ async function coverings() {
     encodeMetadata({
       sources: [{ contentHash: "sha2-256:" + "0".repeat(64) }],
       tokenizerId: "identity",
-      attrs: { "geohash-precisions": "5,6", geometry: "delta-int-1e5", "payload-fields": "CODE,NAME" },
+      profile,
+      attrs,
     }),
   );
   return open(bytes);
@@ -136,6 +153,30 @@ test("locate: the polygons holding a point, named by the file's fields", async (
   const courtyard = await locate(index, 35.6825, 139.7625);
   assert.ok(courtyard.candidates >= 1);
   assert.deepEqual(courtyard.inside, []);
+});
+
+test("locate: a file that says so in attrs is read as one with the profile", async () => {
+  const profiled = await locate(await coverings(), 35.6801, 139.7699);
+  const older = await locate(await coveringsInAttrs(), 35.6801, 139.7699);
+  assert.deepEqual(
+    profiled.inside.map((p) => p.label),
+    older.inside.map((p) => p.label),
+  );
+  assert.equal(profiled.candidates, older.candidates);
+  assert.deepEqual(fieldsOf(await coverings()), ["CODE", "NAME"]);
+  assert.deepEqual(precisionsOf(await coveringsInAttrs()), [5, 6]);
+});
+
+test("locate: a profile says what it says, and attrs beside another are not read", async () => {
+  const attrs = { "geohash-precisions": "5,6", geometry: "delta-int-1e5" };
+  // Another profile: its file is not a covering, whatever its attrs say.
+  const other = await coveringsDeclared({ profile: { id: "x-other", params: {} }, attrs });
+  assert.equal(precisionsOf(other), null);
+  // Precisions out of order, or out of range, are no precisions.
+  for (const precisions of [[6, 5], [0], [13], []]) {
+    const index = await coveringsDeclared({ profile: { id: "geohash-cover", params: { precisions } } });
+    assert.equal(precisionsOf(index), null, JSON.stringify(precisions));
+  }
 });
 
 test("locate: a file that does not say how it was built is refused", async () => {

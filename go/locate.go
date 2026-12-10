@@ -119,7 +119,8 @@ func LookupPrefix(ctx context.Context, ix *Index, normalized string, limit int, 
 // by the geohash cells that cover it, coarse in its interior and fine along
 // its boundary, with its label and rings as payload (`label|rings`). The
 // format has no opinion about geohashes; the file says how it was built in
-// its application-defined `attrs` (SPEC.md §6), and this reads them.
+// the parameters of its `geohash-cover` profile (PROFILES.md, SPEC.md §6),
+// or, as files did before the registry, in its `attrs`, and this reads them.
 
 const geohashBase32 = "0123456789bcdefghjkmnpqrstuvwxyz"
 
@@ -211,22 +212,64 @@ func CellsAround(lat, lon float64, precision int, nearest bool) []string {
 	return out
 }
 
-func attr(ix *Index, name string) (string, bool) {
-	text, ok := field(field(ix.Meta, "attrs"), name).(string)
-	return text, ok
+// declared is where a file says how its coverings were built: the
+// parameters of its `geohash-cover` profile (PROFILES.md), with fromProfile
+// true, or, in a file with no profile, the `attrs` files carried before the
+// registry. A file following another profile says nothing here: ok is false.
+func declared(ix *Index) (params map[string]any, fromProfile, ok bool) {
+	switch {
+	case ix.Profile == nil:
+		return ix.Attrs, false, true
+	case ix.Profile.ID == "geohash-cover":
+		return ix.Profile.Params, true, true
+	}
+	return nil, false, false
 }
 
-// PrecisionsOf is the geohash precisions the file is keyed at
-// (`geohash-precisions`, such as `5,6,7`), or nil when it does not say.
+func allDigits(text string) bool {
+	if text == "" {
+		return false
+	}
+	for i := 0; i < len(text); i++ {
+		if text[i] < '0' || text[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// PrecisionsOf is the geohash precisions the file is keyed at, or nil when it
+// does not say: `precisions` of its `geohash-cover` profile, ascending, or the
+// older `geohash-precisions` attr (`5,6,7`).
 func PrecisionsOf(ix *Index) []int {
-	declared, ok := attr(ix, "geohash-precisions")
+	params, fromProfile, ok := declared(ix)
+	if !ok {
+		return nil
+	}
+	if fromProfile {
+		items, _ := params["precisions"].([]any)
+		var out []int
+		for _, item := range items {
+			p, ok := item.(uint64)
+			if !ok || p < 1 || p > 12 || len(out) > 0 && int(p) <= out[len(out)-1] {
+				return nil
+			}
+			out = append(out, int(p))
+		}
+		return out
+	}
+	declared, ok := params["geohash-precisions"].(string)
 	if !ok {
 		return nil
 	}
 	var out []int
 	for _, part := range strings.Split(declared, ",") {
-		p, err := strconv.Atoi(strings.TrimSpace(part))
-		if err != nil || p <= 0 || p > 12 {
+		part = strings.TrimSpace(part)
+		if !allDigits(part) {
+			return nil
+		}
+		p, err := strconv.Atoi(part)
+		if err != nil || p < 1 || p > 12 {
 			return nil
 		}
 		out = append(out, p)
@@ -236,22 +279,47 @@ func PrecisionsOf(ix *Index) []int {
 
 var geometryScale = regexp.MustCompile(`^delta-int-1e(\d{1,2})$`)
 
-// ScaleOf is the integers per degree the rings are stored in (`geometry`,
-// such as `delta-int-1e5`), or zero when the file does not say.
+// ScaleOf is the integers per degree the rings are stored in, or zero when the
+// file does not say: `geometry` of its profile, or the older `geometry` attr,
+// either as `delta-int-1e5`, the exponent 0 to 12.
 func ScaleOf(ix *Index) float64 {
-	declared, _ := attr(ix, "geometry")
-	m := geometryScale.FindStringSubmatch(declared)
+	params, _, ok := declared(ix)
+	if !ok {
+		return 0
+	}
+	geometry, _ := params["geometry"].(string)
+	m := geometryScale.FindStringSubmatch(geometry)
 	if m == nil {
 		return 0
 	}
 	exponent, _ := strconv.Atoi(m[1])
+	if exponent > 12 {
+		return 0
+	}
 	return math.Pow10(exponent)
 }
 
-// FieldsOf is the names of the fields a label is cut into at U+001F
-// (`payload-fields`), or nil when a label is one name.
+// FieldsOf is the names of the fields a label is cut into at U+001F, or nil
+// when a label is one name: `fields` of its profile, or the older
+// `payload-fields` attr (`CODE,NAME`).
 func FieldsOf(ix *Index) []string {
-	declared, _ := attr(ix, "payload-fields")
+	params, fromProfile, ok := declared(ix)
+	if !ok {
+		return nil
+	}
+	if fromProfile {
+		items, _ := params["fields"].([]any)
+		var names []string
+		for _, item := range items {
+			name, ok := item.(string)
+			if !ok {
+				return nil
+			}
+			names = append(names, name)
+		}
+		return names
+	}
+	declared, _ := params["payload-fields"].(string)
 	if declared == "" {
 		return nil
 	}
@@ -322,8 +390,8 @@ type Polygon struct {
 	Doc int
 	// The payload before its rings.
 	Label string
-	// The label cut at U+001F and named by `payload-fields`, or nil when the
-	// file names no fields.
+	// The label cut at U+001F and named by the fields the file declares
+	// (FieldsOf), or nil when the file names no fields.
 	Fields map[string]string
 	Rings  Rings
 }

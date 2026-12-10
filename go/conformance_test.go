@@ -58,6 +58,16 @@ type suite struct {
 		Holds   bool
 		Reads   int
 	}
+	Locate []struct {
+		Name       string
+		Fixture    string
+		Lat        float64
+		Lon        float64
+		Cell       string
+		Candidates int
+		Inside     []string
+		Reads      int
+	}
 	Malformed []struct {
 		Name      string
 		Fixture   string
@@ -90,7 +100,7 @@ func loadSuite(t *testing.T) suite {
 		t.Fatal(err)
 	}
 	if len(s.Case) == 0 || len(s.Completion) == 0 || len(s.Payload) == 0 || len(s.Pair) == 0 ||
-		len(s.Collection) == 0 {
+		len(s.Collection) == 0 || len(s.Locate) == 0 {
 		t.Fatal("the suite is empty")
 	}
 	return s
@@ -341,6 +351,37 @@ func TestEveryPairHoldsAsTheCaseSays(t *testing.T) {
 				t.Fatalf("holds: %v, want %v", holds, c.Holds)
 			}
 			if reads := index.Stats().Requests + source.Stats().Requests; reads != c.Reads {
+				t.Fatalf("%d reads, want %d", reads, c.Reads)
+			}
+		})
+	}
+}
+
+// TestAPointIsLocatedFromWhatTheFileDeclares answers the located cases
+// (PROFILES.md, geohash-cover): `cover` declares the profile, `cover-attrs`
+// the same in `attrs`, and both are answered the same.
+func TestAPointIsLocatedFromWhatTheFileDeclares(t *testing.T) {
+	for _, c := range loadSuite(t).Locate {
+		t.Run(c.Name+" ("+c.Fixture+")", func(t *testing.T) {
+			index := openUncoalesced(t, c.Fixture)
+			found, err := Locate(context.Background(), index, c.Lat, c.Lon, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if found.Cell != c.Cell {
+				t.Fatalf("cell %q, want %q", found.Cell, c.Cell)
+			}
+			if found.Candidates != c.Candidates {
+				t.Fatalf("%d candidates, want %d", found.Candidates, c.Candidates)
+			}
+			inside := []string{}
+			for _, p := range found.Inside {
+				inside = append(inside, p.Label)
+			}
+			if !slices.Equal(inside, orEmpty(c.Inside)) {
+				t.Fatalf("inside %q, want %q", inside, c.Inside)
+			}
+			if reads := index.Stats().Requests; reads != c.Reads {
 				t.Fatalf("%d reads, want %d", reads, c.Reads)
 			}
 		})

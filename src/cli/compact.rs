@@ -147,6 +147,7 @@ pub fn run(manifest_path: &Path, output: &Path) -> Result<(), Error> {
             params: cbor_map(params),
         },
         tokenizer: base_meta.tokenizer.clone(),
+        profile: base_meta.profile.clone(),
         attrs: base_meta.attrs.clone(),
         license: base_meta.license.clone(),
         attribution: base_meta.attribution.clone(),
@@ -278,6 +279,11 @@ fn agree<R: RangeReader>(
     // so a fold that would mix them is refused rather than guessed at.
     if base_meta.license != meta.license || base_meta.attribution != meta.attribution {
         return fail("its license or attribution");
+    }
+    // The folded file says what the base says it is: a segment keyed at
+    // other precisions would have cells no reader of it looks up.
+    if base_meta.profile != meta.profile {
+        return fail("its profile");
     }
     Ok(())
 }

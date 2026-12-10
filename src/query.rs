@@ -119,8 +119,9 @@ pub async fn lookup_prefix<R: RangeReader>(
 // A file in the shape demo/reverse builds: each polygon is a document, keyed
 // by the geohash cells that cover it, coarse in its interior and fine along
 // its boundary, with its label and rings as payload (`label|rings`). The
-// format has no opinion about geohashes; the file says how it was built in
-// its application-defined `attrs` (SPEC.md §6), and this reads them.
+// format has no opinion about geohashes; the file says it follows the
+// `geohash-cover` profile (PROFILES.md) and with what parameters, or, built
+// before the registry, says them in its `attrs`, and this reads them.
 
 const BASE32: &[u8; 32] = b"0123456789bcdefghjkmnpqrstuvwxyz";
 
@@ -196,45 +197,100 @@ pub fn cells_around(lat: f64, lon: f64, precision: usize, nearest: bool) -> Vec<
     out
 }
 
-fn attr<'a, R: RangeReader>(index: &'a MokujiIndex<R>, name: &str) -> Option<&'a str> {
-    index
-        .meta()
-        .attrs
-        .as_ref()?
-        .get(name)
-        .and_then(Value::as_text)
+/// Where a file says how its coverings were built: the parameters of its
+/// `geohash-cover` profile (`PROFILES.md`), or, in a file with no profile,
+/// the `attrs` files carried before the registry. A file following another
+/// profile says nothing here.
+enum Declared<'a> {
+    Profile(&'a Value),
+    Attrs(Option<&'a Value>),
 }
 
-/// The geohash precisions the file is keyed at (`geohash-precisions`, such as
-/// `5,6,7`), or `None` when it does not say.
-pub fn precisions_of<R: RangeReader>(index: &MokujiIndex<R>) -> Option<Vec<usize>> {
-    attr(index, "geohash-precisions")?
-        .split(',')
-        .map(|p| {
-            let p = p.trim();
-            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            p.parse().ok().filter(|p| (1..=12).contains(p))
-        })
-        .collect()
+fn declared<R: RangeReader>(index: &MokujiIndex<R>) -> Option<Declared<'_>> {
+    let meta = index.meta();
+    match &meta.profile {
+        Some(p) if p.id == "geohash-cover" => Some(Declared::Profile(&p.params)),
+        Some(_) => None,
+        None => Some(Declared::Attrs(meta.attrs.as_ref())),
+    }
 }
 
-/// Integers per degree the rings are stored in (`geometry`, such as
-/// `delta-int-1e5`), or `None` when the file does not say.
-pub fn scale_of<R: RangeReader>(index: &MokujiIndex<R>) -> Option<f64> {
-    let exponent = attr(index, "geometry")?.strip_prefix("delta-int-1e")?;
+/// `delta-int-1e<n>`, `n` from 0 to 12, as integers per degree.
+fn geometry_scale(declared: &str) -> Option<f64> {
+    let exponent = declared.strip_prefix("delta-int-1e")?;
     if exponent.is_empty() || exponent.len() > 2 || !exponent.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    Some(10f64.powi(exponent.parse().ok()?))
+    let exponent: i32 = exponent.parse().ok()?;
+    (exponent <= 12).then(|| 10f64.powi(exponent))
 }
 
-/// The names of the fields a label is cut into at U+001F (`payload-fields`),
-/// or `None` when a label is one name.
+/// The geohash precisions the file is keyed at, or `None` when it does not
+/// say: `precisions` of its `geohash-cover` profile, ascending, or the older
+/// `geohash-precisions` attr (`5,6,7`).
+pub fn precisions_of<R: RangeReader>(index: &MokujiIndex<R>) -> Option<Vec<usize>> {
+    let sane = |p: u64| usize::try_from(p).ok().filter(|p| (1..=12).contains(p));
+    match declared(index)? {
+        Declared::Profile(params) => {
+            let Some(Value::Array(items)) = params.get("precisions") else {
+                return None;
+            };
+            let precisions = items
+                .iter()
+                .map(|p| p.as_uint().and_then(sane))
+                .collect::<Option<Vec<_>>>()?;
+            (!precisions.is_empty() && precisions.windows(2).all(|w| w[0] < w[1]))
+                .then_some(precisions)
+        }
+        Declared::Attrs(attrs) => attrs?
+            .get("geohash-precisions")?
+            .as_text()?
+            .split(',')
+            .map(|p| {
+                let p = p.trim();
+                if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                sane(p.parse().ok()?)
+            })
+            .collect(),
+    }
+}
+
+/// Integers per degree the rings are stored in, or `None` when the file does
+/// not say: `geometry` of its profile, or the older `geometry` attr, either
+/// as `delta-int-1e5`.
+pub fn scale_of<R: RangeReader>(index: &MokujiIndex<R>) -> Option<f64> {
+    let geometry = match declared(index)? {
+        Declared::Profile(params) => params.get("geometry"),
+        Declared::Attrs(attrs) => attrs?.get("geometry"),
+    };
+    geometry_scale(geometry?.as_text()?)
+}
+
+/// The names of the fields a label is cut into at U+001F, or `None` when a
+/// label is one name: `fields` of its profile, or the older `payload-fields`
+/// attr (`CODE,NAME`).
 pub fn fields_of<R: RangeReader>(index: &MokujiIndex<R>) -> Option<Vec<String>> {
-    let declared = attr(index, "payload-fields").filter(|d| !d.is_empty())?;
-    Some(declared.split(',').map(|f| f.trim().to_string()).collect())
+    match declared(index)? {
+        Declared::Profile(params) => {
+            let Some(Value::Array(items)) = params.get("fields") else {
+                return None;
+            };
+            items
+                .iter()
+                .map(|f| f.as_text().map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+                .filter(|f| !f.is_empty())
+        }
+        Declared::Attrs(attrs) => {
+            let declared = attrs?
+                .get("payload-fields")?
+                .as_text()
+                .filter(|d| !d.is_empty())?;
+            Some(declared.split(',').map(|f| f.trim().to_string()).collect())
+        }
+    }
 }
 
 /// A polygon as `[lon, lat]` rings, each closed.

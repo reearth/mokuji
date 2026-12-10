@@ -501,6 +501,8 @@ export class MokujiIndex {
     meta;
     /** Which state of the index this is: a new index is a new generation. */
     generation;
+    /** The profile the file follows, or null when it names none. */
+    profile;
     /** The application-defined additions (`attrs`), or null when there are none. */
     attrs;
     tokenizerId;
@@ -721,6 +723,22 @@ export class MokujiIndex {
         index.tokenizerId = text(field(field(index.meta, "tokenizer"), "id")) ?? "identity";
         const generation = field(index.meta, "generation");
         index.generation = Number.isSafeInteger(generation) && generation >= 0 ? generation : 0;
+        // SPEC.md §6 makes its shape the format's, so a profile without an id or a
+        // params map is a malformed file; only which profiles there are is the
+        // registry's, and one this reader does not know is read past.
+        const profile = field(index.meta, "profile");
+        if (profile === undefined) {
+            index.profile = null;
+        }
+        else {
+            const id = text(field(profile, "id"));
+            if (id === null)
+                throw new MokujiError("metadata profile has no id");
+            const profileParams = field(profile, "params");
+            if (!isMap(profileParams))
+                throw new MokujiError("metadata profile has no params map");
+            index.profile = { id, params: { ...profileParams } };
+        }
         const attrs = field(index.meta, "attrs");
         index.attrs = isMap(attrs) ? { ...attrs } : null;
         const tokenizerParams = field(field(index.meta, "tokenizer"), "params");

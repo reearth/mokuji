@@ -35,6 +35,7 @@ export type {
   Hit,
   OpenOptions,
   Postings,
+  Profile,
   Provenance,
   Ranking,
   RequestInfo,

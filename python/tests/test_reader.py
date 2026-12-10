@@ -57,6 +57,60 @@ class Metadata(unittest.TestCase):
         self.assertEqual(MokujiIndex.open(fixture_source("dict")).tokenizer_id, "identity")
         self.assertEqual(MokujiIndex.open(fixture_source("names")).tokenizer_id, "name-list")
 
+    def test_holds_the_profile_a_file_follows(self):
+        cover = MokujiIndex.open(fixture_source("cover"))
+        self.assertEqual(cover.profile.id, "geohash-cover")
+        self.assertEqual(cover.profile.params["geometry"], "delta-int-1e6")
+        self.assertIsNone(MokujiIndex.open(fixture_source("cover-attrs")).profile)
+
+    def test_a_profile_without_an_id_or_a_params_map_is_malformed(self):
+        def opened(profile):
+            builder = Builder()
+            builder.add_document(b"0")
+            builder.add_posting("sea", 0)
+            meta = encode_cbor(
+                {
+                    "generation": 1,
+                    "source": [{"content_hash": "sha2-256:00"}],
+                    "generator": {"name": "test", "version": "0", "params": {}},
+                    "tokenizer": {"id": "identity", "params": {}},
+                    "profile": profile,
+                }
+            )
+            return MokujiIndex.open(BytesSource(builder.finish(meta)))
+
+        # One it does not know is read past.
+        self.assertEqual(opened({"id": "x-unknown", "params": {"a": 1}}).profile.id, "x-unknown")
+        for profile, detail in (
+            ({"params": {}}, "no id"),
+            ({"id": 7, "params": {}}, "no id"),
+            ("geohash-cover", "no id"),
+            ({"id": "geohash-cover"}, "no params map"),
+            ({"id": "geohash-cover", "params": [1]}, "no params map"),
+        ):
+            with self.subTest(profile):
+                with self.assertRaisesRegex(MokujiError, detail):
+                    opened(profile)
+
+        # A null is a profile that says nothing, not an absent one. The writer
+        # has no null to write, so the 0 it writes is made one.
+        builder = Builder()
+        builder.add_document(b"0")
+        builder.add_posting("sea", 0)
+        meta = encode_cbor(
+            {
+                "generation": 1,
+                "source": [{"content_hash": "sha2-256:00"}],
+                "generator": {"name": "test", "version": "0", "params": {}},
+                "tokenizer": {"id": "identity", "params": {}},
+                "profile": 0,
+            }
+        )
+        key = encode_cbor("profile") + b"\x00"
+        meta = meta.replace(key, encode_cbor("profile") + b"\xf6")
+        with self.assertRaisesRegex(MokujiError, "no id"):
+            MokujiIndex.open(BytesSource(builder.finish(meta)))
+
     def test_the_header_carries_the_statistics_scoring_needs(self):
         tiny = MokujiIndex.open(fixture_source("tiny"))
         self.assertEqual(tiny.num_docs, 4)

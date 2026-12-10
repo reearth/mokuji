@@ -72,7 +72,7 @@ languages, with the same API.
 | | Contents |
 |---|---|
 | `mokuji` (`src/lib.rs`) | Search a file in what a person types: `lookup`, `complete`, `search`, `rank`; and `MokujiCollection`, a manifest's segments asked as one, or with `MokujiCollection::of` files already open |
-| `mokuji::query` | Questions of more than one lookup: `lookup_prefix`, which falls back to the term a query runs past, and `locate`, the polygons holding a point in a file of geohash coverings; `cells_around`, the cells to look in around a point |
+| `mokuji::query` | Questions of more than one lookup: `lookup_prefix`, which falls back to the term a query runs past, and `locate`, the polygons holding a point in a file of geohash coverings (the `geohash-cover` profile); `cells_around`, the cells to look in around a point |
 | `mokuji::format` | Byte layout: header, section table, codec identifiers. No I/O |
 | `mokuji::codec` | Integer and string codecs used inside blocks |
 | `mokuji::read` | `RangeReader` and `BlockingRangeReader`, the two ways to hand the reader bytes (an HTTP client is the caller's: see the crate docs), a `FileReader` that reads a file on disk a range at a time, and the reader for each section |
@@ -317,6 +317,14 @@ morphological analysis and n-grams. [TOKENIZERS.md](TOKENIZERS.md) assigns the
 identifiers used for that — including `ja-address`, which normalizes Japanese
 addresses. Normalization belongs there rather than in a preprocessing script,
 because it decides what a term is, and the index should record that.
+
+What the terms and payload mean is outside it too. A file can say which
+convention it follows — geohash cells as terms and polygons as payload, say —
+by naming a profile from [PROFILES.md](PROFILES.md) in its metadata, with the
+parameters a reader needs (`mokuji build --profile geohash-cover
+--profile-param 'precisions=[5,6,7]'`). A profile changes nothing about how
+the file is read; it is what lets a reader written by someone else answer the
+question the file was built for.
 
 Because the metadata names the source by content hash, `mokuji verify` can walk
 a whole file, check that everything it claims about itself holds, and confirm

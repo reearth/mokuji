@@ -64,8 +64,9 @@ def lookup_prefix(index, normalized, limit=20, readings=()):
 # A file in the shape demo/reverse builds: each polygon is a document, keyed by
 # the geohash cells that cover it, coarse in its interior and fine along its
 # boundary, with its label and rings as payload (`label|rings`). The format has
-# no opinion about geohashes; the file says how it was built in its
-# application-defined `attrs` (SPEC.md §6), and this reads them.
+# no opinion about geohashes; the file says how it was built in the parameters
+# of its `geohash-cover` profile (PROFILES.md, SPEC.md §6), or, in a file
+# written before the registry, in its `attrs`, and this reads them.
 
 _BASE32 = "0123456789bcdefghjkmnpqrstuvwxyz"
 
@@ -129,36 +130,81 @@ def cells_around(lat, lon, precision, nearest=False):
     return out
 
 
-def _attr(index, name):
-    value = _field(_field(index.meta, "attrs"), name)
-    return value if isinstance(value, str) else None
+def _declared(index):
+    """Where a file says how its coverings were built: ("profile", params) for
+    a file following `geohash-cover` (PROFILES.md), ("attrs", attrs or None)
+    for a file with no profile, which says it in the `attrs` files carried
+    before the registry, or None for a file following another profile, which
+    says nothing here."""
+    profile = index.profile
+    if profile is None:
+        attrs = _field(index.meta, "attrs")
+        return ("attrs", attrs if isinstance(attrs, dict) else None)
+    if profile.id == "geohash-cover":
+        return ("profile", profile.params)
+    return None
+
+
+def _sane_precision(p):
+    # A bool is an int to Python, and not a precision.
+    return isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 12
+
+
+def _geometry_scale(declared):
+    """`delta-int-1e<n>`, `n` from 0 to 12, as integers per degree."""
+    m = re.fullmatch(r"delta-int-1e([0-9]{1,2})", declared, re.ASCII) if isinstance(declared, str) else None
+    return 10 ** int(m.group(1)) if m and int(m.group(1)) <= 12 else None
 
 
 def precisions_of(index):
-    """The geohash precisions the file is keyed at (`geohash-precisions`, such
-    as `5,6,7`), or None when it does not say."""
-    declared = _attr(index, "geohash-precisions")
+    """The geohash precisions the file is keyed at, or None when it does not
+    say: `precisions` of its `geohash-cover` profile, ascending, or the older
+    `geohash-precisions` attr (`5,6,7`)."""
+    declared = _declared(index)
     if declared is None:
         return None
-    parts = [p.strip() for p in declared.split(",")]
-    if not all(re.fullmatch(r"[0-9]+", p) and 0 < int(p) <= 12 for p in parts):
+    where, params = declared
+    if where == "profile":
+        items = params.get("precisions")
+        if not isinstance(items, list) or not items or not all(_sane_precision(p) for p in items):
+            return None
+        if any(a >= b for a, b in zip(items, items[1:])):
+            return None
+        return list(items)
+    text = _field(params, "geohash-precisions")
+    if not isinstance(text, str):
+        return None
+    parts = [p.strip() for p in text.split(",")]
+    if not all(re.fullmatch(r"[0-9]+", p, re.ASCII) and 0 < int(p) <= 12 for p in parts):
         return None
     return [int(p) for p in parts]
 
 
 def scale_of(index):
-    """Integers per degree the rings are stored in (`geometry`, such as
-    `delta-int-1e5`), or None when the file does not say."""
-    declared = _attr(index, "geometry")
-    m = re.fullmatch(r"delta-int-1e([0-9]{1,2})", declared) if declared is not None else None
-    return 10 ** int(m.group(1)) if m else None
+    """Integers per degree the rings are stored in, or None when the file does
+    not say: `geometry` of its profile, or the older `geometry` attr, either as
+    `delta-int-1e5`."""
+    declared = _declared(index)
+    if declared is None:
+        return None
+    return _geometry_scale(_field(declared[1], "geometry"))
 
 
 def fields_of(index):
-    """The names of the fields a label is cut into at U+001F
-    (`payload-fields`), or None when a label is one name."""
-    declared = _attr(index, "payload-fields")
-    return [f.strip() for f in declared.split(",")] if declared else None
+    """The names of the fields a label is cut into at U+001F, or None when a
+    label is one name: `fields` of its profile, or the older `payload-fields`
+    attr (`CODE,NAME`)."""
+    declared = _declared(index)
+    if declared is None:
+        return None
+    where, params = declared
+    if where == "profile":
+        items = params.get("fields")
+        if not isinstance(items, list) or not items or not all(isinstance(f, str) for f in items):
+            return None
+        return list(items)
+    text = _field(params, "payload-fields")
+    return [f.strip() for f in text.split(",")] if isinstance(text, str) and text else None
 
 
 _INTEGER = re.compile(r"[+-]?[0-9]+", re.ASCII)
@@ -204,7 +250,7 @@ class Polygon:
     doc: int
     # The payload before its rings.
     label: str
-    # The label cut at U+001F and named by `payload-fields`, or None when the
+    # The label cut at U+001F and named by the file's `fields`, or None when the
     # file names no fields.
     fields: dict | None
     rings: list

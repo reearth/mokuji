@@ -15,9 +15,12 @@ from mokuji import (
     cells_around,
     contains,
     decode_rings,
+    fields_of,
     geohash,
     locate,
     lookup_prefix,
+    precisions_of,
+    scale_of,
 )
 
 MARUNOUCHI = "東京都千代田区丸の内1丁目1番1号"
@@ -44,9 +47,26 @@ def square(x0, y0, x1, y1):
     return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
 
 
+GEOHASH_COVER = {
+    "id": "geohash-cover",
+    "params": {"precisions": [5, 6], "geometry": "delta-int-1e5", "fields": ["CODE", "NAME"]},
+}
+
+
 def coverings():
     """Two blocks side by side, the first with a courtyard, each keyed by the
     cells its corners are in at precisions 5 and 6."""
+    return coverings_declared(GEOHASH_COVER, None)
+
+
+def coverings_in_attrs():
+    """The same file, saying so in `attrs` as files did before PROFILES.md."""
+    return coverings_declared(
+        None, {"geohash-precisions": "5,6", "geometry": "delta-int-1e5", "payload-fields": "CODE,NAME"}
+    )
+
+
+def coverings_declared(profile, attrs, edit=lambda meta: meta):
     places = [
         ("A", "Marunouchi", [square(139.76, 35.68, 139.765, 35.685), square(139.762, 35.682, 139.763, 35.683)]),
         ("B", "Otemachi", [square(139.765, 35.68, 139.77, 35.685)]),
@@ -63,9 +83,10 @@ def coverings():
             builder.add_posting(cell.encode(), doc)
     meta = Metadata(
         sources=[Provenance("sha2-256:" + "0" * 64, None, None, None)],
-        attrs={"geohash-precisions": "5,6", "geometry": "delta-int-1e5", "payload-fields": "CODE,NAME"},
+        profile=profile,
+        attrs=attrs,
     ).encode()
-    return MokujiIndex.open(BytesSource(builder.finish(meta)))
+    return MokujiIndex.open(BytesSource(builder.finish(edit(meta))))
 
 
 class LookupPrefixTest(unittest.TestCase):
@@ -141,6 +162,46 @@ class CoveringsTest(unittest.TestCase):
         courtyard = locate(index, 35.6825, 139.7625)
         self.assertGreaterEqual(courtyard.candidates, 1)
         self.assertEqual(courtyard.inside, [])
+
+    def test_locate_reads_a_file_that_says_so_in_attrs_as_one_with_the_profile(self):
+        profiled = locate(coverings(), 35.6801, 139.7699)
+        older = locate(coverings_in_attrs(), 35.6801, 139.7699)
+        self.assertEqual([p.label for p in profiled.inside], [p.label for p in older.inside])
+        self.assertEqual(profiled.candidates, older.candidates)
+        self.assertEqual(fields_of(coverings()), ["CODE", "NAME"])
+        self.assertEqual(precisions_of(coverings_in_attrs()), [5, 6])
+
+    def test_a_profile_says_what_it_says_and_attrs_beside_another_are_not_read(self):
+        attrs = {"geohash-precisions": "5,6", "geometry": "delta-int-1e5"}
+        # Another profile: its file is not a covering, whatever its attrs say.
+        other = coverings_declared({"id": "x-other", "params": {}}, attrs)
+        self.assertEqual(other.profile.id, "x-other")
+        self.assertIsNone(precisions_of(other))
+        self.assertIsNone(scale_of(other))
+        # Precisions out of order, or out of range, are no precisions.
+        for precisions in ([6, 5], [0], [13], [], [5, 5]):
+            index = coverings_declared({"id": "geohash-cover", "params": {"precisions": precisions}}, None)
+            self.assertIsNone(precisions_of(index), precisions)
+        # Nor is a CBOR true, which Python counts as 1. The writer turns True
+        # into 1, so the file's bytes are edited to hold one.
+        written = b"\x6aprecisions\x81\x01"
+        index = coverings_declared(
+            {"id": "geohash-cover", "params": {"precisions": [1]}},
+            None,
+            lambda meta: meta.replace(written, b"\x6aprecisions\x81\xf5"),
+        )
+        self.assertEqual(index.profile.params["precisions"], [True])
+        self.assertIsNone(precisions_of(index))
+        # A geometry exponent past 12 is no geometry, in a profile or in attrs.
+        self.assertIsNone(
+            scale_of(coverings_declared({"id": "geohash-cover", "params": {"geometry": "delta-int-1e13"}}, None))
+        )
+        self.assertIsNone(scale_of(coverings_declared(None, {"geometry": "delta-int-1e13"})))
+        self.assertEqual(scale_of(coverings_declared(None, {"geometry": "delta-int-1e12"})), 10**12)
+        # Fields that are not all text, or none, are no fields.
+        for fields in ([], ["CODE", 1], "CODE,NAME"):
+            index = coverings_declared({"id": "geohash-cover", "params": {"fields": fields}}, None)
+            self.assertIsNone(fields_of(index), fields)
 
     def test_locate_refuses_a_file_that_does_not_say_how_it_was_built(self):
         with self.assertRaisesRegex(MokujiError, "geohash precisions"):

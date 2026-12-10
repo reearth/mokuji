@@ -21,10 +21,13 @@ exists to provide, and a bound that is not tested is a bound that drifts.
 | `names` | A gazetteer for completion: each name one term under `name-list`, and a completions section with an entry for every prefix at least two terms begin with — including the byte prefixes that stop inside a character |
 | `names-longer` | `names` with one byte after its last section: the same digest, another length |
 | `names-companion` | A file bound to `names` (`SPEC.md` §6.1): its payload holds document IDs of `names`, and its metadata the digest and length of the `names` it was built against |
+| `cover` | Polygons found by a point, under the `geohash-cover` profile (`PROFILES.md`): geohash cells as terms, labels and rings as payload, one polygon with a hole and one label with no rings |
+| `cover-attrs` | `cover` again, saying the same in `attrs`, as files did before the profile registry |
 
 ```
 fixtures/build_fixtures.py   builds tiny, tiny-extra, tiny-chunked, tiny-v0, dict, names,
-                             names-delta, names-longer and names-companion,
+                             names-delta, names-longer, names-companion, cover and
+                             cover-attrs,
                              independently of the Rust writer, and collection.json
 fixtures/collection.json     a manifest (MANIFEST.md): names, then names-delta,
                              with one document of names deleted; names-delta
@@ -38,6 +41,7 @@ cases.toml                   query, expected result, expected read count; [[case
                              for term queries, [[completion]] for prefixes,
                              [[payload]] for payload by document ID, with no term;
                              [[pair]] for a bound file read with a source;
+                             [[locate]] for the polygons holding a point;
                              [[collection]] for prefixes across a collection;
                              [[malformed]] for files a reader has to reject
 ```

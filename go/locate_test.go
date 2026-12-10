@@ -5,6 +5,7 @@ package mokuji
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -138,6 +139,24 @@ func square(x0, y0, x1, y1 float64) [][2]float64 {
 // keyed by the cells its corners are in at precisions 5 and 6.
 func coverings(t *testing.T) *Index {
 	t.Helper()
+	return coveringsDeclared(t, &Profile{ID: "geohash-cover", Params: map[string]any{
+		"precisions": []any{5, 6},
+		"geometry":   "delta-int-1e5",
+		"fields":     []string{"CODE", "NAME"},
+	}}, nil)
+}
+
+// coveringsInAttrs is the same file, saying so in `attrs` as files did before
+// PROFILES.md.
+func coveringsInAttrs(t *testing.T) *Index {
+	t.Helper()
+	return coveringsDeclared(t, nil, map[string]any{
+		"geohash-precisions": "5,6", "geometry": "delta-int-1e5", "payload-fields": "CODE,NAME",
+	})
+}
+
+func coveringsDeclared(t *testing.T, profile *Profile, attrs map[string]any) *Index {
+	t.Helper()
 	places := []struct {
 		code, name string
 		rings      [][][2]float64
@@ -171,7 +190,8 @@ func coverings(t *testing.T) *Index {
 	meta := must((&Metadata{
 		Sources:     []Provenance{{ContentHash: "sha2-256:" + strings.Repeat("0", 64)}},
 		TokenizerID: "identity",
-		Attrs:       map[string]any{"geohash-precisions": "5,6", "geometry": "delta-int-1e5", "payload-fields": "CODE,NAME"},
+		Profile:     profile,
+		Attrs:       attrs,
 	}).Encode())
 	return must(Open(context.Background(), BytesSource(must(builder.Finish(meta)))))
 }
@@ -199,6 +219,102 @@ func TestLocateFindsThePolygonsHoldingAPoint(t *testing.T) {
 	courtyard := must(Locate(ctx, index, 35.6825, 139.7625, nil))
 	if courtyard.Candidates < 1 || len(courtyard.Inside) != 0 {
 		t.Fatalf("got %+v", courtyard)
+	}
+}
+
+func TestLocateReadsAFileThatSaysSoInAttrsAsOneWithTheProfile(t *testing.T) {
+	ctx := context.Background()
+	labels := func(found *Located) []string {
+		out := []string{}
+		for _, p := range found.Inside {
+			out = append(out, p.Label)
+		}
+		return out
+	}
+	profiled := must(Locate(ctx, coverings(t), 35.6801, 139.7699, nil))
+	older := must(Locate(ctx, coveringsInAttrs(t), 35.6801, 139.7699, nil))
+	if !slices.Equal(labels(profiled), labels(older)) || profiled.Candidates != older.Candidates {
+		t.Fatalf("profile %+v, attrs %+v", profiled, older)
+	}
+	if got := FieldsOf(coverings(t)); !slices.Equal(got, []string{"CODE", "NAME"}) {
+		t.Fatalf("fields %q", got)
+	}
+	if got := PrecisionsOf(coveringsInAttrs(t)); !slices.Equal(got, []int{5, 6}) {
+		t.Fatalf("precisions %v", got)
+	}
+}
+
+func TestAProfileSaysWhatItSaysAndAttrsBesideAnotherAreNotRead(t *testing.T) {
+	attrs := map[string]any{"geohash-precisions": "5,6", "geometry": "delta-int-1e5"}
+	// Another profile: its file is not a covering, whatever its attrs say.
+	other := coveringsDeclared(t, &Profile{ID: "x-other"}, attrs)
+	if got := PrecisionsOf(other); got != nil {
+		t.Fatalf("precisions %v", got)
+	}
+	if got := ScaleOf(other); got != 0 {
+		t.Fatalf("scale %v", got)
+	}
+	// Precisions out of order, or out of range, are no precisions.
+	for _, precisions := range [][]any{{6, 5}, {0}, {13}, {}} {
+		index := coveringsDeclared(t, &Profile{ID: "geohash-cover", Params: map[string]any{"precisions": precisions}}, nil)
+		if got := PrecisionsOf(index); got != nil {
+			t.Fatalf("%v: precisions %v", precisions, got)
+		}
+	}
+	// A geometry exponent past 12 is no scale, in attrs as in a profile.
+	for _, index := range []*Index{
+		coveringsDeclared(t, &Profile{ID: "geohash-cover", Params: map[string]any{"geometry": "delta-int-1e13"}}, nil),
+		coveringsDeclared(t, nil, map[string]any{"geometry": "delta-int-1e13"}),
+	} {
+		if got := ScaleOf(index); got != 0 {
+			t.Fatalf("scale %v", got)
+		}
+	}
+}
+
+func TestAProfileIsWrittenAndReadBack(t *testing.T) {
+	index := coverings(t)
+	if index.Profile == nil || index.Profile.ID != "geohash-cover" || index.Profile.Params["geometry"] != "delta-int-1e5" {
+		t.Fatalf("profile %+v", index.Profile)
+	}
+	if coveringsInAttrs(t).Profile != nil {
+		t.Fatal("a file with no profile read one")
+	}
+	_, err := (&Metadata{
+		Sources:     []Provenance{{ContentHash: "sha2-256:" + strings.Repeat("0", 64)}},
+		TokenizerID: "identity",
+		Profile:     &Profile{},
+	}).Encode()
+	if err == nil {
+		t.Fatal("a profile with no id was written")
+	}
+}
+
+func TestAProfileWithoutAnIdOrAParamsMapIsMalformed(t *testing.T) {
+	base := func() map[string]any {
+		return map[string]any{
+			"generation": 0,
+			"source":     []any{map[string]any{"content_hash": "sha2-256:" + strings.Repeat("0", 64)}},
+			"generator":  map[string]any{"name": "test", "version": "0", "params": map[string]any{}},
+			"tokenizer":  map[string]any{"id": "identity", "params": map[string]any{}},
+		}
+	}
+	for want, profile := range map[string]any{
+		"metadata profile has no id":         map[string]any{"params": map[string]any{}},
+		"metadata profile has no params map": map[string]any{"id": "geohash-cover", "params": "x"},
+	} {
+		meta := base()
+		meta["profile"] = profile
+		builder := must(NewBuilder(DefaultWriteOptions()))
+		must(builder.AddDocument([]byte("a")))
+		if err := builder.AddPosting([]byte("a"), 0, 1); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Open(context.Background(), BytesSource(must(builder.Finish(must(EncodeCBOR(meta))))))
+		var format *FormatError
+		if !errors.As(err, &format) || !strings.Contains(err.Error(), want) {
+			t.Fatalf("want %q, got %v", want, err)
+		}
 	}
 }
 

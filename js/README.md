@@ -71,8 +71,10 @@ cost — and `index.attribution` / `index.license`, the credit the file states.
 `index.generator` is the writer and every build parameter it records,
 including any a pipeline added to check when it opens the file.
 
-`index.generation`, `index.attrs` (the application-defined additions, or
-null) and `index.tokenizerParams` are read from the metadata as well;
+`index.generation`, `index.profile` (`{ id, params }`, the conventions from
+`PROFILES.md` the file follows, or null), `index.attrs` (the
+application-defined additions, or null) and `index.tokenizerParams` are read
+from the metadata as well;
 `decodeCbor` decodes the metadata's encoding for a section of one's own, whose
 identifiers are exported as `SECTION_META` and the rest.
 
@@ -156,9 +158,12 @@ const hits = await lookupPrefix(index, q, 10, [q]);
 
 `locate` answers from a file of geohash coverings, as `demo/reverse` builds:
 each polygon a document keyed by the cells that cover it, its label and rings
-as payload, and the file's `attrs` saying how (`geohash-precisions`,
-`geometry=delta-int-1e…`, and `payload-fields` for a label cut at U+001F).
-It looks up the point's cell at every precision at once and tests the
+as payload, and the file's `geohash-cover` profile (`PROFILES.md`) saying
+how: `precisions`, `geometry` (`delta-int-1e…`), and `fields` for a label cut
+at U+001F. A file with no profile is read from the `attrs` files carried
+before the registry (`geohash-precisions`, `geometry`, `payload-fields`); a
+file under another profile is not a covering, and is refused unless the caller
+gives the precisions and scale. It looks up the point's cell at every precision at once and tests the
 candidates' rings even-odd.
 
 ```ts
@@ -261,7 +266,10 @@ const file = await builder.finish(meta); // a Uint8Array
 The metadata is the caller's to compose: it names the source the index was
 derived from, which the writer never sees (SPEC.md §6). A file built against
 another Mokuji file states it as a source with `bound: { digest, length }`,
-the other file's `digest` and `fileLength`. Every file is written with a
+the other file's `digest` and `fileLength`. A file that follows a profile
+from `PROFILES.md` says so with `profile: { id, params }`, such as
+`{ id: "geohash-cover", params: { precisions: [5, 6], geometry: "delta-int-1e5" } }`
+for `locate`. Every file is written with a
 digest of its sections (SPEC.md §5.9), computed with `crypto.subtle`. Integers past 2^53,
 in a payload row or a column, are given as bigints.
 

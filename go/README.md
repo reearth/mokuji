@@ -88,7 +88,8 @@ opening or `ResetStats`, and `index.OnRequest` sees every request.
 `index.Attribution` and `index.License` are the credit the file states, and
 `index.Generator` the writer and every build parameter it records, including
 any a pipeline added to check when it opens the file. `index.Generation`,
-`index.TokenizerParams` and `index.Attrs` are the rest of the metadata a
+`index.TokenizerParams`, `index.Profile` (the `PROFILES.md` profile the file
+follows, nil when none) and `index.Attrs` are the rest of the metadata a
 reader acts on, and `index.Meta` all of it, decoded; `DecodeCBOR` decodes
 CBOR the same way. `Normalize(id, text)` is what a query goes through for a
 tokenizer, by its identifier, without a file.
@@ -167,8 +168,12 @@ hits, err := mokuji.LookupPrefix(ctx, index, q, 10, []string{q})
 
 `Locate` answers from a file of geohash coverings, as `demo/reverse` builds:
 each polygon a document keyed by the cells that cover it, its label and rings
-as payload, and the file's `attrs` saying how (`geohash-precisions`,
-`geometry=delta-int-1e…`, and `payload-fields` for a label cut at U+001F).
+as payload, and the file's `geohash-cover` profile (`PROFILES.md`) saying how
+in its parameters (`precisions`, `geometry=delta-int-1e…`, and `fields` for a
+label cut at U+001F). A file with no profile may say the same in `attrs`, as
+files did before the registry (`geohash-precisions`, `geometry`,
+`payload-fields`); a file following another profile is not read as
+coverings. A writer records a profile with `Metadata.Profile`.
 It looks up the point's cell at every precision at once and tests the
 candidates' rings even-odd.
 

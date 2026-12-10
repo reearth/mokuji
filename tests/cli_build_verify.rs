@@ -429,6 +429,73 @@ fn build_rejects_a_source_date_it_cannot_read() {
 }
 
 #[test]
+fn a_profile_and_its_parameters_are_recorded_in_the_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let corpus = dir.path().join("corpus.tsv");
+    let index = dir.path().join("index.mokuji");
+    std::fs::write(&corpus, CORPUS).unwrap();
+    mokuji(&[
+        "build",
+        corpus.to_str().unwrap(),
+        index.to_str().unwrap(),
+        "--profile",
+        "geohash-cover",
+        "--profile-param",
+        "precisions=[6,7]",
+        "--profile-param",
+        "geometry=\"delta-int-1e6\"",
+    ]);
+    let output = mokuji(&["verify", index.to_str().unwrap()]);
+    let out = stdout(&output);
+    assert!(out.contains("profile         geohash-cover"), "{out}");
+    assert!(out.contains("  precisions = [6,7]"), "{out}");
+    assert!(out.contains("  geometry = \"delta-int-1e6\""), "{out}");
+
+    // A parameter is JSON, and only what the metadata can hold.
+    for flags in [
+        &["--profile-param", "precisions=[6,7]"][..],
+        &[
+            "--profile",
+            "geohash-cover",
+            "--profile-param",
+            "precisions=6,7",
+        ],
+        &[
+            "--profile",
+            "geohash-cover",
+            "--profile-param",
+            "precisions=[-1]",
+        ],
+        &[
+            "--profile",
+            "geohash-cover",
+            "--profile-param",
+            "geometry=null",
+        ],
+        &["--profile", "geohash-cover", "--profile-param", "=1"],
+        // Twice: the map would hold a key twice, which no reader opens.
+        &[
+            "--profile",
+            "geohash-cover",
+            "--profile-param",
+            "precisions=[5]",
+            "--profile-param",
+            "precisions=[6]",
+        ],
+        &["--profile", "geohash-cover", "--profile", "x-other"],
+        &["--profile", ""],
+        &["--meta", "a=1", "--meta", "a=2"],
+    ] {
+        let other = dir.path().join("other.mokuji");
+        let mut args = vec!["build", corpus.to_str().unwrap(), other.to_str().unwrap()];
+        args.extend_from_slice(flags);
+        let output = mokuji(&args);
+        assert!(!output.status.success(), "accepted {flags:?}");
+        assert!(!other.exists());
+    }
+}
+
+#[test]
 fn an_application_parameter_is_recorded_in_the_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let corpus = dir.path().join("corpus.tsv");

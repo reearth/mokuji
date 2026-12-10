@@ -16,6 +16,7 @@ Usage: python3 build_fixtures.py [--check]
 import argparse
 import hashlib
 import json
+import math
 import pathlib
 import re
 import sys
@@ -110,6 +111,205 @@ NAME_DELTA_DOCUMENTS = [
 # entry of `names` lists — deleted. The delta's places are all in Japan, and
 # the manifest says so; `names` states no region, so it is asked whatever the
 # place (MANIFEST.md 7).
+# --- geohash coverings (PROFILES.md, geohash-cover) -------------------------
+#
+# Polygons found by a point. Written here from PROFILES.md rather than from any
+# library's geohash, so that a library that computes cells differently fails.
+
+GEOHASH = "0123456789bcdefghjkmnpqrstuvwxyz"
+
+
+def geohash_bounds(cell):
+    """(west, south, east, north) of a cell: bits alternate from longitude."""
+    lon, lat = [-180.0, 180.0], [-90.0, 90.0]
+    even = True
+    for ch in cell:
+        bits = GEOHASH.index(ch)
+        for shift in range(4, -1, -1):
+            half = lon if even else lat
+            mid = (half[0] + half[1]) / 2
+            if bits >> shift & 1:
+                half[0] = mid
+            else:
+                half[1] = mid
+            even = not even
+    return lon[0], lat[0], lon[1], lat[1]
+
+
+def geohash_of(lat, lon, precision):
+    lons, lats = [-180.0, 180.0], [-90.0, 90.0]
+    out, bits, n, even = "", 0, 0, True
+    while len(out) < precision:
+        half, v = (lons, lon) if even else (lats, lat)
+        mid = (half[0] + half[1]) / 2
+        bits = bits * 2 + (v >= mid)
+        if v >= mid:
+            half[0] = mid
+        else:
+            half[1] = mid
+        even = not even
+        n += 1
+        if n == 5:
+            out += GEOHASH[bits]
+            bits, n = 0, 0
+    return out
+
+
+COVER_SCALE = 10**6
+
+
+def inside_of(cell, margin):
+    """A rectangle `margin` of the cell's size inside it, in integers of
+    1/COVER_SCALE degree, rounded inward: the cell alone covers it."""
+    w, s, e, n = geohash_bounds(cell)
+    dx, dy = (e - w) * margin, (n - s) * margin
+    return (
+        math.ceil((w + dx) * COVER_SCALE),
+        math.ceil((s + dy) * COVER_SCALE),
+        math.floor((e - dx) * COVER_SCALE),
+        math.floor((n - dy) * COVER_SCALE),
+    )
+
+
+def ring_text(box):
+    """A rectangle as PROFILES.md writes a ring: the first vertex, then each
+    vertex's difference from the one before, the closing vertex left out."""
+    w, s, e, n = box
+    vertices = [(w, s), (e, s), (e, n), (w, n)]
+    out, previous = [], (0, 0)
+    for x, y in vertices:
+        out += [x - previous[0], y - previous[1]]
+        previous = (x, y)
+    return ",".join(str(v) for v in out)
+
+
+def even_odd(rings, x, y):
+    inside = False
+    for ring in rings:
+        closed = ring + ring[:1]
+        for (x1, y1), (x2, y2) in zip(closed, closed[1:]):
+            if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+                inside = not inside
+    return inside
+
+
+def parse_rings(text):
+    rings = []
+    for part in text.split(";"):
+        values = [int(v) for v in part.split(",")]
+        ring, x, y = [], 0, 0
+        for dx, dy in zip(values[0::2], values[1::2]):
+            x, y = x + dx, y + dy
+            ring.append((x / COVER_SCALE, y / COVER_SCALE))
+        rings.append(ring)
+    return rings
+
+
+# Two cells at precision 6 side by side near Tokyo Station, and a cell at 7
+# inside the first. A polygon strictly inside a cell is covered by that cell
+# alone, which keeps the dictionary to three cells.
+COVER_WEST = geohash_of(35.6812, 139.7671, 6)
+_w, _s, _e, _n = geohash_bounds(COVER_WEST)
+COVER_EAST = geohash_of((_s + _n) / 2, _e + (_e - _w) / 2, 6)
+COVER_INNER = geohash_of((_s + _n) / 2 + (_n - _s) / 16, (_w + _e) / 2 + (_e - _w) / 32, 7)
+_east = inside_of(COVER_EAST, 0.1)
+_cx, _cy = (_east[0] + _east[2]) // 2, (_east[1] + _east[3]) // 2
+_hole = (_cx - 2000, _cy - 1000, _cx + 2000, _cy + 1000)
+
+# Text (a covering's cells, and a name the file also holds), and payload: the
+# label's fields joined by U+001F, then `|` and the rings.
+COVER_DOCUMENTS = [
+    (f"outer {COVER_WEST}", "A\x1fOuter|" + ring_text(inside_of(COVER_WEST, 0.1))),
+    (f"inner {COVER_INNER}", "B\x1fInner|" + ring_text(inside_of(COVER_INNER, 0.1))),
+    (f"courtyard {COVER_EAST}", "C\x1fCourtyard|" + ring_text(_east) + ";" + ring_text(_hole)),
+    # A label alone, with no rings: a candidate, and never an answer.
+    (f"label {COVER_EAST}", "D"),
+]
+
+COVER_PROFILE = {
+    "profile": {
+        "id": "geohash-cover",
+        "params": {
+            "precisions": [6, 7],
+            "geometry": "delta-int-1e6",
+            "fields": ["CODE", "NAME"],
+        },
+    }
+}
+# The same, as files said it before PROFILES.md.
+COVER_ATTRS = {
+    "attrs": {
+        "geohash-precisions": "6,7",
+        "geometry": "delta-int-1e6",
+        "payload-fields": "CODE,NAME",
+    }
+}
+
+# lat, lon, the finest cell, how many candidates, the labels of the polygons
+# holding the point in document order, and the reads after opening.
+LOCATE_CASES = [
+    # In both A and B: found by the cell at 6 and the cell at 7, which are
+    # in one dictionary block, and both in one payload block.
+    (35.6815, 139.7633, "xn76urs", 2, ["A\x1fOuter", "B\x1fInner"], 2),
+    # In A only: its cell at 7 names nothing, and B is not a candidate.
+    (35.68, 139.76, "xn76ur6", 1, ["A\x1fOuter"], 2),
+    # In C's ring.
+    (35.6825, 139.77, "xn76uxc", 2, ["C\x1fCourtyard"], 2),
+    # In C's hole: C and the label alone are candidates, and hold nothing.
+    (35.6808, 139.7735, "xn76ux7", 2, [], 2),
+    # Where no cell is.
+    (35.6, 139.6, "xn7688v", 0, [], 1),
+]
+
+
+def locate(data, lat, lon):
+    """PROFILES.md's question, asked of a file, reporting what it cost."""
+    f = CountingFile(data)
+    header, _, resident = load_resident(f)
+    flags = int.from_bytes(header[10:12], "little")
+    has_freqs = bool(flags & FLAG_HAS_FREQS)
+    has_positions = bool(flags & FLAG_HAS_POSITIONS)
+    num_docs = int.from_bytes(header[16:24], "little")
+    meta = decode_cbor(resident[SEC_META])
+    if "profile" in meta:
+        params = meta["profile"]["params"]
+        precisions, geometry, fields = params["precisions"], params["geometry"], params.get("fields")
+    else:
+        attrs = meta["attrs"]
+        precisions = [int(p) for p in attrs["geohash-precisions"].split(",")]
+        geometry, fields = attrs["geometry"], attrs.get("payload-fields", "").split(",")
+    assert geometry == "delta-int-1e6" and fields == ["CODE", "NAME"]
+    f.reads = 0
+
+    cell = geohash_of(lat, lon, max(precisions))
+    # One read for each dictionary block the cells fall in, however many of
+    # them are in it.
+    blocks = {}
+    docs = set()
+    for p in precisions:
+        term = cell[:p].encode()
+        ordinal = find_block(resident[SEC_TERM_INDEX], term)
+        if ordinal is None:
+            continue
+        if ordinal not in blocks:
+            offsets = resident[SEC_TERM_BLOCK_OFFSETS]
+            start = int.from_bytes(offsets[ordinal * 8 : ordinal * 8 + 8], "little")
+            end = int.from_bytes(offsets[ordinal * 8 + 8 : ordinal * 8 + 16], "little")
+            blocks[ordinal] = list(term_entries(f.read(start, end - start), has_positions, has_freqs, num_docs))
+        for key, _id, _freq, offset, length, _places, stated in blocks[ordinal]:
+            if key == term:
+                listed = stated if stated is not None else decode_postings(f.read(offset, length), has_freqs)
+                docs |= set(listed)
+    cache = {}
+    inside = []
+    for doc in sorted(docs):
+        payload = payload_of(f, resident, doc, cache)
+        label, _, geometry = payload.partition("|")
+        if geometry and even_odd(parse_rings(geometry), lon, lat):
+            inside.append(label)
+    return cell, len(docs), inside, f.reads
+
+
 COLLECTION = [("names", [0], None), ("names-delta", [], ["JP"])]
 # Files bound to a segment, listed with it (MANIFEST.md 3.4): segment, path
 # without its extension, kind.
@@ -472,7 +672,7 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
           tokenizer_id="space-split", doc_lengths=False, columns=None,
           positions=False, extra=None, completions=None, license=None,
           inline=INLINE_POSTINGS, binds=(), docs_per_block=DOCS_PER_PAYLOAD_BLOCK,
-          offset_chunk=None):
+          offset_chunk=None, meta=None):
     documents = DOCUMENTS if documents is None else documents
     index = build_index(documents, tokenizer_id)
     terms = list(index)
@@ -571,6 +771,8 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
             "tokenizer": {"id": tokenizer_id, "params": {}},
             # The index's license and the credit its results carry (SPEC.md 6).
             **({"license": license[0], "attribution": license[1]} if license else {}),
+            # A profile (SPEC.md 6, PROFILES.md), or attrs, as a fixture says.
+            **(meta or {}),
         }
     )
 
@@ -867,6 +1069,12 @@ def load_resident(f):
         held = resident[SEC_DIGEST]
         assert held, "the digest section is empty"
         assert held[0] != DIGEST_SHA2_256 or len(held) == DIGEST_LEN, "a SHA-256 digest is not 33 bytes"
+    meta = decode_cbor(resident[SEC_META])
+    if "profile" in meta:
+        # Which profiles there are is the registry's; the shape is SPEC.md 6's.
+        profile = meta["profile"]
+        assert isinstance(profile, dict) and isinstance(profile.get("id"), str), "a profile with no id"
+        assert isinstance(profile.get("params"), dict), "a profile with no params map"
     return header, sections, resident
 
 
@@ -1471,6 +1679,28 @@ FIXTURES = [
         "binds": ["names"],
         "cases": [],
     },
+    {
+        # Polygons a point is located in (PROFILES.md, geohash-cover): cells
+        # as terms, labels and rings as payload, and the profile saying how.
+        "name": "cover",
+        "documents": COVER_DOCUMENTS,
+        "decimals": None,
+        "tokenizer_id": "space-split",
+        "meta": COVER_PROFILE,
+        "locate": True,
+        "cases": [],
+    },
+    {
+        # `cover`, saying so in attrs as files did before the profile
+        # registry: a reader answers the same.
+        "name": "cover-attrs",
+        "documents": COVER_DOCUMENTS,
+        "decimals": None,
+        "tokenizer_id": "space-split",
+        "meta": COVER_ATTRS,
+        "locate": True,
+        "cases": [],
+    },
 ]
 
 # A file, a file read with it, whether the pair holds (SPEC.md 6.1), and the
@@ -1490,6 +1720,14 @@ PAIR_CASES = [
 
 
 def check(spec, data):
+    if spec.get("locate"):
+        for lat, lon, cell, candidates, inside, expected_reads in LOCATE_CASES:
+            got = locate(data, lat, lon)
+            assert got[:3] == (cell, candidates, inside), (spec["name"], lat, lon, got)
+            # One read for each precision's dictionary block at most, one for
+            # each run, and one for each payload block (SPEC.md 4).
+            assert got[3] <= 2 * 2 + candidates, (spec["name"], lat, lon, got)
+            assert got[3] == expected_reads, (spec["name"], lat, lon, got[3], expected_reads)
     for docs, expected, expected_reads in spec.get("payload_cases", []):
         got, reads = payload_span(data, docs)
         assert got == expected, (spec["name"], docs, got, expected)
@@ -1814,6 +2052,28 @@ def malformed_column_twice(_):
     return bytearray(data)
 
 
+def renamed_in_profile(d, old, new):
+    # A key of the metadata's profile renamed in place, to a name of the same
+    # length that sorts where it did, so that the CBOR stays canonical.
+    _, at, length = section_entries(d)[SEC_META]
+    meta = bytes(d[at : at + length])
+    start = meta.index(cbor("profile"))
+    key = cbor(old)
+    found = meta.index(key, start)
+    d[at + found : at + found + len(key)] = cbor(new)
+    return d
+
+
+def malformed_profile_no_id(d):
+    # `id` renamed `ix`: a profile, and no identifier (SPEC.md 6).
+    return renamed_in_profile(d, "id", "ix")
+
+
+def malformed_profile_no_params(d):
+    # `params` renamed `paramz`: a profile, and no parameters (SPEC.md 6).
+    return renamed_in_profile(d, "params", "paramz")
+
+
 def malformed_chunk_index_alone(d):
     # The chunks' table entry renamed to 0x0036, which this version does not
     # define and the table still sorts after 0x0034: a chunk index, and no
@@ -1898,6 +2158,8 @@ MALFORMED = {
     "chunk-both-forms": ("tiny-chunked", malformed_chunk_both_forms),
     "chunk-overlap": ("tiny-chunked", malformed_chunk_overlap),
     "chunk-zero-length": ("tiny-chunked", malformed_chunk_zero_length),
+    "profile-no-id": ("cover", malformed_profile_no_id),
+    "profile-no-params": ("cover", malformed_profile_no_params),
 }
 
 
@@ -1999,6 +2261,7 @@ def main():
             binds=[(n, built_now[n]) for n in spec.get("binds", [])],
             docs_per_block=spec.get("docs_per_block", DOCS_PER_PAYLOAD_BLOCK),
             offset_chunk=spec.get("offset_chunk"),
+            meta=spec.get("meta"),
         )
         built_now[name] = data
         # Every case is checked here as well as in cases.toml, so that a change

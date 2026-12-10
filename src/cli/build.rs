@@ -49,6 +49,8 @@ pub struct Recipe<'a> {
     pub columns: &'a [(String, u8)],
     /// Application-defined metadata entries.
     pub attrs: &'a [(String, String)],
+    /// The profile the index follows (`PROFILES.md`).
+    pub profile: Option<&'a crate::meta::Profile>,
     /// Application-defined sections, as (identifier, path to its bytes).
     pub sections: &'a [(u16, String)],
     /// Generation number.
@@ -76,6 +78,7 @@ pub fn run(
         origins,
         columns: declared,
         attrs,
+        profile,
         sections,
         generation,
         order_by,
@@ -262,10 +265,11 @@ pub fn run(
             id: tokenizer.id().into(),
             params: cbor_map::<&str>([]),
         },
+        // What the terms and payload mean, when a registered convention says
+        // (PROFILES.md).
+        profile: profile.cloned(),
         // Application-defined, and recorded only when there is something to
-        // record. The format has no opinion about what goes here; a reader
-        // that needs a parameter the format does not define — which geohash
-        // precisions an index uses, say — has nowhere else to find it.
+        // record. The format has no opinion about what goes here.
         attrs: (!attrs.is_empty()).then(|| {
             cbor_map(
                 attrs

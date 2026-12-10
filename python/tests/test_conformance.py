@@ -12,7 +12,7 @@ import unittest
 
 from support import FIXTURES, cases, fixture_bytes, fixture_source
 
-from mokuji import MokujiCollection, MokujiError, MokujiIndex
+from mokuji import MokujiCollection, MokujiError, MokujiIndex, locate
 
 SUITE = cases()
 
@@ -67,6 +67,7 @@ class Cases(unittest.TestCase):
         self.assertTrue(SUITE["payload"])
         self.assertTrue(SUITE["pair"])
         self.assertTrue(SUITE["collection"])
+        self.assertTrue(SUITE["locate"])
 
     def test_every_case_within_its_reads(self):
         for case in SUITE["case"]:
@@ -144,6 +145,19 @@ class Cases(unittest.TestCase):
                 source = open_uncoalesced(case["source"])
                 self.assertEqual(index.bound_to(source), case["holds"])
                 self.assertEqual(index.stats.requests + source.stats.requests, case["reads"], "read count")
+
+    def test_a_point_is_located_from_what_the_file_declares(self):
+        # The polygons holding a point, in a file of geohash coverings
+        # (PROFILES.md, `geohash-cover`), declared by the profile or, in an
+        # older file, by `attrs`; the two are answered the same.
+        for case in SUITE["locate"]:
+            with self.subTest(case["name"], fixture=case["fixture"]):
+                index = open_uncoalesced(case["fixture"])
+                found = locate(index, case["lat"], case["lon"])
+                self.assertEqual(found.cell, case["cell"])
+                self.assertEqual(found.candidates, case["candidates"])
+                self.assertEqual([p.label for p in found.inside], case["inside"])
+                self.assertEqual(index.stats.requests, case["reads"], "read count")
 
     def test_every_collection_case(self):
         for case in SUITE["collection"]:

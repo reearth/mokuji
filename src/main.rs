@@ -50,10 +50,13 @@ usage:
         --section <id>=<path>          attach this file as an application
                                        section (SPEC.md 5.2); <id> is
                                        hexadecimal and at least 8000
+        --profile <id>                 the PROFILES.md convention the corpus
+                                       follows, such as geohash-cover
+        --profile-param <key>=<json>   one of its parameters, as JSON:
+                                       precisions=[5,6,7]; repeatable
         --meta <key>=<value>           record one application-defined entry in
-                                       the metadata; repeatable, for a
-                                       parameter a reader needs but the format
-                                       has no opinion about
+                                       the metadata; repeatable, for what
+                                       no profile says
         --tokenizer <id>               a TOKENIZERS.md identifier; space-split
                                        by default
         --source <path>                record this file's hash as a source too;
@@ -172,6 +175,38 @@ fn main() -> ExitCode {
     }
 }
 
+/// A profile parameter as the metadata holds it. CBOR here carries unsigned
+/// integers, text, arrays and maps (`SPEC.md` §6), so JSON's other values
+/// have nowhere to go and are refused rather than guessed at.
+fn cbor_of(key: &str, value: &serde_json::Value) -> Result<mokuji::meta::Value, Error> {
+    use mokuji::meta::Value;
+    Ok(match value {
+        serde_json::Value::String(text) => Value::Text(text.clone()),
+        serde_json::Value::Number(n) => Value::Uint(n.as_u64().ok_or_else(|| {
+            Error::Usage(format!(
+                "--profile-param {key}: {n} is not an unsigned integer, the one number metadata holds"
+            ))
+        })?),
+        serde_json::Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| cbor_of(key, item))
+                .collect::<Result<_, _>>()?,
+        ),
+        serde_json::Value::Object(entries) => mokuji::meta::cbor_map(
+            entries
+                .iter()
+                .map(|(k, v)| Ok((k.clone(), cbor_of(key, v)?)))
+                .collect::<Result<Vec<_>, Error>>()?,
+        ),
+        serde_json::Value::Bool(_) | serde_json::Value::Null => {
+            return Err(Error::Usage(format!(
+                "--profile-param {key}: metadata holds no booleans or nulls"
+            )))
+        }
+    })
+}
+
 fn build_command(input: &str, output: &str, flags: &[&str]) -> Result<(), Error> {
     let mut options = Options::default();
     let mut tokenizer = Tokenizer::default();
@@ -180,6 +215,8 @@ fn build_command(input: &str, output: &str, flags: &[&str]) -> Result<(), Error>
     options.doc_lengths = true;
     let mut attributes: Vec<(String, u8)> = Vec::new();
     let mut attrs: Vec<(String, String)> = Vec::new();
+    let mut profile_id: Option<String> = None;
+    let mut profile_params: Vec<(String, mokuji::meta::Value)> = Vec::new();
     let mut sections: Vec<(u16, String)> = Vec::new();
     let mut order_by: Option<&str> = None;
     let mut license: Option<&str> = None;
@@ -320,6 +357,38 @@ fn build_command(input: &str, output: &str, flags: &[&str]) -> Result<(), Error>
                     .map_err(|_| Error::Usage(format!("'{id}' is not a hexadecimal section id")))?;
                 sections.push((id, path.to_string()));
             }
+            "--profile" => {
+                let (id, tail) = rest
+                    .split_first()
+                    .ok_or_else(|| Error::Usage("--profile needs an identifier".into()))?;
+                rest = tail;
+                if id.is_empty() {
+                    return Err(Error::Usage("--profile needs an identifier".into()));
+                }
+                if profile_id.replace(id.to_string()).is_some() {
+                    return Err(Error::Usage("a file follows one profile".into()));
+                }
+            }
+            "--profile-param" => {
+                let (spec, tail) = rest.split_first().ok_or_else(|| {
+                    Error::Usage("--profile-param needs <key>=<JSON value>".into())
+                })?;
+                rest = tail;
+                let (key, value) = spec
+                    .split_once('=')
+                    .filter(|(key, _)| !key.is_empty())
+                    .ok_or_else(|| Error::Usage(format!("'{spec}' is not <key>=<JSON value>")))?;
+                let value: serde_json::Value = serde_json::from_str(value)
+                    .map_err(|e| Error::Usage(format!("--profile-param {key}: not JSON ({e})")))?;
+                // Said twice, a key would be written twice, and a map with a
+                // key twice is not canonical CBOR: no reader would open it.
+                if profile_params.iter().any(|(k, _)| k == key) {
+                    return Err(Error::Usage(format!(
+                        "--profile-param {key} is given twice"
+                    )));
+                }
+                profile_params.push((key.to_string(), cbor_of(key, &value)?));
+            }
             "--meta" => {
                 let (spec, tail) = rest
                     .split_first()
@@ -330,6 +399,9 @@ fn build_command(input: &str, output: &str, flags: &[&str]) -> Result<(), Error>
                     .ok_or_else(|| Error::Usage(format!("'{spec}' is not <key>=<value>")))?;
                 if key.is_empty() {
                     return Err(Error::Usage("--meta needs a key".into()));
+                }
+                if attrs.iter().any(|(k, _)| k == key) {
+                    return Err(Error::Usage(format!("--meta {key} is given twice")));
                 }
                 attrs.push((key.to_string(), value.to_string()));
             }
@@ -374,6 +446,17 @@ fn build_command(input: &str, output: &str, flags: &[&str]) -> Result<(), Error>
             other => return Err(Error::Usage(format!("unknown option '{other}'"))),
         }
     }
+    if profile_id.is_none() && !profile_params.is_empty() {
+        return Err(Error::Usage("--profile-param needs a --profile".into()));
+    }
+    // The parameters are written as given, not checked against the registry:
+    // the command does not know every profile, and a reader treats one it
+    // cannot use as not given (PROFILES.md), which costs the answer, not the
+    // file.
+    let profile = profile_id.map(|id| mokuji::meta::Profile {
+        id,
+        params: mokuji::meta::cbor_map(profile_params),
+    });
     build::run(
         input.as_ref(),
         output.as_ref(),
@@ -381,6 +464,7 @@ fn build_command(input: &str, output: &str, flags: &[&str]) -> Result<(), Error>
             origins: &origins,
             columns: &attributes,
             attrs: &attrs,
+            profile: profile.as_ref(),
             sections: &sections,
             generation,
             order_by,

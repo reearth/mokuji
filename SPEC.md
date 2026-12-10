@@ -1075,6 +1075,9 @@ Canonical CBOR (RFC 8949 §4.2). A reader MUST tolerate unknown keys.
 | `tokenizer.params` | map | yes | Tokenizer parameters |
 | `license` | text | no | The license the index is published under, as an SPDX license expression |
 | `attribution` | text | no | What a consumer shows alongside results from this file |
+| `profile` | map | no | The conventions the file's terms and payload follow |
+| `profile.id` | text | with `profile` | Identifier from the profile registry |
+| `profile.params` | map | with `profile` | The profile's parameters |
 | `attrs` | map | no | Application-defined |
 
 `generator.params` and `tokenizer.params` together with the source content
@@ -1119,6 +1122,19 @@ files, and their credits combined by whatever queries them together.
 specification. That registry standardizes identifiers; it does not standardize
 which tokenizer an index must use. Identifiers beginning `x-` are private and
 will never be registered.
+
+`profile.id` is drawn from `PROFILES.md`, published alongside this
+specification, and says which conventions the file's terms and payload follow
+— that its terms are geohash cells and its payload polygons, say — so that a
+reader written by someone else can answer the question the file was built for.
+A profile adds meaning and nothing else: it does not change how any section is
+read, and a reader that does not know one reads the file as it would without
+it. A reader MUST NOT reject a file for a profile it does not know; it MUST
+reject one whose `profile` is not a map holding a text `id` and a map `params`,
+since a reader that does know the profile could not tell what the file says.
+Identifiers beginning `x-` are private and will never be registered. `attrs`
+stays the application's own: what a profile defines goes in
+`profile.params`, so that an application's keys and a registry's never meet.
 
 ### 6.1 Bound sources
 
@@ -1613,6 +1629,23 @@ does not know, and reads the file as before; files written before it have no
 such section, and a reader of this version reads them as files with no digest.
 The one thing that changes for an earlier file is that nothing can be bound to
 it.
+
+**What a file's terms and payload mean is a profile, named in the metadata,
+and kept in a registry beside this one.** A file built for one question —
+which polygon holds a point — was readable by anyone and answerable only by a
+reader that knew its builder's conventions: that its terms were geohash cells,
+that its payload held rings, and which `attrs` keys said the precisions. Those
+keys were each demo's own, and nothing stopped two applications meaning
+different things by one. `profile` names the conventions and carries their
+parameters, and `PROFILES.md` writes them down, the way `TOKENIZERS.md` does
+for tokenizers. It is its own key rather than a name reserved inside `attrs`,
+so that `attrs` stays the application's: a registry that claimed keys there
+would collide with files that already use them. A profile changes nothing
+about reading, so it needs no minor version (§5.1): a reader that does not
+know the key ignores it, as §6 has every reader ignore an unknown key. The one
+file this turns away is one that already used a top-level `profile` key for
+something else, which no writer had reason to do, with `attrs` there for what
+an application adds.
 
 ## Appendix B. A worked example
 

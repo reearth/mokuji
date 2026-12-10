@@ -161,6 +161,7 @@ test("metadata encodes as the fixtures' does", async () => {
       generatorParams: index.meta.generator.params,
       tokenizerId: index.tokenizerId,
       tokenizerParams: index.meta.tokenizer.params,
+      profile: index.profile,
       attrs: index.meta.attrs ?? null,
       license: index.license,
       attribution: index.attribution,
@@ -241,6 +242,32 @@ test("rejects what is out of order", async () => {
   assert.throws(() => new MokujiBuilder({ chunkPayloadOffsetsAbove: -1 }));
   assert.throws(() => new MokujiBuilder({ chunkPayloadOffsetsAbove: 0.5 }));
   new MokujiBuilder({ chunkPayloadOffsetsAbove: Infinity });
+});
+
+test("a profile is written as the metadata's own key, and one without its id or params map is refused", async () => {
+  const profile = { id: "geohash-cover", params: { precisions: [5, 6], geometry: "delta-int-1e5" } };
+  const build = (meta) => {
+    const builder = new MokujiBuilder({ compress: false });
+    builder.addDocument("a");
+    builder.addPosting("a", 0);
+    return builder.finish(meta);
+  };
+  const index = await open(await build(encodeMetadata({ sources: [], tokenizerId: "identity", profile })));
+  assert.deepEqual(index.profile, profile);
+  assert.deepEqual(index.meta.profile, profile);
+  assert.equal(index.attrs, null);
+  assert.equal((await open(await build(encodeMetadata({ sources: [], tokenizerId: "identity" })))).profile, null);
+
+  // Refused before anything is built, as a reader would refuse the file.
+  for (const bad of [{ params: {} }, { id: 1, params: {} }, { id: "", params: {} }, { id: "x-a" }, { id: "x-a", params: [] }, { id: "x-a", params: "p" }]) {
+    assert.throws(() => encodeMetadata({ sources: [], tokenizerId: "identity", profile: bad }), /profile/, JSON.stringify(bad));
+  }
+  // And a reader refuses such a file, written by hand.
+  const base = { generation: 1, source: [], generator: { name: "t", version: "0", params: {} }, tokenizer: { id: "identity", params: {} } };
+  await assert.rejects(open(await build(encodeCbor({ ...base, profile: { params: {} } }))), /metadata profile has no id/);
+  await assert.rejects(open(await build(encodeCbor({ ...base, profile: { id: "x-a", params: [] } }))), /metadata profile has no params map/);
+  // One this reader does not know is read past.
+  assert.equal((await open(await build(encodeCbor({ ...base, profile: { id: "x-a", params: {} } })))).profile.id, "x-a");
 });
 
 test("integers past 2^53 are written exactly", async () => {

@@ -33,14 +33,17 @@ export declare function geohash(lat: number, lon: number, precision: number): st
  * pole there are no cells, and fewer come back.
  */
 export declare function cellsAround(lat: number, lon: number, precision: number, nearest?: boolean): string[];
-/** The geohash precisions the file is keyed at (`geohash-precisions`, such
- * as `5,6,7`), or null when it does not say. */
+/** The geohash precisions the file is keyed at, or null when it does not
+ * say: `precisions` of its `geohash-cover` profile, ascending, or the older
+ * `geohash-precisions` attr (`5,6,7`). */
 export declare function precisionsOf(index: MokujiIndex): number[] | null;
-/** Integers per degree the rings are stored in (`geometry`, such as
- * `delta-int-1e5`), or null when the file does not say. */
+/** Integers per degree the rings are stored in, or null when the file does
+ * not say: `geometry` of its profile, or the older `geometry` attr, either as
+ * `delta-int-1e5`, the exponent 0 to 12. */
 export declare function scaleOf(index: MokujiIndex): number | null;
-/** The names of the fields a label is cut into at U+001F
- * (`payload-fields`), or null when a label is one name. */
+/** The names of the fields a label is cut into at U+001F, or null when a
+ * label is one name: `fields` of its profile, or the older `payload-fields`
+ * attr (`CODE,NAME`). */
 export declare function fieldsOf(index: MokujiIndex): string[] | null;
 /** A polygon as `[lon, lat]` rings, closed. */
 export type Rings = [number, number][][];
@@ -55,8 +58,8 @@ export interface Polygon {
     doc: number;
     /** The payload before its rings. */
     label: string;
-    /** The label cut at U+001F and named by `payload-fields`, or null when the
-     * file names no fields. */
+    /** The label cut at U+001F and named by the file's fields (`fieldsOf`), or
+     * null when the file names no fields. */
     fields: Record<string, string> | null;
     rings: Rings;
 }
