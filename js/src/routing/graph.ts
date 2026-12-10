@@ -20,6 +20,72 @@ export interface Cell {
   /** A vertex's place → its keys at the other levels. */
   up: Map<number, number[]>;
   r: number[];
+  /** The whole payload, the application's keys included. */
+  payload: Readonly<Record<string, unknown>>;
+}
+
+/** A vertex as a search reads it, for the application's rules. */
+export interface Vertex {
+  /** Which file it was read from: the network's, or a hierarchy's. */
+  source: "network" | "hierarchy";
+  /** Its key in the network, or its name in a hierarchy. */
+  key: number;
+  /** Its keys at every level the cell read says it is at, `key` first. */
+  keys: number[];
+  /** The network level of `key`. */
+  level: number;
+  point: LonLat;
+  /** Its numbers in its cell: in the network, `n`'s; in a hierarchy, `p`'s,
+   * whose layout is not `n`'s. The application's come after the profile's. */
+  numbers: number[];
+  /** Its cell's payload, the application's keys included. Read only. */
+  payload: Readonly<Record<string, unknown>>;
+  /** Its place in its cell. */
+  place: number;
+}
+
+/** A step a search is about to take. */
+export interface Step {
+  from: Vertex;
+  /** The key, or a hierarchy's name, it goes to. */
+  to: number;
+  /** An edge of the network; a change of level at one vertex, at no cost;
+   * or a hierarchy's edge up, down, or across its core. */
+  kind: "edge" | "level" | "up" | "down" | "core";
+  cost: number;
+  /** The edge's numbers in its cell's `e`, the application's after the
+   * profile's; empty for a change of level. */
+  numbers: number[];
+  /** Where the edge's numbers start in its cell's `e`; -1 for a change of level. */
+  index: number;
+  /** The payload of the cell the edge is in: `from`'s, but for a hierarchy's
+   * edge down, which is kept with the vertex it goes to. */
+  cell: Readonly<Record<string, unknown>>;
+}
+
+/** Rules an application adds to a search, such as turns a car may not
+ * make: a state of its own, carried along the route and asked at each step.
+ * S is the application's. */
+export interface Rules<S = unknown> {
+  /** The state at the vertex the route starts at. */
+  start(at: Vertex): S;
+  /** Whether a step may be taken from `state`: null if not, else the state
+   * after it, and its cost if more than `step.cost` (never less, as a
+   * search's bound assumes). */
+  step(state: S, step: Step): { state: S; cost?: number } | null;
+  /** States with the same id are one: a vertex is searched once in each. */
+  id(state: S): string | number;
+}
+
+/** An edge of the network a route took. */
+export interface RouteEdge {
+  /** Its ends' keys, at its level. */
+  from: number;
+  to: number;
+  level: number;
+  /** Its numbers past the profile's: in `e` for an edge the network was
+   * searched by, in `o` for one a hierarchy's was unpacked into. */
+  extra: number[];
 }
 
 /** How a route is searched. */
@@ -42,6 +108,10 @@ export interface RouteOptions {
    * step is from (`r`), so that the next steps find them read. On unless
    * false. */
   prefetch?: boolean;
+  /** The application's rules: see Rules. */
+  rules?: Rules<any>;
+  /** The vertices an end may be snapped to: any unless given. */
+  snapTo?: (vertex: Vertex) => boolean;
 }
 
 /** A route, or why there is none. */
@@ -56,6 +126,8 @@ export interface Route {
   keys?: number[];
   /** The route's vertices, one point each. */
   line?: LonLat[];
+  /** The network's edges the route took, in order. */
+  edges?: RouteEdge[];
   /** How far each end is, in metres, from the vertex it was snapped to. */
   snapped?: [number, number];
   /** Cells read for this graph so far. */
@@ -208,18 +280,38 @@ export class RoutingGraph {
       (up.get(at) ?? up.set(at, []).get(at)!).push((u as number[])[j + 1]!);
     }
     if ((r as number[]).some((d) => d < 0 || d >= this.index.numDocs || this.levelOf(d) !== level)) refuse("r");
-    return { level, n: n as number[], e: e as number[], out, up, r: r as number[] };
+    return { level, n: n as number[], e: e as number[], out, up, r: r as number[], payload: value as Record<string, unknown> };
   }
 
-  /** The vertex of the cells read among `docs` nearest a point, and how far it is. */
-  nearest(p: LonLat, docs: number[]): { key: number; m: number } | null {
+  /** A vertex of a cell read, for the application's rules. @internal */
+  vertex(key: number): Vertex {
+    const cell = this.cells.get(Math.floor(key / this.unit))!;
+    const place = key % this.unit;
+    const w = this.params.vertexWidth;
+    return {
+      source: "network",
+      key,
+      keys: [key, ...(cell.up.get(place) ?? [])],
+      level: cell.level,
+      point: this.point(key),
+      numbers: cell.n.slice(place * w, (place + 1) * w),
+      payload: cell.payload,
+      place,
+    };
+  }
+
+  /** The vertex of the cells read among `docs` nearest a point, and how far
+   * it is; with `to`, the nearest of those it takes. */
+  nearest(p: LonLat, docs: number[], to?: (vertex: Vertex) => boolean): { key: number; m: number } | null {
     const w = this.params.vertexWidth;
     let best: { key: number; m: number } | null = null;
     for (const d of docs) {
       const n = this.cells.get(d)!.n;
       for (let i = 0; i < n.length; i += w) {
         const m = metres(p, [n[i]! / 1e6, n[i + 1]! / 1e6]);
-        if (!best || m < best.m) best = { key: d * this.unit + i / w, m };
+        if (best && m >= best.m) continue;
+        const key = d * this.unit + i / w;
+        if (!to || to(this.vertex(key))) best = { key, m };
       }
     }
     return best;
@@ -249,8 +341,8 @@ export class RoutingGraph {
     const aroundAll = async (p: LonLat) => [...new Set((await Promise.all(snapLevels.map((level) => this.cellsAround(p, level)))).flat())];
     const [around, aroundTo] = await Promise.all([aroundAll(from), aroundAll(to)]);
     await this.load([...around, ...aroundTo]);
-    const a = this.nearest(from, around);
-    const b = this.nearest(to, aroundTo);
+    const a = this.nearest(from, around, options.snapTo);
+    const b = this.nearest(to, aroundTo, options.snapTo);
     return a && b ? [a, b] : null;
   }
 
@@ -278,18 +370,36 @@ export class RoutingGraph {
     const goalCell = this.cells.get(Math.floor(b.key / this.unit))!;
     const goalKeys = new Set([b.key, ...(goalCell.up.get(b.key % this.unit) ?? [])]);
 
-    const best = new Map<number, number>([[a.key, 0]]);
-    const prev = new Map<number, number>();
-    const heap = new Heap<[number, number, number]>();
-    heap.push([bound(this.point(a.key)), 0, a.key]);
-    let found: number | null = null;
+    // A state is a key, or with rules a key and the application's state, by
+    // an id: the key itself without rules, so that they cost nothing then.
+    const rules = options.rules;
+    const statesById = new Map<string | number, { key: number; state: unknown }>();
+    const idOf = (key: number, state: unknown): string | number => {
+      if (!rules) return key;
+      const id = `${key}|${rules.id(state)}`;
+      if (!statesById.has(id)) statesById.set(id, { key, state });
+      return id;
+    };
+    const keyOf = (id: string | number) => (rules ? statesById.get(id)!.key : (id as number));
+    const stateOf = (id: string | number) => (rules ? statesById.get(id)!.state : undefined);
+
+    const start = idOf(a.key, rules?.start(this.vertex(a.key)));
+    const best = new Map<string | number, number>([[start, 0]]);
+    // The state before each, and the edge taken to it: its cell's document
+    // and where it is in `e` (-1 for a change of level), told as a RouteEdge
+    // only for the route found.
+    const prev = new Map<string | number, { id: string | number; doc: number; index: number }>();
+    const heap = new Heap<[number, number, string | number]>();
+    heap.push([bound(this.point(a.key)), 0, start]);
+    let found: string | number | null = null;
     let reason = "not connected";
-    type Move = { next: number; cost: number };
+    type Move = { next: number; cost: number; kind: "edge" | "level"; index: number };
     while (heap.size) {
-      const [, g, key] = heap.pop();
-      if (g > best.get(key)!) continue;
+      const [, g, id] = heap.pop();
+      if (g > best.get(id)!) continue;
+      const key = keyOf(id);
       if (goalKeys.has(key)) {
-        found = key;
+        found = id;
         break;
       }
       const cell = this.cells.get(Math.floor(key / this.unit))!;
@@ -302,46 +412,80 @@ export class RoutingGraph {
           const level = this.levelOf(Math.floor(next / this.unit));
           return level < cell.level || near(p, level);
         })
-        .map((next) => ({ next, cost: 0 }));
+        .map((next) => ({ next, cost: 0, kind: "level", index: -1 }));
       if (near(p, cell.level)) {
-        for (const j of cell.out.get(i) ?? []) moves.push({ next: cell.e[j + 1]!, cost: cell.e[j + 2]! });
+        for (const j of cell.out.get(i) ?? []) moves.push({ next: cell.e[j + 1]!, cost: cell.e[j + 2]!, kind: "edge", index: j });
       }
-      const better = moves.filter((m) => g + m.cost < (best.get(m.next) ?? Infinity));
-      if (!better.length) continue;
+      // Each move as a state, past the application's rules.
+      const ew = this.params.edgeWidth;
+      let from: Vertex | undefined;
+      const steps: { next: number; cost: number; nid: string | number; index: number }[] = [];
+      for (const m of moves) {
+        let cost = m.cost;
+        let state: unknown;
+        if (rules) {
+          from ??= this.vertex(key);
+          const numbers = m.index < 0 ? [] : cell.e.slice(m.index, m.index + ew);
+          const r = rules.step(stateOf(id), { from, to: m.next, kind: m.kind, cost, numbers, index: m.index, cell: cell.payload });
+          if (!r) continue;
+          if (r.cost !== undefined) {
+            if (!(r.cost >= cost)) throw new RangeError(`a rule made a step cost ${r.cost}, less than its ${cost}`);
+            cost = r.cost;
+          }
+          state = r.state;
+        }
+        const nid = rules ? `${m.next}|${rules.id(state)}` : m.next;
+        if (g + cost >= (best.get(nid) ?? Infinity)) continue;
+        if (rules && !statesById.has(nid)) statesById.set(nid, { key: m.next, state });
+        steps.push({ next: m.next, cost, nid, index: m.index });
+      }
+      if (!steps.length) continue;
       await this.load(
-        better.map((m) => Math.floor(m.next / this.unit)),
+        steps.map((m) => Math.floor(m.next / this.unit)),
         prefetch ? cell.r : [],
       );
       if (this.cells.size - before > maxCells) {
         reason = `gave up after ${maxCells} cells`;
         break;
       }
-      for (const m of better) {
+      for (const m of steps) {
         const ng = g + m.cost;
-        if (ng >= (best.get(m.next) ?? Infinity)) continue;
+        if (ng >= (best.get(m.nid) ?? Infinity)) continue;
         const nextCell = this.cells.get(Math.floor(m.next / this.unit));
         if (!nextCell || (m.next % this.unit) * this.params.vertexWidth >= nextCell.n.length) {
           throw new RoutingError(`key ${m.next} names no vertex`);
         }
         const q = this.point(m.next);
-        best.set(m.next, ng);
-        prev.set(m.next, key);
-        heap.push([ng + bound(q), ng, m.next]);
+        best.set(m.nid, ng);
+        prev.set(m.nid, { id, doc: Math.floor(key / this.unit), index: m.index });
+        heap.push([ng + bound(q), ng, m.nid]);
       }
     }
     if (found === null) return { found: false, reason, snapped: [a.m, b.m], ...tally() };
-    const keys = [found];
-    for (let k = found; prev.has(k); ) {
-      k = prev.get(k)!;
-      keys.push(k);
+    const ids = [found];
+    for (let x = found; prev.has(x); ) {
+      x = prev.get(x)!.id;
+      ids.push(x);
     }
-    keys.reverse();
+    ids.reverse();
+    // `keys` and `line` list a vertex once where the route stays at it (as
+    // with rules, round a loop in another state); `edges` lists every edge.
+    const keys: number[] = [];
+    const edges: RouteEdge[] = [];
     const line: LonLat[] = [];
-    for (const k of keys) {
+    for (const x of ids) {
+      const k = keyOf(x);
+      const step = prev.get(x);
+      if (step && step.index >= 0) {
+        const c = this.cells.get(step.doc)!;
+        const w = this.params.edgeWidth;
+        edges.push({ from: step.doc * this.unit + c.e[step.index]!, to: k, level: c.level, extra: c.e.slice(step.index + 3, step.index + w) });
+      }
+      if (keys[keys.length - 1] !== k) keys.push(k);
       const pt = this.point(k);
       const last = line[line.length - 1];
       if (!last || last[0] !== pt[0] || last[1] !== pt[1]) line.push(pt);
     }
-    return { found: true, cost: best.get(found)!, keys, line, snapped: [a.m, b.m], ...tally() };
+    return { found: true, cost: best.get(found)!, keys, line, edges, snapped: [a.m, b.m], ...tally() };
   }
 }

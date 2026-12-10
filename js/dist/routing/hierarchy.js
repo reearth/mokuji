@@ -113,6 +113,7 @@ export class RoutingHierarchy {
             out: offsets(false),
             into: offsets(true),
             up: groupBy(ups.length / 2, (j) => ups[j * 2], (j) => ups[j * 2 + 1]),
+            payload: value,
         };
     }
     /** Reads the unpack documents not yet read among `docs`, in one round. */
@@ -156,14 +157,14 @@ export class RoutingHierarchy {
             const originals = new Map();
             for (let j = 0; j < o.length; j += ow) {
                 const [id, level, from, to, lon, lat] = o.slice(j, j + 6);
-                originals.set(id, { level, from, to, point: [lon / 1e6, lat / 1e6] });
+                originals.set(id, { level, from, to, point: [lon / 1e6, lat / 1e6], extra: o.slice(j + 6, j + ow) });
             }
             this.unpacks.set(d, { s: shortcuts, o: originals });
         });
     }
     /** The vertex nearest a point among those in the cells `terms`, by its
      * name: in their documents (read), and in the core. */
-    nearest(p, terms, docs) {
+    nearest(p, terms, docs, to) {
         const vw = this.params.vertexWidth;
         const cells = new Set(terms);
         let best = null;
@@ -172,7 +173,7 @@ export class RoutingHierarchy {
             cell.k.forEach((name, i) => {
                 const q = [cell.p[i * vw] / 1e6, cell.p[i * vw + 1] / 1e6];
                 const m = metres(p, q);
-                if ((!best || m < best.m) && inside(q))
+                if ((!best || m < best.m) && inside(q) && (!to || to(this.vertexIn(cell, i, q))))
                     best = { key: name, m, doc };
             });
         };
@@ -180,6 +181,12 @@ export class RoutingHierarchy {
             consider(d, () => true);
         consider(this.core, (q) => cells.has(`c${geohash(q[1], q[0], this.params.precision)}`));
         return best;
+    }
+    /** The vertex at place `i` of a cell read, at point `q`. */
+    vertexIn(cell, i, q) {
+        const vw = this.params.vertexWidth;
+        const key = cell.k[i];
+        return { source: "hierarchy", key, keys: [key, ...(cell.up.get(i) ?? [])], level: this.graph.levelOf(Math.floor(key / this.graph.unit)), point: q, numbers: cell.p.slice(i * vw, (i + 1) * vw), payload: cell.payload, place: i };
     }
     /** The point of the vertex named `name`, in one of the cells `docs` (read). */
     pointIn(name, docs) {
@@ -269,8 +276,8 @@ export class RoutingHierarchy {
             graph.check(from, to, options);
             const [aroundFrom, aroundTo] = await Promise.all([this.cover(from, 0), this.cover(to, 0)]);
             await this.load([this.core, ...aroundFrom, ...aroundTo]);
-            const sa = this.nearest(from, this.termsAround(from, 0), aroundFrom);
-            const sb = this.nearest(to, this.termsAround(to, 0), aroundTo);
+            const sa = this.nearest(from, this.termsAround(from, 0), aroundFrom, options.snapTo);
+            const sb = this.nearest(to, this.termsAround(to, 0), aroundTo, options.snapTo);
             snapped = sa && sb ? [sa, sb] : null;
             if (!snapped)
                 alone = false;
@@ -362,7 +369,8 @@ export class RoutingHierarchy {
                 const cell = this.cells.get(where.get(y));
                 for (const j of cell.into.get(place(y)) ?? []) {
                     const x = cell.e[j + 2];
-                    const edge = { next: y, cost: cell.e[j + 3], taken: { id: cell.e[j + 4], unpack: unpackOf(y) } };
+                    // Kept with y, its owner: a rule reads its numbers in y's cell.
+                    const edge = { next: y, cost: cell.e[j + 3], taken: { id: cell.e[j + 4], unpack: unpackOf(y) }, e: cell.e, cell: cell.payload, index: j };
                     (down.get(x) ?? down.set(x, []).get(x)).push(edge);
                     if (!climbed.has(x)) {
                         climbed.add(x);
@@ -379,18 +387,42 @@ export class RoutingHierarchy {
         const before = tally().cellsRead;
         const perMetre = (graph.params.costPerKm ?? 0) / 1000;
         const bound = (p) => metres(p, ends[1]) * perMetre;
-        const best = new Map([[start, 0]]);
+        // A state is a key or a name, or with rules that and the application's
+        // state, by an id: the key or name itself without rules.
+        const rules = options.rules;
+        const statesById = new Map();
+        const idFor = (key, state) => (rules ? `${key}|${rules.id(state)}` : key);
+        const idOf = (key, state) => {
+            const id = idFor(key, state);
+            if (rules && !statesById.has(id))
+                statesById.set(id, { key, state });
+            return id;
+        };
+        const keyOf = (id) => (rules ? statesById.get(id).key : id);
+        const stateIn = (id) => (rules ? statesById.get(id).state : undefined);
+        const vertexOf = (key) => {
+            if (!upper(key))
+                return graph.vertex(key);
+            const cell = this.cells.get(where.get(key));
+            const i = place(key);
+            const vw = this.params.vertexWidth;
+            return { source: "hierarchy", key, keys: [key, ...(cell.up.get(i) ?? [])], level: levelOfKey(key), point: hPoint(key), numbers: cell.p.slice(i * vw, (i + 1) * vw), payload: cell.payload, place: i };
+        };
+        const first = idOf(start, rules?.start(vertexOf(start)));
+        const best = new Map([[first, 0]]);
         const prev = new Map();
         const heap = new Heap();
-        heap.push([bound(pointOf(start)), 0, start]);
+        heap.push([bound(pointOf(start)), 0, first]);
         let found = null;
         let reason = "not connected";
+        const ew = this.params.edgeWidth;
         while (heap.size) {
-            const [, g, state] = heap.pop();
-            if (g > best.get(state))
+            const [, g, id] = heap.pop();
+            if (g > best.get(id))
                 continue;
+            const state = keyOf(id);
             if (goals.has(state)) {
-                found = state;
+                found = id;
                 break;
             }
             const p = pointOf(state);
@@ -399,14 +431,24 @@ export class RoutingHierarchy {
                 const cell = this.cells.get(where.get(state));
                 const i = place(state);
                 for (const j of cell.out.get(i) ?? []) {
-                    moves.push({ next: cell.e[j + 2], cost: cell.e[j + 3], taken: { id: cell.e[j + 4], unpack: unpackOf(state) }, doc: cell.e[j + 5] });
+                    moves.push({
+                        next: cell.e[j + 2],
+                        cost: cell.e[j + 3],
+                        kind: cell.e[j + 1] === 2 ? "core" : "up",
+                        e: cell.e,
+                        index: j,
+                        width: ew,
+                        cell: cell.payload,
+                        taken: { id: cell.e[j + 4], unpack: unpackOf(state) },
+                        doc: cell.e[j + 5],
+                    });
                 }
                 for (const m of down.get(state) ?? [])
-                    moves.push({ ...m, doc: where.get(m.next) });
+                    moves.push({ ...m, kind: "down", width: ew, doc: where.get(m.next) });
                 // Off the upper levels, near an end.
                 for (const k of cell.up.get(i) ?? [])
                     if (!upper(k) && near(p, levelOfKey(k)))
-                        moves.push({ next: k, cost: 0 });
+                        moves.push({ next: k, cost: 0, kind: "level", index: -1 });
             }
             else {
                 const cell = baseCell(state);
@@ -417,16 +459,46 @@ export class RoutingHierarchy {
                         continue; // onto the upper levels below, by the vertex's name
                     const l = levelOfKey(k);
                     if (l < level || near(p, l))
-                        moves.push({ next: k, cost: 0 });
+                        moves.push({ next: k, cost: 0, kind: "level", index: -1 });
                 }
                 const name = nameOf(keysOf(state));
                 if (name !== null)
-                    moves.push({ next: await enter(name, p), cost: 0 });
-                if (near(p, level))
-                    for (const j of cell.out.get(i) ?? [])
-                        moves.push({ next: cell.e[j + 1], cost: cell.e[j + 2] });
+                    moves.push({ next: await enter(name, p), cost: 0, kind: "level", index: -1 });
+                if (near(p, level)) {
+                    const gw = graph.params.edgeWidth;
+                    const baseDoc = Math.floor(state / unit);
+                    for (const j of cell.out.get(i) ?? []) {
+                        moves.push({ next: cell.e[j + 1], cost: cell.e[j + 2], kind: "edge", e: cell.e, index: j, width: gw, cell: cell.payload, baseDoc });
+                    }
+                }
             }
-            const better = moves.filter((m) => g + m.cost < (best.get(m.next) ?? Infinity));
+            // Each move as a state, past the application's rules.
+            let from;
+            const better = [];
+            for (const m of moves) {
+                let cost = m.cost;
+                let next;
+                if (rules) {
+                    from ??= vertexOf(state);
+                    const numbers = m.e ? m.e.slice(m.index, m.index + m.width) : [];
+                    const r = rules.step(stateIn(id), { from, to: m.next, kind: m.kind, cost, numbers, index: m.index, cell: m.cell ?? from.payload });
+                    if (!r)
+                        continue;
+                    if (r.cost !== undefined) {
+                        if (!(r.cost >= cost))
+                            throw new RangeError(`a rule made a step cost ${r.cost}, less than its ${cost}`);
+                        cost = r.cost;
+                    }
+                    next = r.state;
+                }
+                const nid = idFor(m.next, next);
+                if (g + cost >= (best.get(nid) ?? Infinity))
+                    continue;
+                if (rules && !statesById.has(nid))
+                    statesById.set(nid, { key: m.next, state: next });
+                m.cost = cost;
+                better.push(Object.assign(m, { nid }));
+            }
             if (!better.length)
                 continue;
             const hDocs = [];
@@ -447,7 +519,7 @@ export class RoutingHierarchy {
             }
             for (const m of better) {
                 const ng = g + m.cost;
-                if (ng >= (best.get(m.next) ?? Infinity))
+                if (ng >= (best.get(m.nid) ?? Infinity))
                     continue;
                 if (upper(m.next) && !this.cells.get(where.get(m.next)).local.has(m.next))
                     throw new RoutingError(`vertex ${m.next} is not in its cell`);
@@ -456,21 +528,26 @@ export class RoutingHierarchy {
                     if (!nextCell || (m.next % unit) * graph.params.vertexWidth >= nextCell.n.length)
                         throw new RoutingError(`key ${m.next} names no vertex`);
                 }
-                best.set(m.next, ng);
-                prev.set(m.next, { state, ...(m.taken ? { taken: m.taken } : {}) });
-                heap.push([ng + bound(pointOf(m.next)), ng, m.next]);
+                best.set(m.nid, ng);
+                prev.set(m.nid, m.taken ? { id, taken: m.taken } : m.baseDoc !== undefined ? { id, baseDoc: m.baseDoc, index: m.index } : { id });
+                heap.push([ng + bound(pointOf(m.next)), ng, m.nid]);
             }
         }
         if (found === null)
             return { found: false, reason, snapped: [a.m, b.m], ...tally() };
         // The path, its hierarchy edges told as the network's, a round a depth.
         const steps = [];
-        for (let s = found;;) {
-            const step = prev.get(s);
-            steps.push({ state: s, ...(step?.taken ? { taken: step.taken } : {}) });
+        for (let x = found;;) {
+            const step = prev.get(x);
+            let edge;
+            if (step?.baseDoc !== undefined) {
+                const c = graph.cells.get(step.baseDoc);
+                edge = { from: step.baseDoc * unit + c.e[step.index], to: keyOf(x), level: c.level, extra: c.e.slice(step.index + 3, step.index + graph.params.edgeWidth) };
+            }
+            steps.push({ state: keyOf(x), ...(step?.taken ? { taken: step.taken } : {}), ...(edge ? { edge } : {}) });
             if (!step)
                 break;
-            s = step.state;
+            x = step.id;
         }
         steps.reverse();
         const pieces = steps.map((s) => (s.taken ? [{ taken: s.taken }] : null));
@@ -499,6 +576,7 @@ export class RoutingHierarchy {
         }
         const keys = [];
         const line = [];
+        const edges = [];
         const visit = (key, point) => {
             if (keys[keys.length - 1] !== key)
                 keys.push(key);
@@ -509,15 +587,18 @@ export class RoutingHierarchy {
         steps.forEach((step, i) => {
             const ps = pieces[i];
             if (!ps) {
+                if (step.edge)
+                    edges.push(step.edge);
                 visit(step.state, pointOf(step.state));
                 return;
             }
             for (const x of ps) {
+                edges.push({ from: x.from, to: x.to, level: x.level, extra: x.extra });
                 if (keys[keys.length - 1] !== x.from)
                     keys.push(x.from);
                 visit(x.to, x.point);
             }
         });
-        return { found: true, cost: best.get(found), keys, line, snapped: [a.m, b.m], ...tally() };
+        return { found: true, cost: best.get(found), keys, line, edges, snapped: [a.m, b.m], ...tally() };
     }
 }

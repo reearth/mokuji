@@ -1,5 +1,5 @@
 export { RoutingGraph } from "./graph.js";
-export type { Route, RouteOptions } from "./graph.js";
+export type { Route, RouteEdge, RouteOptions, Rules, Step, Vertex } from "./graph.js";
 export { RoutingHierarchy } from "./hierarchy.js";
 export { writeHierarchy } from "./hierarchy-write.js";
 export type { HierarchyOptions } from "./hierarchy-write.js";

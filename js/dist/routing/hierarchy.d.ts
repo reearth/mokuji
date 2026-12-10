@@ -17,6 +17,8 @@ export interface HierarchyCell {
     into: Map<number, number[]>;
     /** A place → the vertex's keys at the network's other levels. */
     up: Map<number, number[]>;
+    /** The whole payload, the application's keys included. */
+    payload: Readonly<Record<string, unknown>>;
 }
 /** Contraction hierarchies over a network's upper levels, in a graph-ch file
  * bound to the network's, and what of it has been read. */
@@ -45,6 +47,8 @@ export declare class RoutingHierarchy {
     /** The vertex nearest a point among those in the cells `terms`, by its
      * name: in their documents (read), and in the core. */
     private nearest;
+    /** The vertex at place `i` of a cell read, at point `q`. */
+    private vertexIn;
     /** The point of the vertex named `name`, in one of the cells `docs` (read). */
     private pointIn;
     /** The terms of the hierarchy's cells within `r` metres of a point, read

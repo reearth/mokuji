@@ -315,7 +315,8 @@ export async function writeHierarchy(input: GraphInput, network: Uint8Array, opt
         else {
           const edge = input.edges[original[id]!]!;
           const [lon, lat] = at(edge.to);
-          o.push(id, level[id]!, key(level[id]!, edge.from), key(level[id]!, edge.to), Math.round(lon * 1e6), Math.round(lat * 1e6));
+          // The edge's extra numbers after the profile's, as the network has them.
+          o.push(id, level[id]!, key(level[id]!, edge.from), key(level[id]!, edge.to), Math.round(lon * 1e6), Math.round(lat * 1e6), ...(edge.extra ?? []));
         }
       }
     }
@@ -334,7 +335,7 @@ export async function writeHierarchy(input: GraphInput, network: Uint8Array, opt
       tokenizerId: "identity",
       profile: {
         id: HIERARCHY_PROFILE,
-        params: { levels, precision, "unpack-start": unpackStart, "vertex-width": 3, "edge-width": 6, "original-width": 6 },
+        params: { levels, precision, "unpack-start": unpackStart, "vertex-width": 3, "edge-width": 6, "original-width": 6 + (input.edges[0]?.extra?.length ?? 0) },
       },
     }),
   );

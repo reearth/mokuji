@@ -380,7 +380,43 @@ The profile defines the network and its costs, and the search answers for
 that network. What an application adds to the payload is its own: turns a car
 may not make, roads a drive may keep off, the geometry of a road between its
 ends. A file written with such restrictions is searched as if they were not
-there.
+there, unless the application gives the search its rules:
+
+```js
+// The state is the vertex the route came from: no turning round.
+const rules = {
+  start: () => -1,
+  id: (came) => came,
+  step(came, step) {
+    if (step.kind === "level") return { state: came };
+    if (step.to === came) return null;
+    return { state: step.from.key };
+  },
+};
+const route = await graph.route(from, to, { rules, snapTo: (v) => v.source === "network" && (v.numbers[2] & 1) === 1 });
+```
+
+`step` is asked before each step: an edge of the network, a change of level
+at a vertex, or a hierarchy's edge up, down or across its core. It sees the
+vertex it leaves (its level, its numbers, the application's included, and
+its cell's whole payload), the edge's numbers and the payload of the cell
+the edge is in, and answers null to refuse the step, or the state after it,
+with a cost no less than the step's own, since the search's bound assumes
+none is cheaper. A vertex is searched once in each state, by `id`, and the
+goal is reached in any. `snapTo` keeps an end off the vertices it refuses;
+a vertex's `numbers` are `n`'s in the network and `p`'s in a hierarchy,
+which differ, so it says which (`source`). A route gives the network's edges
+it took, `edges`, each with its numbers past the profile's, which
+`writeGraph` and `writeHierarchy` write from an edge's `extra`.
+
+Over a hierarchy, a step may be a shortcut, and a rule sees only its ends:
+not the vertices it passes, nor the edges at its ends. Rules hold there only
+over a hierarchy built for them, and `writeHierarchy` builds none: one whose
+contraction keeps a shortcut wherever a rule might refuse the path that
+makes it needless, leaves the vertices a rule is about uncontracted, and
+gives each edge, in numbers of its own, what a rule asks of its ends (Re:Earth
+Whereabouts' drive hierarchy gives its first and last segment, and the
+vertices after its start and before its end).
 
 ## Install
 

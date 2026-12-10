@@ -13,6 +13,71 @@ export interface Cell {
     /** A vertex's place → its keys at the other levels. */
     up: Map<number, number[]>;
     r: number[];
+    /** The whole payload, the application's keys included. */
+    payload: Readonly<Record<string, unknown>>;
+}
+/** A vertex as a search reads it, for the application's rules. */
+export interface Vertex {
+    /** Which file it was read from: the network's, or a hierarchy's. */
+    source: "network" | "hierarchy";
+    /** Its key in the network, or its name in a hierarchy. */
+    key: number;
+    /** Its keys at every level the cell read says it is at, `key` first. */
+    keys: number[];
+    /** The network level of `key`. */
+    level: number;
+    point: LonLat;
+    /** Its numbers in its cell: in the network, `n`'s; in a hierarchy, `p`'s,
+     * whose layout is not `n`'s. The application's come after the profile's. */
+    numbers: number[];
+    /** Its cell's payload, the application's keys included. Read only. */
+    payload: Readonly<Record<string, unknown>>;
+    /** Its place in its cell. */
+    place: number;
+}
+/** A step a search is about to take. */
+export interface Step {
+    from: Vertex;
+    /** The key, or a hierarchy's name, it goes to. */
+    to: number;
+    /** An edge of the network; a change of level at one vertex, at no cost;
+     * or a hierarchy's edge up, down, or across its core. */
+    kind: "edge" | "level" | "up" | "down" | "core";
+    cost: number;
+    /** The edge's numbers in its cell's `e`, the application's after the
+     * profile's; empty for a change of level. */
+    numbers: number[];
+    /** Where the edge's numbers start in its cell's `e`; -1 for a change of level. */
+    index: number;
+    /** The payload of the cell the edge is in: `from`'s, but for a hierarchy's
+     * edge down, which is kept with the vertex it goes to. */
+    cell: Readonly<Record<string, unknown>>;
+}
+/** Rules an application adds to a search, such as turns a car may not
+ * make: a state of its own, carried along the route and asked at each step.
+ * S is the application's. */
+export interface Rules<S = unknown> {
+    /** The state at the vertex the route starts at. */
+    start(at: Vertex): S;
+    /** Whether a step may be taken from `state`: null if not, else the state
+     * after it, and its cost if more than `step.cost` (never less, as a
+     * search's bound assumes). */
+    step(state: S, step: Step): {
+        state: S;
+        cost?: number;
+    } | null;
+    /** States with the same id are one: a vertex is searched once in each. */
+    id(state: S): string | number;
+}
+/** An edge of the network a route took. */
+export interface RouteEdge {
+    /** Its ends' keys, at its level. */
+    from: number;
+    to: number;
+    level: number;
+    /** Its numbers past the profile's: in `e` for an edge the network was
+     * searched by, in `o` for one a hierarchy's was unpacked into. */
+    extra: number[];
 }
 /** How a route is searched. */
 export interface RouteOptions {
@@ -34,6 +99,10 @@ export interface RouteOptions {
      * step is from (`r`), so that the next steps find them read. On unless
      * false. */
     prefetch?: boolean;
+    /** The application's rules: see Rules. */
+    rules?: Rules<any>;
+    /** The vertices an end may be snapped to: any unless given. */
+    snapTo?: (vertex: Vertex) => boolean;
 }
 /** A route, or why there is none. */
 export interface Route {
@@ -47,6 +116,8 @@ export interface Route {
     keys?: number[];
     /** The route's vertices, one point each. */
     line?: LonLat[];
+    /** The network's edges the route took, in order. */
+    edges?: RouteEdge[];
     /** How far each end is, in metres, from the vertex it was snapped to. */
     snapped?: [number, number];
     /** Cells read for this graph so far. */
@@ -88,8 +159,11 @@ export declare class RoutingGraph {
      * with them, in one round. */
     load(docs: number[], extra?: number[]): Promise<void>;
     private parse;
-    /** The vertex of the cells read among `docs` nearest a point, and how far it is. */
-    nearest(p: LonLat, docs: number[]): {
+    /** A vertex of a cell read, for the application's rules. @internal */
+    vertex(key: number): Vertex;
+    /** The vertex of the cells read among `docs` nearest a point, and how far
+     * it is; with `to`, the nearest of those it takes. */
+    nearest(p: LonLat, docs: number[], to?: (vertex: Vertex) => boolean): {
         key: number;
         m: number;
     } | null;

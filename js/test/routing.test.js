@@ -453,3 +453,193 @@ test("over every level, an end with no vertex in the hierarchy's cells around it
   assert.deepEqual(route.snapped, expected.snapped);
   assert.ok(graph.cells.size > 0);
 });
+
+/** The cheapest cost from `a` to `b` where a car may not turn round, nor make
+ * the turns in `banned` ("prev,via,next" by vertex), by Dijkstra in memory
+ * over the states (vertex it came from, vertex). */
+function cheapestWithTurns(points, edges, a, b, banned) {
+  const out = points.map(() => []);
+  for (const e of edges) out[e.from].push(e);
+  const best = new Map([[`-1,${a}`, 0]]);
+  const done = new Set();
+  for (;;) {
+    let s = null;
+    for (const [k, g] of best) if (!done.has(k) && (s === null || g < best.get(s))) s = k;
+    if (s === null) return null;
+    const [prev, v] = s.split(",").map(Number);
+    if (v === b) return best.get(s);
+    done.add(s);
+    for (const e of out[v]) {
+      if (e.to === prev || banned.has(`${prev},${v},${e.to}`)) continue;
+      const t = `${v},${e.to}`;
+      if (best.get(s) + e.cost < (best.get(t) ?? Infinity)) best.set(t, best.get(s) + e.cost);
+    }
+  }
+}
+
+/** Rules for cheapestWithTurns' question, over keys (or a hierarchy's
+ * names, which are keys) as `byKey` maps them to vertices. The state is the
+ * vertex the route came from, -1 at the start. */
+function turnRules(byKey, banned) {
+  return {
+    start: () => -1,
+    id: (state) => state,
+    step(state, step) {
+      if (step.kind === "level") return { state };
+      const [via, next] = [byKey.get(step.from.key), byKey.get(step.to)];
+      if (next === state || banned.has(`${state},${via},${next}`)) return null;
+      return { state: via };
+    },
+  };
+}
+
+test("rules keep a route off the turns they forbid, as a search over their states does", async () => {
+  const { points, edges, at } = grid(12);
+  // Each edge says which it is, for route.edges to give back.
+  const named = edges.map((e, i) => ({ ...e, extra: [i] }));
+  const file = await writeGraph({ points, edges: named, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE });
+  const byKey = await keysByVertex(file, points);
+  // No left or right off the trunk road at the main road, either way.
+  const banned = new Set([
+    `${at(5, 4)},${at(5, 5)},${at(4, 5)}`,
+    `${at(5, 4)},${at(5, 5)},${at(6, 5)}`,
+    `${at(5, 6)},${at(5, 5)},${at(4, 5)}`,
+    `${at(5, 6)},${at(5, 5)},${at(6, 5)}`,
+    `${at(2, 3)},${at(3, 3)},${at(3, 4)}`,
+  ]);
+  const rules = turnRules(byKey, banned);
+  let differs = 0;
+  for (const [a, b] of [
+    [at(5, 0), at(0, 5)],
+    [at(5, 11), at(11, 5)],
+    [at(0, 0), at(11, 11)],
+    [at(2, 3), at(3, 9)],
+    [at(5, 2), at(8, 5)],
+    [at(9, 1), at(1, 10)],
+  ]) {
+    const expected = cheapestWithTurns(points, named, a, b, banned);
+    const route = await (await open(file)).route(points[a], points[b], { rules });
+    assert.equal(route.found, true);
+    assert.equal(route.cost, expected, `${a} → ${b}`);
+    if (expected !== cheapest(points, named, a, b)) differs++;
+    // The edges taken, each the network's own, adding up to the cost.
+    assert.equal(route.edges.reduce((sum, e) => sum + named[e.extra[0]].cost, 0), route.cost);
+    for (const e of route.edges) {
+      const edge = named[e.extra[0]];
+      assert.deepEqual([byKey.get(e.from), byKey.get(e.to), e.level], [edge.from, edge.to, edge.level]);
+    }
+    // No turn it takes is banned, nor a turn round.
+    for (let i = 1; i < route.edges.length; i++) {
+      const [x, y, z] = [byKey.get(route.edges[i - 1].from), byKey.get(route.edges[i].from), byKey.get(route.edges[i].to)];
+      assert.ok(!banned.has(`${x},${y},${z}`) && x !== z);
+    }
+  }
+  // The bans change some of these routes.
+  assert.ok(differs > 0);
+});
+
+test("over a hierarchy whose core is every vertex, rules see every turn, and keep to them", async () => {
+  const { points, edges, at } = grid(10);
+  const input = { points, edges, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE };
+  const file = await writeGraph(input);
+  const byKey = await keysByVertex(file, points);
+  // Nothing contracted: every edge is one of the core's, and every turn is at a vertex the search sees.
+  const ch = await writeHierarchy(input, file, { levels: 3, core: points.length });
+  const banned = new Set([`${at(5, 4)},${at(5, 5)},${at(4, 5)}`, `${at(4, 5)},${at(5, 5)},${at(5, 6)}`, `${at(1, 1)},${at(2, 1)},${at(2, 2)}`]);
+  const rules = turnRules(byKey, banned);
+  for (const [a, b] of [
+    [at(5, 0), at(0, 5)],
+    [at(0, 5), at(5, 9)],
+    [at(1, 1), at(2, 9)],
+    [at(9, 9), at(0, 0)],
+  ]) {
+    const hierarchy = await RoutingHierarchy.open(new Blob([ch]), await open(file));
+    const route = await hierarchy.route(points[a], points[b], { rules });
+    assert.equal(route.found, true);
+    assert.equal(route.cost, cheapestWithTurns(points, edges, a, b, banned), `${a} → ${b}`);
+    assert.equal(costOf(route.keys.map((k) => byKey.get(k)), edges), route.cost);
+    // The edges unpacked join end to end, from the start to the goal.
+    const ends = route.edges.map((e) => [byKey.get(e.from), byKey.get(e.to)]);
+    for (let i = 1; i < ends.length; i++) assert.equal(ends[i][0], ends[i - 1][1]);
+    assert.deepEqual([ends[0][0], ends[ends.length - 1][1]], [a, b]);
+  }
+});
+
+test("a rule may make a step dearer, never cheaper, and snapTo keeps an end off vertices it refuses", async () => {
+  const { points, edges, at } = grid(12);
+  const file = await writeGraph({ points, edges, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE });
+  const byKey = await keysByVertex(file, points);
+  // The trunk road at three times its cost: the route is the cheapest over those costs.
+  const dearer = edges.map((e) => (e.level === 0 ? { ...e, cost: e.cost * 3 } : e));
+  const weigh = {
+    start: () => 0,
+    id: () => 0,
+    step: (state, step) => ({ state, cost: step.kind === "edge" && edges.find((e) => e.from === byKey.get(step.from.key) && e.to === byKey.get(step.to))?.level === 0 ? step.cost * 3 : step.cost }),
+  };
+  const [a, b] = [at(5, 0), at(5, 11)];
+  const route = await (await open(file)).route(points[a], points[b], { rules: weigh });
+  assert.equal(route.cost, cheapest(points, dearer, a, b));
+  assert.ok(route.cost > cheapest(points, edges, a, b));
+  const cheaper = { start: () => 0, id: () => 0, step: (state, step) => ({ state, cost: step.cost - 1 }) };
+  await assert.rejects((await open(file)).route(points[a], points[b], { rules: cheaper }), RangeError);
+  // The start's own vertex refused: the end snaps to the next nearest.
+  const graph = await open(file);
+  const off = await graph.route(points[a], points[b], { snapTo: (v) => byKey.get(v.key) !== a });
+  assert.equal(off.found, true);
+  assert.ok(off.snapped[0] > 0);
+  assert.notEqual(byKey.get(off.keys[0]), a);
+});
+
+test("over a hierarchy of the upper levels and the streets near the ends, rules see both, and edges keep their numbers", async () => {
+  const { points, edges, at } = grid(10);
+  const named = edges.map((e, i) => ({ ...e, extra: [i] }));
+  const input = { points, edges: named, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE };
+  const file = await writeGraph(input);
+  const byKey = await keysByVertex(file, points);
+  // Over levels 0 and 1, nothing contracted; the streets within a radius that reaches everywhere.
+  const ch = await writeHierarchy(input, file, { levels: 2, core: points.length });
+  const banned = new Set([`${at(4, 5)},${at(5, 5)},${at(5, 6)}`, `${at(1, 1)},${at(2, 1)},${at(2, 2)}`, `${at(5, 3)},${at(5, 4)},${at(6, 4)}`]);
+  const rules = turnRules(byKey, banned);
+  for (const [a, b] of [
+    [at(5, 0), at(0, 5)],
+    [at(0, 5), at(5, 9)],
+    [at(1, 1), at(2, 9)],
+    [at(9, 9), at(0, 0)],
+  ]) {
+    const hierarchy = await RoutingHierarchy.open(new Blob([ch]), await open(file));
+    const route = await hierarchy.route(points[a], points[b], { rules, radius: [Infinity, Infinity, 100_000] });
+    assert.equal(route.found, true);
+    assert.equal(route.cost, cheapestWithTurns(points, named, a, b, banned), `${a} → ${b}`);
+    // Every edge, searched in the network or unpacked from the hierarchy, is the input's own.
+    assert.equal(route.edges.reduce((sum, e) => sum + named[e.extra[0]].cost, 0), route.cost);
+    for (const e of route.edges) assert.deepEqual([byKey.get(e.from), byKey.get(e.to)], [named[e.extra[0]].from, named[e.extra[0]].to]);
+  }
+  // A rule that refuses every step: no route.
+  const none = { start: () => 0, id: () => 0, step: () => null };
+  const hierarchy = await RoutingHierarchy.open(new Blob([ch]), await open(file));
+  const route = await hierarchy.route(points[at(0, 0)], points[at(9, 9)], { rules: none, radius: [Infinity, Infinity, 100_000] });
+  assert.equal(route.found, false);
+});
+
+test("snapTo keeps an end off a vertex over a hierarchy that snaps in its own cells", async () => {
+  const { points, edges, at } = grid(10);
+  const input = { points, edges, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE };
+  const file = await writeGraph(input);
+  const byKey = await keysByVertex(file, points);
+  const ch = await writeHierarchy(input, file, { levels: 3, core: 4 });
+  const graph = await open(file);
+  const hierarchy = await RoutingHierarchy.open(new Blob([ch]), graph);
+  const seen = new Set();
+  const route = await hierarchy.route(points[at(3, 3)], points[at(8, 8)], {
+    snapTo: (v) => {
+      seen.add(v.source);
+      return byKey.get(v.key) !== at(3, 3);
+    },
+  });
+  assert.equal(route.found, true);
+  assert.ok(route.snapped[0] > 0);
+  assert.notEqual(byKey.get(route.keys[0]), at(3, 3));
+  // Snapped in the hierarchy's cells, without the network's.
+  assert.deepEqual([...seen], ["hierarchy"]);
+  assert.equal(graph.cells.size, 0);
+});
