@@ -11,6 +11,15 @@
 // with. `bigram` keeps letters and digits and nothing else, which is near
 // this, not the same.
 //
+// Two choices are left to options, which the parameters record:
+//
+// - `stop`: parts of speech, by their first feature, that are no terms
+//   either: particles and auxiliaries (助詞, 助動詞), say, so that の in a
+//   query is not a term every match must have.
+// - `joinAscii`: words side by side, nothing between them, each all ASCII
+//   letters and digits, are one term, of what the text has: MeCab makes lod2
+//   two unknown words, lod and 2, where `bigram` keeps an ASCII run whole.
+//
 // The identifier is private (TOKENIZERS.md, "Why there is no ICU or
 // morphological entry"). Its parameters name the dictionary by its source's
 // hash and by how build.mjs read that source (which features are the part of
@@ -20,10 +29,20 @@
 
 export const TOKENIZER = "x-morph-ipadic";
 
-const KEEP = "記号,アルファベット";
+/** The variants index.mjs and search.mjs compare, by name. */
+export const VARIANTS = {
+  all: {},
+  stop: { stop: ["助詞", "助動詞"] },
+  ascii: { joinAscii: true },
+  "stop-ascii": { stop: ["助詞", "助動詞"], joinAscii: true },
+};
 
-/** The tokenizer's parameters for the dictionary `dict`, a MorphDictionary. */
-export function tokenizerParams(dict) {
+const KEEP = "記号,アルファベット";
+const ASCII = /^[a-z0-9]+$/;
+
+/** The tokenizer's parameters for the dictionary `dict`, a MorphDictionary,
+ * with `options`. */
+export function tokenizerParams(dict, { stop = [], joinAscii = false } = {}) {
   const source = dict.index.sources.find((s) => s.uri?.endsWith(".tar.gz"));
   if (!source) throw new Error("the dictionary records no IPADIC source");
   const read = dict.index.generator.params;
@@ -32,19 +51,41 @@ export function tokenizerParams(dict) {
     read: { "pos-features": read["pos-features"], "extra-features": read["extra-features"], "euc-jp": read["euc-jp"] },
     normalize: "nfkc-lower",
     form: "base",
-    drop: ["記号"],
+    drop: ["記号", ...stop],
     keep: [KEEP],
+    // 0 or 1, as the library's writer records a flag.
+    "join-ascii": joinAscii ? 1 : 0,
   };
 }
 
-/** The terms of `text`, in order. */
-export async function terms(dict, text) {
-  const words = await dict.split(text.normalize("NFKC").toLowerCase());
+/** The words of `text`, as `termsOf` takes them: split once, so that a
+ * caller trying several options splits once. */
+export function words(dict, text) {
+  return dict.split(text.normalize("NFKC").toLowerCase());
+}
+
+/** The terms of `words`, in order. */
+export function termsOf(words, { stop = [], joinAscii = false } = {}) {
   const out = [];
+  let run = null; // the ASCII run being joined: its text and where it ends
   for (const w of words) {
+    if (joinAscii && ASCII.test(w.surface)) {
+      if (run && run.end === w.start) {
+        run.text += w.surface;
+        run.end = w.end;
+      } else {
+        if (run) out.push(run.text);
+        run = { text: w.surface, end: w.end };
+      }
+      continue;
+    }
+    if (run) out.push(run.text);
+    run = null;
     if (w.pos.startsWith("記号") && !w.pos.startsWith(KEEP)) continue;
+    if (stop.some((p) => w.pos.startsWith(p + ","))) continue;
     const base = w.extra[0];
     out.push(base && base !== "*" ? base : w.surface);
   }
+  if (run) out.push(run.text);
   return out;
 }

@@ -165,48 +165,66 @@ cell of EUC-JP that both read, these seven are the only ones that differ.
 ## An index split by it
 
 `index.mjs` indexes the PLATEAU specifications, `documents.tsv` as
-`../documents` builds it, twice, with the same writer and options (term
-frequencies and document lengths): with `bigram`, as that demo does, and
-with `x-morph-ipadic`, a private tokenizer that `terms.mjs` defines. That
-one puts the text through NFKC and lowercases it, as `bigram` does, splits
-it with the dictionary, and makes each word its base form where IPADIC has
-one (使っ is 使う), leaving symbols out but for the letters IPADIC counts
-among them. Its parameters name the dictionary by IPADIC's hash and by how
-`build.mjs` read it. `search.mjs` asks both the same queries, every term
-required, ranked by BM25.
+`../documents` builds it, with the same writer and options (term
+frequencies and document lengths) several ways: with `bigram`, as that demo
+does, and with `x-morph-ipadic`, a private tokenizer that `terms.mjs`
+defines, in four variants. That one puts the text through NFKC and
+lowercases it, as `bigram` does, splits it with the dictionary, and makes
+each word its base form where IPADIC has one (使っ is 使う), leaving
+symbols out but for the letters IPADIC counts among them. The variants
+differ in two choices its parameters record:
+
+- `all`: nothing else is left out.
+- `stop`: particles and auxiliaries (助詞, 助動詞) are left out too.
+- `ascii`: words side by side that are all ASCII letters and digits are one
+  term, so that lod2 is one, as in `bigram`, not MeCab's lod and 2.
+- `stop-ascii`: both.
+
+Its parameters also name the dictionary by IPADIC's hash and by how
+`build.mjs` read it. `search.mjs` asks each index the same queries, every
+term required, ranked by BM25.
 
 ```sh
-node index.mjs ipadic.mokuji ipadic-matrix.mokuji ../documents/documents.tsv bigram.mokuji morph.mokuji
-node search.mjs ipadic.mokuji ipadic-matrix.mokuji bigram.mokuji morph.mokuji [query ...]
+node index.mjs ipadic.mokuji ipadic-matrix.mokuji ../documents/documents.tsv indexes/
+node search.mjs ipadic.mokuji ipadic-matrix.mokuji indexes/ [query ...]
 ```
 
-| | `bigram` | `x-morph-ipadic` |
-|---|---|---|
-| Terms | 23,448 | 8,915 |
-| Index | 0.79 MB | 0.42 MB |
-| Build, by the JS writer | 0.6 s | about 3 minutes |
+| | `bigram` | `all` | `stop` | `ascii` | `stop-ascii` |
+|---|---|---|---|---|---|
+| Terms | 23,448 | 8,915 | 8,839 | 9,185 | 9,109 |
+| Index | 785 KB | 423 KB | 396 KB | 426 KB | 399 KB |
 
-The `bigram` index has the terms of the one `../documents` measures, term
-for term. The library's reader opens the other with a warning, on stderr
-at each open and so at each of `search.mjs`'s queries, that it does not
-know the tokenizer, and its `search` would take a query as one term;
-`search.mjs` splits the query itself and calls `rank`.
+Index sizes are in thousands of bytes, as `index.mjs` prints them; reads
+below are in KB of 1,024, as the other measurements here. The `bigram`
+index has the terms of the one `../documents` measures, term for term.
+Splitting the 2,521 sections took three minutes; the indexes then take a
+second each. The library's reader opens the others with a warning, on
+stderr, that it does not know the tokenizer, which `search.mjs` does not
+print, and its `search` would take a query as one term; `search.mjs`
+splits the query itself and calls `rank`. It checks that each index's
+tokenizer and parameters are the ones it splits with, and stops if not.
 
-| Query | `bigram` terms | Matched | `x-morph-ipadic` terms | Matched |
-|---|---|---|---|---|
-| 建築物 | 建築 築物 | 294 | 建築 物 | 301 |
-| 京都 | 京都 | 7 | 京都 | 1 |
-| 東京都 | 東京 京都 | 6 | 東京 都 | 6 |
-| 道路 | 道路 | 376 | 道路 | 374 |
-| 使用する | 使用 用す する | 705 | 使用 する | 833 |
-| LOD2の建物 | lod2 の建 建物 | 9 | lod 2 の 建物 | 30 |
-| 高さ | 高さ | 574 | 高い さ | 576 |
-| テクスチャ | テク クス スチ チャ | 47 | テクスチャ | 47 |
-| 都市計画決定情報 | 都市 市計 計画 画決 決定 定情 情報 | 155 | 都市 計画 決定 情報 | 172 |
-| 洪水浸水想定区域 | 洪水 水浸 浸水 水想 想定 定区 区域 | 49 | 洪水 浸水 想定 区域 | 49 |
+| Query | `bigram` | `all` | `stop` | `ascii` | `stop-ascii` |
+|---|---|---|---|---|---|
+| 建築物 | 294 | 301 | 301 | 301 | 301 |
+| 京都 | 7 | 1 | 1 | 1 | 1 |
+| 東京都 | 6 | 6 | 6 | 6 | 6 |
+| 道路 | 376 | 374 | 374 | 374 | 374 |
+| 使用する | 705 | 833 | 833 | 833 | 833 |
+| LOD2の建物 | 9 | 30 | 30 | 18 | 18 |
+| 建物の高さ | 20 | 23 | 23 | 23 | 23 |
+| 高さ | 574 | 576 | 576 | 576 | 576 |
+| テクスチャ | 47 | 47 | 47 | 47 | 47 |
+| テクスチャを貼り付ける | 3 | 7 | 7 | 7 | 7 |
+| CityGMLの仕様 | 16 | 112 | 112 | 107 | 107 |
+| 道路の幅員 | 6 | 26 | 26 | 26 | 26 |
+| 都市計画決定情報 | 155 | 172 | 172 | 172 | 172 |
+| 洪水浸水想定区域 | 49 | 49 | 49 | 49 | 49 |
 
-The first three results are the same documents, or the same in another
-order, for most queries. Where they differ, it is what each split is:
+Sections matched, every term required. The first result is the same
+section in all five indexes for 9 of the 14 queries, and the same in the
+four morphological ones for all 14. Where `bigram` and the words differ, it
+is what each split is:
 
 - 京都 matches 東京都 by bigrams: six of the seven sections have 京都 only
   in 東京都, as their text shows. As words it is only 京都.
@@ -214,28 +232,42 @@ order, for most queries. Where they differ, it is what each split is:
   where its seven bigrams, 市計 and 画決 and 定情 among them, need them side
   by side: 172 sections against 155.
 - LOD2 comes apart. MeCab makes letters and digits separate unknown words,
-  so lod2 is lod and 2, each matched anywhere in a section, and the
-  particle の is a term required too; 30 sections match. `bigram` is the
-  narrower besides, its の建 asking for の before 建物; 9 match. `bigram`
-  keeps ASCII runs whole for this reason (TOKENIZERS.md, "Why split where
-  ASCII meets CJK").
+  so lod2 is lod and 2, each matched anywhere in a section: 30 sections
+  match. Joined again, as `ascii` does, 18 do. `bigram` keeps ASCII runs
+  whole for this reason (TOKENIZERS.md, "Why split where ASCII meets CJK").
+- Where a query has a particle, `bigram` is narrower: its 路の and の幅 ask
+  for 道路の幅員 written so, where the words, 道路 and 幅員 with or without
+  の, ask only for each somewhere: 6 sections against 26.
 - 高さ is 高い and さ, its base form and a suffix, so it matches 高く too.
 
+Leaving particles and auxiliaries out changed no count: の, を and the
+like are in nearly every section, so requiring them excluded almost
+nothing. It made the index 6.5% smaller, and it changed a third result here
+and there, ranked without them. It also loses what an auxiliary says: ない
+is one, so 使用しない is searched as 使用 and する, the same as 使用する.
+Joining ASCII runs changed the counts of the two queries with one, toward
+`bigram`'s, and no other count; it moved a third result here and there
+too, a section's length, which BM25 weighs, counting lod2 as one term
+where it was two.
+
 What a page's first query reads, everything opened afresh: the index, as
-much as with `bigram`, between 8 and 39 KB after opening, and fewer reads
-for a long query, with fewer terms; and before it, the query's split, 12 to
-48 KB in 10 to 28 reads in three rounds, with the dictionary's two files
-opened, 514 KB more than the index's 256 KB. A later query reads less for
-its split, since the dictionary keeps the tiles and substrings it has read.
+much as with `bigram`, between 8 and 39 KB after opening for `all` and
+between 9 and 29 KB for `stop-ascii`, against 9 to 46 KB for `bigram`, with
+fewer reads for a long query, with fewer terms; and before it, the query's
+split, 12 to 65 KB in 10 to 44 reads in three rounds, with the dictionary's
+two files opened, 514 KB more than the index's 256 KB. A later query reads
+less for its split, since the dictionary keeps the tiles and substrings it
+has read.
 
 ## What is next
 
 Whether the text is normalized before it is looked up, and how an index
-split by this dictionary names it (PROFILES.md, `morph-dict`, Open). The
-index above leaves out symbols and nothing else; whether particles and
-auxiliaries should be terms, and whether a run of letters and digits should
-be one, are the tokenizer's to say, and TOKENIZERS.md's to register if it
-ever is.
+split by this dictionary names it (PROFILES.md, `morph-dict`, Open). Of
+the variants, joining ASCII runs is the one that mattered; whether the
+words of a query should also be asked for side by side, as `bigram`'s
+bigrams ask for theirs, would take positions in the index and a phrase or
+proximity test (`search --phrase`), not tried here. These are the
+tokenizer's to say, and TOKENIZERS.md's to register if it ever is.
 
 IPADIC is © Nara Institute of Science and Technology, under its own license
 (NAIST-2003), which both files record (`license`, `attribution`).

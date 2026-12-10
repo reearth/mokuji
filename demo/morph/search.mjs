@@ -1,30 +1,56 @@
-// Searches the two indexes index.mjs wrote with the same queries, every term
+// Searches the indexes index.mjs wrote with the same queries, every term
 // required, ranked by BM25, and prints for each what matched and what it
 // read: the index's reads, and for x-morph-ipadic the dictionary's too, the
 // query having to be split by it first. Each query opens everything afresh,
 // as a page's first query does; opening is counted apart.
 //
-//   node search.mjs ipadic.mokuji ipadic-matrix.mokuji bigram.mokuji morph.mokuji [query ...]
+//   node search.mjs ipadic.mokuji ipadic-matrix.mokuji out/ [query ...]
+//
+// The library's reader warns, on stderr, at each open of an index whose
+// tokenizer it does not know: here that is every morphological index at
+// every query, and expected, so that warning alone is not printed.
+const warn = console.warn;
+console.warn = (...args) => {
+  if (!String(args[0]).startsWith("unknown tokenizer 'x-morph-ipadic'")) warn(...args);
+};
 
 import { openAsBlob } from "node:fs";
-import { MokujiIndex } from "../../js/dist/index.js";
+import { join } from "node:path";
+import { MokujiIndex, split as splitBy } from "../../js/dist/index.js";
 import { MorphDictionary } from "../../js/dist/morph/index.js";
-import { TOKENIZER, terms, tokenizerParams } from "./terms.mjs";
+import { TOKENIZER, VARIANTS, termsOf, tokenizerParams, words } from "./terms.mjs";
 
-const QUERIES = ["建築物", "京都", "東京都", "道路", "使用する", "LOD2の建物", "高さ", "テクスチャ", "都市計画決定情報", "洪水浸水想定区域"];
+const QUERIES = [
+  "建築物",
+  "京都",
+  "東京都",
+  "道路",
+  "使用する",
+  "LOD2の建物",
+  "建物の高さ",
+  "高さ",
+  "テクスチャ",
+  "テクスチャを貼り付ける",
+  "CityGMLの仕様",
+  "道路の幅員",
+  "都市計画決定情報",
+  "洪水浸水想定区域",
+];
 
-const [dictPath, matrixPath, bigramPath, morphPath, ...given] = process.argv.slice(2);
-if (!morphPath) {
-  console.error("usage: node search.mjs <dictionary.mokuji> <matrix.mokuji> <bigram.mokuji> <morph.mokuji> [query ...]");
+const [dictPath, matrixPath, dir, ...given] = process.argv.slice(2);
+if (!dir) {
+  console.error("usage: node search.mjs <dictionary.mokuji> <matrix.mokuji> <index dir> [query ...]");
   process.exit(2);
 }
-const blobs = await Promise.all([dictPath, matrixPath, bigramPath, morphPath].map((p) => openAsBlob(p)));
-const [dictBlob, matrixBlob, bigramBlob, morphBlob] = blobs;
+const dictBlob = await openAsBlob(dictPath);
+const matrixBlob = await openAsBlob(matrixPath);
+const indexes = [["bigram", await openAsBlob(join(dir, "bigram.mokuji")), null]];
+for (const [name, options] of Object.entries(VARIANTS)) indexes.push([name, await openAsBlob(join(dir, `morph-${name}.mokuji`)), options]);
 
 const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
-const reads = (...indexes) => ({
-  requests: indexes.reduce((n, i) => n + i.stats.requests, 0),
-  bytes: indexes.reduce((n, i) => n + i.stats.bytes, 0),
+const reads = (...files) => ({
+  requests: files.reduce((n, i) => n + i.stats.requests, 0),
+  bytes: files.reduce((n, i) => n + i.stats.bytes, 0),
 });
 // The file's metadata is canonical CBOR, its keys in their own order.
 const canonical = (v) =>
@@ -36,37 +62,41 @@ const canonical = (v) =>
           .map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`)
           .join(",")}}`
       : JSON.stringify(v);
-const top = (results) => results.slice(0, 3).map((r) => r.payload.split("|").pop());
+
+/** The best three of `terms` in `index`, by their payloads' last field. */
+async function search(index, terms) {
+  const { ranked } = await index.rank(terms);
+  const shown = ranked.slice(0, 3).map((r) => r.doc);
+  const ascending = [...shown].sort((a, b) => a - b);
+  const payloads = await index.payloadSpan(ascending);
+  const byDoc = new Map(ascending.map((d, i) => [d, payloads[i]]));
+  return { matched: ranked.length, top: shown.map((d) => byDoc.get(d).split("|").pop()) };
+}
 
 for (const query of given.length ? given : QUERIES) {
-  const bigram = await MokujiIndex.open(bigramBlob);
-  const bigramOpen = reads(bigram);
-  bigram.resetStats();
-  const b = await bigram.search(query, { limit: 3 });
-  const bRead = reads(bigram);
-
-  const morph = await MokujiIndex.open(morphBlob);
+  console.log(query);
+  // The split, from a fresh open, as each variant's first query would make it.
   const dict = await MorphDictionary.open(dictBlob, matrixBlob);
-  if (morph.tokenizerId !== TOKENIZER || canonical(morph.tokenizerParams) !== canonical(tokenizerParams(dict))) {
-    throw new Error("the index was not split by this dictionary as terms.mjs splits");
-  }
-  const morphOpen = reads(morph, dict.index, dict.matrix);
-  for (const i of [morph, dict.index, dict.matrix]) i.resetStats();
-  const t = await terms(dict, query);
-  const split = reads(dict.index, dict.matrix);
-  const { ranked } = await morph.rank(t);
-  const shown = ranked.slice(0, 3);
-  const payloads = await morph.payloadSpan(shown.map((r) => r.doc).sort((x, y) => x - y));
-  const order = shown.map((r) => r.doc).sort((x, y) => x - y);
-  const m = shown.map((r) => ({ payload: payloads[order.indexOf(r.doc)] }));
-  const mRead = reads(morph);
+  const dictOpen = reads(dict.index, dict.matrix);
+  dict.index.resetStats();
+  dict.matrix.resetStats();
+  const split = await words(dict, query);
+  const splitReads = reads(dict.index, dict.matrix);
+  console.log(`  split by the dictionary: ${splitReads.requests} reads, ${kb(splitReads.bytes)} (open ${kb(dictOpen.bytes)})`);
 
-  console.log(`${query}`);
-  console.log(
-    `  bigram  ${JSON.stringify(b.terms)}: ${b.matched} matched; ${bRead.requests} reads, ${kb(bRead.bytes)} (open ${kb(bigramOpen.bytes)}) | ${top(b.results).join(" / ")}`,
-  );
-  console.log(
-    `  morph   ${JSON.stringify(t)}: ${ranked.length} matched; ${mRead.requests} reads, ${kb(mRead.bytes)}, ` +
-      `split ${split.requests} reads, ${kb(split.bytes)} (open ${kb(morphOpen.bytes)}) | ${top(m).join(" / ")}`,
-  );
+  for (const [name, blob, options] of indexes) {
+    const index = await MokujiIndex.open(blob);
+    const open = reads(index);
+    if (!options && index.tokenizerId !== "bigram") throw new Error("bigram.mokuji was not split by bigram");
+    if (options && (index.tokenizerId !== TOKENIZER || canonical(index.tokenizerParams) !== canonical(tokenizerParams(dict, options)))) {
+      throw new Error(`morph-${name} was not split by this dictionary as terms.mjs splits with its options`);
+    }
+    index.resetStats();
+    const terms = options ? termsOf(split, options) : splitBy("bigram", query);
+    const { matched, top } = await search(index, terms);
+    const r = reads(index);
+    console.log(
+      `  ${name.padEnd(10)} ${JSON.stringify(terms)}: ${matched} matched; ${r.requests} reads, ${kb(r.bytes)} (open ${kb(open.bytes)}) | ${top.join(" / ")}`,
+    );
+  }
 }
