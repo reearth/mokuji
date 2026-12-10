@@ -1314,33 +1314,40 @@ class MokujiIndex:
         codec = self._section(PAYLOAD).codec
         blocks = {ordinal: self._unit(data, codec) for ordinal, data in raw.items()}
 
-        out = []
+        # Each block is decoded once, as far as the last entry asked of it.
+        # Decoding it again for every document would cost the square of the
+        # block's size when a query asks for all of it, as a vector search
+        # asks for a whole cluster.
+        deepest = {}
         for doc in docs:
-            block = blocks[doc // per_block]
-            cursor = _Cursor(block)
-            count = cursor.varint()
-            index = doc % per_block
-            if index >= count:
-                raise MokujiError("payload block is shorter than expected")
+            ordinal, index = divmod(doc, per_block)
+            deepest[ordinal] = max(deepest.get(ordinal, 0), index)
+        decoded = {ordinal: self._payload_entries(blocks[ordinal], last) for ordinal, last in deepest.items()}
+        return [decoded[doc // per_block][doc % per_block] for doc in docs]
 
-            if self._payload_codec == PAYLOAD_OPAQUE:
-                for i in range(index + 1):
-                    length = cursor.varint()
-                    if i == index:
-                        out.append(cursor.take(length).decode("utf-8", "replace"))
-                    else:
-                        cursor.take(length)
-            elif self._payload_codec == PAYLOAD_DELTA_INTS:
-                # Every entry up to the wanted one has to be decoded, because
-                # each is a difference from the one before it. A block is what
-                # gets fetched anyway, and it is sized so that this is cheap.
-                values = [0] * self._values_per_doc
-                for _ in range(index + 1):
-                    for i in range(self._values_per_doc):
-                        values[i] += _unzigzag(cursor.varint())
+    def _payload_entries(self, block, last):
+        """A payload block's entries, as text, from the first to `last`."""
+        cursor = _Cursor(block)
+        count = cursor.varint()
+        # The count is checked against the deepest entry asked of the block,
+        # so a block that is both too short and of an unknown codec is refused
+        # for being short: refused either way, with another message.
+        if last >= count:
+            raise MokujiError("payload block is shorter than expected")
+        out = []
+        if self._payload_codec == PAYLOAD_OPAQUE:
+            for _ in range(last + 1):
+                out.append(cursor.take(cursor.varint()).decode("utf-8", "replace"))
+        elif self._payload_codec == PAYLOAD_DELTA_INTS:
+            # Every entry up to the wanted one has to be decoded, because
+            # each is a difference from the one before it.
+            values = [0] * self._values_per_doc
+            for _ in range(last + 1):
+                for i in range(self._values_per_doc):
+                    values[i] += _unzigzag(cursor.varint())
                 out.append(",".join(_scaled(v, self._scale_exponent) for v in values))
-            else:
-                raise MokujiError(f"payload codec {self._payload_codec} is not implemented here")
+        else:
+            raise MokujiError(f"payload codec {self._payload_codec} is not implemented here")
         return out
 
     # --- queries ------------------------------------------------------------
