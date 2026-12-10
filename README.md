@@ -210,7 +210,11 @@ embedding model is a vector for each piece of its vocabulary, and a text's is
 the mean of its pieces'. A piece is a term, so a page embeds a query by
 reading the pieces the query holds: a Japanese model in 9.1 MB, a query of
 42 characters in 6 KB, the same pieces Hugging Face's tokenizer gives on all
-of 10,034 lines.
+of 10,034 lines. [demo/hybrid](demo/hybrid) puts the two together on JQaRA's
+144,372 Wikipedia passages: a question embedded by that model, the nearest
+passages from an `ivf-pq` file, and BM25 over bigrams from another, fused by
+rank. Hybrid finds better than either alone, nDCG@10 0.452 against 0.388 and
+0.432, from three static files and no server.
 
 [demo/reverse](demo/reverse) takes that further and goes the other way round the
 map. A geohash cell is a string whose prefixes are the cells containing it, so
