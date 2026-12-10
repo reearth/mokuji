@@ -26,6 +26,9 @@ const FILES = [
   ["egm2008-2_5.mokuji", "grids/geoids/egm2008-2_5.pgm", "grids/egm2008-2_5.tar.bz2"],
 ];
 const SAMPLE = 2000;
+// Private, as every `x-` profile is, until `grid-tiles` in PROFILES.md is
+// settled.
+const PROFILE = "x-grid-tiles";
 
 /** Bilinear, as japan-geoid-go's math.go writes it, so the rounding agrees. */
 function bilinear(xf, yf, v00, v01, v10, v11) {
@@ -66,16 +69,20 @@ async function interpolate(info, at, lng, lat) {
   );
 }
 
-/** A grid-tiles file (PROFILES.md, a candidate), read a tile at a time. */
+/** A file of the `x-grid-tiles` profile (`grid-tiles` in PROFILES.md, a
+ * candidate), read a tile at a time. */
 export class GeoidTiles {
   static async open(source) {
     return new GeoidTiles(await MokujiIndex.open(source));
   }
 
   constructor(index) {
-    const a = index.attrs ?? {};
-    if (a.index !== "grid-tiles" || a.encoding !== "planar-zigzag-varint" || a.overlap !== "1") {
-      throw new Error("not a grid-tiles file this reader knows");
+    if (index.profile?.id !== PROFILE) {
+      throw new Error(`the file follows ${index.profile ? `the profile ${index.profile.id}` : "no profile"}, not ${PROFILE}`);
+    }
+    const a = index.profile.params;
+    if (a.encoding !== "planar-zigzag-varint" || a.overlap !== "1") {
+      throw new Error(`${PROFILE}: an encoding or overlap this reader does not know`);
     }
     if ((a.scale === undefined) === (a["scale-factor"] === undefined)) {
       throw new Error("grid-tiles: says its values in metres by neither or both of scale and scale-factor");

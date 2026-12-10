@@ -313,12 +313,13 @@ finds nothing a reader could not compute. Tiles overlap their neighbours by a
 row and a column, so a bilinear interpolation reads one tile wherever the point
 falls. For ジオイド2024 with the sea included, that is one range read of about 4
 to 6 KB, against 3.78 MB for the whole grid; for EGM2008, about 7 KB against
-34.9 MB as published. The demo records `index=grid-tiles`, `x-min`, `y-min`, `x-denom`,
-`y-denom`, `x-num`, `y-num`, `tile`, `overlap`, `nodata` and `encoding` in
-`attrs`; how a stored integer becomes metres, as `scale` (a power of ten, as its
-exponent) or as `scale-factor` and `add-offset`; and `wrap-x=1` for a grid
-whose columns go round the Earth, where the last column of tiles overlaps the
-first column of the grid.
+34.9 MB as published. The demo's files follow a private profile,
+`x-grid-tiles`, whose parameters are `x-min`, `y-min`, `x-denom`, `y-denom`,
+`x-num`, `y-num`, `tile`, `overlap`, `nodata` and `encoding`; how a stored
+integer becomes metres, as `scale` (a power of ten, as its exponent) or as
+`scale-factor` and `add-offset`; and `wrap-x=1` for a grid whose columns go
+round the Earth, where the last column of tiles overlaps the first column of
+the grid.
 
 A tile is predicted planar inside itself (left + up − upper-left), written as
 zigzag varints, and stored as opaque payload (codec 0). Against the grid

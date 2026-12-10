@@ -52,7 +52,7 @@ nothing held from the point before. KB is a thousand bytes:
 | geoid2024.mokuji | 3179.9 KB | 3778.8 KB | 1 read, 16.4 KB | 1 read, 3.8 KB | 1 read, 6.1 KB | 0 of 2000 | 858 of 858 | 3001 of 3001 |
 | geoid2024-hrefconv.mokuji | 294.7 KB | 396.3 KB | 1 read, 16.4 KB | 1 read, 4.6 KB | 1 read, 6.1 KB | 1859 of 2000, 5 B p50 | 858 of 858 | 3001 of 3001 |
 | geoid2011.mokuji | 223.1 KB | 294.8 KB | 1 read, 16.4 KB | 1 read, 4.7 KB | 1 read, 5.7 KB | 1838 of 2000, 5 B p50 | 551 of 551 | 3001 of 3001 |
-| egm2008-2_5.mokuji | 14777.3 KB | 34927.3 KB | 1 read, 57.7 KB | 1 read, 6.6 KB | 1 read, 11.8 KB | 0 of 2000 | 2312 of 2312 | 3201 of 3201 |
+| egm2008-2_5.mokuji | 14777.4 KB | 34927.3 KB | 1 read, 57.7 KB | 1 read, 6.6 KB | 1 read, 11.8 KB | 0 of 2000 | 2312 of 2312 | 3201 of 3201 |
 
 Every Japanese file is 16–26% smaller than the grid as published, and EGM2008
 is 58% smaller than GeographicLib's bzip2 archive of it. The Japanese grids
@@ -133,8 +133,10 @@ at 3 mm RMS and 135 mm at worst, and of its cubic at 1 mm and 31 mm. A cubic
 reads twelve points around the cell, which would take tiles overlapping by two
 more rows and columns.
 
-**The grid's numbers ride in `attrs`.** Origin, spacing, tile size, scale, the
-value for no data, and the encoding inside a tile are this demo's convention.
-They are written as `attrs` and checked by `height.mjs`, as the vector demo
-does. Writing them down once for every gridded file is the `grid-tiles`
-candidate in `PROFILES.md`.
+**The profile is private.** Origin, spacing, tile size, scale, the value for
+no data, and the encoding inside a tile are this demo's convention, the
+parameters of a profile it calls `x-grid-tiles`: an `x-` profile is never
+registered, so the name cannot be taken by one that means something else.
+`height.mjs` refuses a file of any other profile, or of none. Writing them
+down once for every gridded file is the `grid-tiles` candidate in
+`PROFILES.md`.

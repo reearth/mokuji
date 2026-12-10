@@ -27,9 +27,10 @@ with no data has no payload and no term.
 
 The file is written here, with the Python writer, rather than by `mokuji build`,
 whose corpus is text. Its source is the grid, by hash, with where and when it
-was fetched from `<grid>.source` (../provenance.py). The grid's numbers ride in
-`attrs`, as the vector demo's do, until the `grid-tiles` candidate in
-PROFILES.md is settled.
+was fetched from `<grid>.source` (../provenance.py). The file follows the
+profile `x-grid-tiles`, private as every `x-` profile is (PROFILES.md), whose
+parameters are the grid's numbers, until the `grid-tiles` candidate is
+settled.
 """
 
 import argparse
@@ -48,6 +49,7 @@ sys.path.insert(0, str(HERE.parents[1] / "python"))
 from mokuji import Builder, Metadata, Provenance, WriteOptions  # noqa: E402
 
 NODATA = 9990000
+PROFILE = "x-grid-tiles"
 
 
 def load(path):
@@ -197,8 +199,7 @@ def main():
     for term, doc in kept:
         builder.add_posting(term, doc)
 
-    attrs = {
-        "index": "grid-tiles",
+    params = {
         **{k: repr(float(v)) if isinstance(v, float) else str(v) for k, v in info.items()},
         "tile": str(T),
         "overlap": "1",
@@ -210,7 +211,7 @@ def main():
         generator_name="demo/geoid/tiles.py",
         generator_version="1",
         generator_params={**options.params(), "tile": T},
-        attrs=attrs,
+        profile={"id": PROFILE, "params": params},
         attribution=a.attribution or ("NGA, EGM2008" if info.get("wrap-x") else "国土地理院"),
     )
     pathlib.Path(a.out).write_bytes(builder.finish(meta.encode()))
