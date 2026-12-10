@@ -157,10 +157,12 @@ class PhraseRepeatTest(unittest.TestCase):
 
 
 class ResidentDictionaryTest(unittest.TestCase):
-    def test_one_more_read_at_open_and_none_for_a_lookup(self):
+    def test_no_read_more_at_open_where_it_was_read_and_none_for_a_lookup(self):
         fetched = MokujiIndex.open(fixture_source("dict"))
         held = MokujiIndex.open(fixture_source("dict"), resident_dictionary=True)
-        self.assertEqual(held.stats.requests, fetched.stats.requests + 1)
+        # The fixture is smaller than the opening read, which holds its
+        # dictionary too.
+        self.assertEqual(held.stats.requests, fetched.stats.requests)
         held.reset_stats()
         term = "東京都千代田区丸の内1丁目1番1号"
         self.assertEqual(held.exact(term), fetched.exact(term))

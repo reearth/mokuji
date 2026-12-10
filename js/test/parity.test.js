@@ -456,10 +456,11 @@ test("section identifiers are the specification's", () => {
 
 // --- opening --------------------------------------------------------------------
 
-test("a resident dictionary costs one read to open and none to look a term up", async () => {
+test("a resident dictionary the opening read holds costs no read more, and none to look a term up", async () => {
   const fetched = await fixture("dict");
   const held = await fixture("dict", { residentDictionary: true });
-  assert.equal(held.stats.requests, fetched.stats.requests + 1);
+  // The fixture is smaller than the opening read, which holds its dictionary too.
+  assert.equal(held.stats.requests, fetched.stats.requests);
   for (const index of [fetched, held]) index.resetStats();
   const term = "東京都千代田区丸の内1丁目1番1号";
   assert.deepEqual(await held.exact(term), await fetched.exact(term));

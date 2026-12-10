@@ -62,6 +62,19 @@ await index.search("tokyo chuo", { phrase: true });
 const { ranked } = await index.rank(["tokyo", "chuo"]); // [{ doc, score }, …]
 ```
 
+`payloadSpan(docs)` is those documents' payload as text, the way a result
+carries it. `payloadBytes(docs)` is opaque payload as stored, for a file whose
+payload is binary, which text would mangle; a file of integer payload refuses
+it. Whatever returns payload with its results (`search`, `complete`, `lookup`,
+`lookupPrefix`, and a collection's `search`, `complete`, `candidates` and
+`payloads`) takes `{ payloadAs: "bytes" }` for the same, at the reads text
+costs:
+
+```ts
+const { results } = await index.search("tokyo", { payloadAs: "bytes" }); // payload: Uint8Array
+await index.complete("tok", 10, { payloadAs: "bytes" });
+```
+
 The scores agree with `mokuji search`'s and the Python reader's to about
 1e-12, not to the last bit. JavaScript's `Math.log` is not correctly rounded
 (V8 is one unit in the last place off for about one input in seventy), so two
@@ -207,11 +220,21 @@ const index = await MokujiIndex.open(input.files[0]);
 ```
 
 `open` takes options. `residentDictionary` holds the whole term dictionary,
-compressed, at one more read when opening, after which looking a term up
-costs no read. `residentPayloadOffsets`, in a file whose payload offsets are
-in chunks, reads every chunk at one more read when opening, after which a
-query reads no chunk. `fetch` stands in for the global one, for headers, credentials
-or a test; `MokujiCollection.open` takes it too.
+compressed, at one more read when opening, or none where the opening read
+already reached it, after which looking a term up costs no read.
+`residentPayloadOffsets`, in a file whose payload offsets are in chunks, reads
+every chunk at one more read when opening, after which a query reads no chunk.
+`fetch` stands in for the global one, for headers, credentials or a test;
+`MokujiCollection.open` takes it too. Opening asks first for a 256th of the
+file, between 16 KiB and 256 KiB, where its length is known, and for 256 KiB
+where it is not, as for a URL before it answers. `expectedLength` says how long
+the caller expects the file to be, as a manifest does, and sizes that first
+read to it; nothing else trusts it. `MokujiCollection.open` passes each
+segment's for a URL, which says its length in its first answer, so the
+manifest's length is checked all the same. A server that answers without the
+total (`bytes 0-99/*`) leaves only a short read to say it: a segment up to 16
+KiB is asked for whole and a byte more, so a longer file is still caught, and
+a larger one is taken on trust.
 
 ```ts
 const index = await MokujiIndex.open(url, {
@@ -226,7 +249,10 @@ Give `open` a `Source` instead: anything with
 `read(offset, length)` returning the bytes. That is how a Worker reads from an
 R2 binding through its own cache, and how the tests read a file on disk.
 `read` returns fewer bytes than asked only at the end of the file: a short
-read when the file is opened is taken to be the whole of it.
+read when the file is opened is taken to be the whole of it. A source that
+knows the file's length says so as `size`, in bytes. Offsets are then checked
+against it, and opening reads a 256th of the file, between 16 KiB and 256 KiB,
+rather than the 256 KiB asked of a file whose length is not known.
 
 ```ts
 const source = {

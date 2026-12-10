@@ -19,9 +19,26 @@ use crate::read::{postings, Completions, RangeReader};
 /// but its size is only known after the section table has been parsed — which
 /// is itself part of it. Reading a prefix optimistically resolves that: for any
 /// file whose resident set fits, opening costs exactly one read. The value is a
-/// reader's choice, not a property of the format; it is the one the readers in
-/// the other languages make, so that a file costs the same reads in each.
+/// reader's choice, not a property of the format. The readers in the other
+/// languages make the same one for a file whose length they know, so that such
+/// a file costs the same reads in each.
+///
+/// The length of a file is known here before the first read, so the prefix is
+/// a 256th of it, between 16 KiB and 256 KiB. No share fits every file: of
+/// 126 files measured, the resident set was a median 0.2% of those of a
+/// megabyte or more and over 7% of a tenth of them. Of the rules compared, a
+/// 256th took the least time, modelled on links of 20 to 100 ms a round trip
+/// (`tools/opening-read.py`). The other readers
+/// ask for 256 KiB where they cannot know the length, as for a URL before the
+/// first response.
 const OPEN_PREFIX: u32 = 256 * 1024;
+const OPEN_PREFIX_MIN: u32 = 16 * 1024;
+
+/// The opening read's length, for a file of `len` bytes.
+fn open_prefix_len(len: u64) -> u32 {
+    let len = u32::try_from(len).unwrap_or(u32::MAX);
+    len.min((len / 256).clamp(OPEN_PREFIX_MIN, OPEN_PREFIX))
+}
 
 /// One column of per-document numbers (`SPEC.md` §5.8).
 ///
@@ -205,9 +222,9 @@ pub struct OpenOptions {
     /// Hold the whole term dictionary, compressed, and decompress one block per
     /// lookup instead of fetching it.
     ///
-    /// Costs one read at open and the dictionary's stored size in memory —
-    /// 864 KB for 1,744,962 Tokyo addresses — and makes a term lookup cost no
-    /// range read at all.
+    /// Costs one read at open, or none where the opening read already reached
+    /// it, and the dictionary's stored size in memory — 864 KB for 1,744,962
+    /// Tokyo addresses — and makes a term lookup cost no range read at all.
     pub resident_dictionary: bool,
     /// Read neighbouring blocks in one request (`SPEC.md` §4 allows it: the
     /// count can only fall). On by default, as in the other readers; the
@@ -269,7 +286,7 @@ impl<R: RangeReader> Index<R> {
 
     /// Opens a file, choosing how much of it to hold.
     pub async fn open_with(reader: R, options: OpenOptions) -> Result<Self> {
-        let prefix_len = OPEN_PREFIX.min(u32::try_from(reader.file_len()).unwrap_or(u32::MAX));
+        let prefix_len = open_prefix_len(reader.file_len());
         let prefix = reader.read_range(0, prefix_len).await?;
 
         let header = Header::parse(&prefix)?;
@@ -464,14 +481,16 @@ impl<R: RangeReader> Index<R> {
 
         let term_blocks = if options.resident_dictionary {
             let section = find(&sections, SectionId::TERM_BLOCKS)?;
-            let len = u32::try_from(section.length).map_err(|_| Error::Malformed {
+            u32::try_from(section.length).map_err(|_| Error::Malformed {
                 detail: "the term dictionary is too large to hold",
             })?;
             // Held as stored. Decompressing it here would cost twenty times the
-            // memory to save a millisecond a lookup.
+            // memory to save a millisecond a lookup. Taken from what opening
+            // read where it lies there, as it does in a file whose dictionary
+            // is small, as the other readers take it.
             Some((
                 section.offset,
-                reader.read_range(section.offset, len).await?,
+                fetch(&reader, &head, section.offset, section.length).await?,
             ))
         } else {
             None
@@ -1658,4 +1677,17 @@ async fn fetch<R: RangeReader>(
         detail: "section is implausibly long",
     })?;
     reader.read_range(offset, length).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_prefix_len;
+
+    #[test]
+    fn the_opening_read_is_a_256th_of_the_file_between_16_and_256_kib() {
+        assert_eq!(open_prefix_len(8 << 20), 32 << 10);
+        assert_eq!(open_prefix_len(1 << 20), 16 << 10);
+        assert_eq!(open_prefix_len(1 << 30), 256 << 10);
+        assert_eq!(open_prefix_len(10_000), 10_000);
+    }
 }

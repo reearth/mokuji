@@ -78,6 +78,16 @@ tiny.Search(ctx, "tokyo chuo", mokuji.Phrase())          // not "chuo tokyo"
 ranking, err := tiny.Rank(ctx, tiny.Split("tokyo chuo")) // ranking.Ranked, no payload read
 ```
 
+`PayloadSpan(ctx, docs)` is those documents' payload as text, the way a result
+carries it. `PayloadBytes(ctx, docs)` is opaque payload as stored, for a file
+whose payload is binary, which text would mangle; a file of integer payload
+refuses it. A query gives the same with `AsBytes()`, which `Search`,
+`Complete`, `Lookup`, `LookupPrefix` and a collection's `Complete`,
+`Candidates` and `Search` all take: the payload comes back in `PayloadBytes`
+rather than `Payload` or `Payloads`, from the same reads, where a query and
+then `PayloadBytes` would read the blocks twice. A collection's
+`PayloadBytes(ctx, hits)` is its `Payloads` as stored.
+
 The scores agree with the other readers' to about 1e-12, not to the last
 bit, since logarithms differ in the last place between platforms; two
 documents whose scores differ by less than that may come out in either order
@@ -208,10 +218,21 @@ postal.Lookup(ctx, "1000005", 10)
 ```
 
 `OpenWith` with `OpenOptions{ResidentDictionary: true}` holds the whole term
-dictionary: one more request at open and its stored size in memory, and then
-a term lookup costs no request at all. `ResidentPayloadOffsets: true` does
-the same for a file whose payload offsets are in chunks (SPEC.md §5.5.1a):
-every chunk at one more request at open, and then a query reads no chunk.
+dictionary: one more request at open, or none where the opening read already
+reached it, and its stored size in memory, and then a term lookup costs no
+request at all. `ResidentPayloadOffsets: true` does the same for a file whose
+payload offsets are in chunks (SPEC.md §5.5.1a): every chunk at one more
+request at open, and then a query reads no chunk.
+
+Opening asks first for a 256th of the file, between 16 KiB and 256 KiB, where
+its length is known, and for 256 KiB where it is not, as for a URL before it
+answers. `ExpectedLength` says how long the caller expects the file to be, as
+a manifest does, and sizes that first read to it; nothing else trusts it.
+`OpenCollection` passes each segment's for a URL, which says its length in its
+first answer, so the manifest's length is checked all the same. A server that
+answers without the total (`bytes 0-99/*`) leaves only a short read to say it:
+a segment up to 16 KiB is asked for whole and a byte more, so a longer file is
+still caught, and a larger one is taken on trust.
 
 ### Reading from something else
 

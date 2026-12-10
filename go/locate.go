@@ -33,6 +33,9 @@ type PrefixHit struct {
 	Doc     int
 	Payload string
 	Match   PrefixMatch
+	// The payload as the bytes stored, in place of Payload, when AsBytes was
+	// asked; nil otherwise.
+	PayloadBytes []byte
 }
 
 // LookupPrefix is the terms that begin with normalized, as many as limit
@@ -45,7 +48,9 @@ type PrefixHit struct {
 // reading, is looked up at once; prefixes of one string fall in one or two
 // dictionary blocks, read together. normalized and readings are already
 // normalized, as the file's tokenizer does (Index.Normalize).
-func LookupPrefix(ctx context.Context, ix *Index, normalized string, limit int, readings []string) ([]PrefixHit, error) {
+//
+// AsBytes gives the payload as bytes.
+func LookupPrefix(ctx context.Context, ix *Index, normalized string, limit int, readings []string, options ...PayloadOption) ([]PrefixHit, error) {
 	if limit <= 0 {
 		return []PrefixHit{}, nil
 	}
@@ -103,12 +108,16 @@ func LookupPrefix(ctx context.Context, ix *Index, normalized string, limit int, 
 	for i, hit := range hits {
 		docs[i] = hit.Doc
 	}
-	payloads, err := ix.PayloadSpan(ctx, docs)
+	texts, bytes, err := ix.payloadsAs(ctx, docs, payloadDefaults(options).bytes)
 	if err != nil {
 		return nil, err
 	}
 	for i := range hits {
-		hits[i].Payload = payloads[i]
+		if bytes != nil {
+			hits[i].PayloadBytes = bytes[i]
+		} else {
+			hits[i].Payload = texts[i]
+		}
 	}
 	return hits, nil
 }

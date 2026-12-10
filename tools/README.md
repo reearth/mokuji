@@ -32,6 +32,95 @@ delta — and reports what each would cost per address after per-block deflate.
 python3 payload-encodings.py tokyo-dump.tsv
 ```
 
+## `grid-tiles.py`
+
+What a regular grid costs cut into tiles, each tile one independently
+compressed payload block, against the same grid compressed whole. It reads the
+geoid models [japan-geoid-go](https://github.com/eukarya-inc/japan-geoid-go)
+embeds from GSI's published grids, as `../demo/geoid/fetch-grids.sh` fetches
+them. Needs numpy.
+
+```sh
+python3 grid-tiles.py ../demo/geoid/grids/gsigeo2011_ver2_2.bin.gz \
+  ../demo/geoid/grids/JPGEO2024+Hrefconv2024.bin.gz ../demo/geoid/grids/JPGEO2024.bin.gz
+```
+
+Three ways to write a tile, every one deflated on its own, with tiles without
+data left out and 8 bytes of offset counted for each tile kept:
+
+- **planar**: each point the difference from left + up − upper-left inside the
+  tile, zigzag varints.
+- **overlap**: the same, on tiles one point wider and taller, so that they
+  overlap, as `demo/geoid` cuts them.
+- **demo**: those, as `demo/geoid` stores them: in a codec 0 block, which
+  writes a length before each.
+- **rowdelta**: a row a document, each value the difference from the row above,
+  as payload codec 1 writes it. Codec 1 holds one row length for the whole file,
+  so the narrower edge tiles would need padding, which is not counted.
+
+In thousands of bytes:
+
+| Grid | as published | whole, varints | 32, planar | 64, planar | 128, planar | 64, overlap | 64, demo | 64, rowdelta |
+|---|---|---|---|---|---|---|---|---|
+| ジオイド2011, land only | 295 | 207 | 221 | 209 | 205 | 215 | 216 | 278 |
+| ジオイド2024 + 基準面補正, land only | 396 | 275 | 290 | 274 | 270 | 283 | 283 | 374 |
+| ジオイド2024, sea included | 3,779 | 2,974 | 3,320 | 3,082 | 2,985 | 3,175 | 3,177 | 4,725 |
+
+Cutting a grid into tiles costs 5–12% at 32 points a side and up to 4% at 64.
+At 128 the cost is under 1%, or nothing on a land-only grid, where tiles of open
+sea are left out. A tile's first row and column are predicted from nothing, and
+that is all the tiling costs.
+
+What the published files lose is elsewhere. They store each residual as a fixed
+`int32` before gzip, and varints alone take 21–31% off.
+
+At 64 points a side, the overlap adds 3%, and storing each tile as a payload
+block adds under 0.2%, which puts the tiles at 3–7% over the whole grid. The
+files `demo/geoid` builds are those payloads plus their dictionary and offsets,
+and they are 16–26% smaller than the grids as published.
+
+Payload codec 1 costs more still: 1.33–1.66 times the whole grid at the sizes
+above, before any padding. It predicts each value only from the row above,
+where the planar prediction uses two directions.
+
+## `opening-read.py`
+
+How much a reader should ask for when it opens a file. Opening reads the
+resident set, and the reader learns how large that is only from the section
+table, so it asks for a guess first and for the rest in a second read when the
+guess falls short. This reads the header and section table of each file given,
+and prints what each rule for the guess would cost over all of them.
+
+```sh
+cd .. && python3 tools/opening-read.py $(find . -name '*.mokuji' \
+  -not -path './.claude/*' -not -path './conformance/*' -not -path '*/node_modules/*')
+```
+
+A file a reader would refuse is left out, and a copy of one is counted once.
+Over the 126 files that leaves in a working copy of this repository, every
+demo's among them, the resident set of a file of a megabyte or more is 0.06%
+of it at the tenth percentile, 0.22% at the median, 7.29% at the ninetieth,
+and 61% at most. Time is a round trip a read plus the bytes over the
+bandwidth, summed over the files:
+
+| First read | Two reads | Read past the resident set | 20 ms, 12 MB/s | 50 ms, 2.5 MB/s | 100 ms, 1 MB/s |
+|---|---|---|---|---|---|
+| 16 KiB | 62 | 0.7 MB | 31.8 s | 144.0 s | 355.4 s |
+| 64 KiB | 51 | 4.0 MB | 31.9 s | 144.8 s | 357.6 s |
+| 256 KiB | 23 | 17.3 MB | 32.4 s | 148.7 s | 368.1 s |
+| a 64th, 16–256 KiB | 26 | 8.0 MB | 31.7 s | 145.2 s | 359.1 s |
+| a 128th, 16–256 KiB | 28 | 5.1 MB | 31.5 s | 144.1 s | 356.4 s |
+| a 256th, 16–256 KiB | 33 | 3.1 MB | 31.4 s | 143.5 s | 354.9 s |
+| a 1024th, 16–256 KiB | 61 | 0.8 MB | 31.8 s | 144.0 s | 355.4 s |
+
+No share fits every file, and the rules differ by 4% at most: most of the
+time is the resident sets themselves, which every rule reads. A 256th takes the
+least time on each link, and is what the readers ask for of a file whose
+length they know. A 64th, the rule before it, read 2.6 times the bytes past
+the resident set for 7 fewer second reads. The files are this repository's,
+many of them variants of one corpus, so the figures say which rule, not how
+much it saves elsewhere.
+
 ## `importance-order`
 
 What `mokuji build --order-by` buys a reader and costs the file. It takes two

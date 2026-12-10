@@ -3,17 +3,18 @@
 // with, and the polygons holding a point, from a file of geohash coverings.
 
 import { MokujiError } from "./errors.js";
-import type { CborValue, MokujiIndex, Postings } from "./mokuji.js";
+import { payloadAsOf } from "./mokuji.js";
+import type { CborValue, MokujiIndex, PayloadAs, PayloadOf, PayloadOptions, Postings } from "./mokuji.js";
 
 const utf8 = new TextDecoder();
 
 /** How a hit of `lookupPrefix` relates to what was asked. */
 export type PrefixMatch = "exact" | "prefix" | "within";
 
-export interface PrefixHit {
+export interface PrefixHit<T = string> {
   term: string;
   doc: number;
-  payload: string;
+  payload: T;
   /** `exact` for the term asked for, `prefix` for one that begins with it,
    * `within` for the longest term a reading begins with: what was asked lies
    * within it. */
@@ -29,14 +30,17 @@ export interface PrefixHit {
  * town. Every prefix of every reading, from two characters to one fewer than
  * the reading, is looked up at once; prefixes of one string fall in one or
  * two dictionary blocks, read together. `normalized` and `readings` are
- * already normalized, as the file's tokenizer does (`index.normalize`).
+ * already normalized, as the file's tokenizer does (`index.normalize`). The
+ * payload is text unless `payloadAs` asks for bytes.
  */
-export async function lookupPrefix(
+export async function lookupPrefix<P extends PayloadAs = "text">(
   index: MokujiIndex,
   normalized: string,
   limit = 20,
   readings: string[] = [],
-): Promise<PrefixHit[]> {
+  options: PayloadOptions<P> = {},
+): Promise<PrefixHit<PayloadOf<P>>[]> {
+  const as = payloadAsOf(options) as P;
   // Nothing asked for, nothing read.
   if (limit <= 0) return [];
   let entries = await index.prefix(normalized, limit);
@@ -68,7 +72,7 @@ export async function lookupPrefix(
     for (const doc of postings[i]!.docs) hits.push({ term, doc, match });
   });
   const shown = hits.slice(0, limit);
-  const payloads = await index.payloadSpan(shown.map((h) => h.doc));
+  const payloads = await index.payloadsAs(shown.map((h) => h.doc), as);
   return shown.map((h, i) => ({ ...h, payload: payloads[i]! }));
 }
 

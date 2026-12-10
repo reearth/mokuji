@@ -71,8 +71,22 @@ DIGEST_SHA2_256 = 1
 
 # How much to ask for when opening. The resident set is sized to be fetched in
 # one request; this is a reader's guess at how large that is, not a property of
-# the format.
+# the format. Where the file's length is known before the first read, the guess
+# is a 256th of it, between 16 KiB and 256 KiB. No share fits every file: of
+# 126 files measured, the resident set was a median 0.2% of those of a
+# megabyte or more and over 7% of a tenth of them. Of the rules compared, a
+# 256th took the least time, modelled on links of 20 to 100 ms a round trip
+# (tools/opening-read.py). Where the length is not
+# known, as for a URL before the first response, the guess is 256 KiB.
 OPEN_PREFIX = 256 * 1024
+OPEN_PREFIX_MIN = 16 * 1024
+
+
+def _open_prefix_length(length):
+    """The opening read's length, for a file of `length` bytes if it is known."""
+    if not isinstance(length, int) or isinstance(length, bool) or length < 0:
+        return OPEN_PREFIX
+    return min(length, max(OPEN_PREFIX_MIN, min(OPEN_PREFIX, length // 256)))
 
 # The largest unit this reader will decompress. SPEC.md §5.6 lets a reader
 # refuse a declared length it is unwilling to allocate, and §8 asks it to: the
@@ -213,7 +227,8 @@ class Completions:
 class LookupResult:
     term: str
     doc: int
-    payload: str
+    # Bytes when `payload_as="bytes"` was asked.
+    payload: str | bytes
 
 
 @dataclass
@@ -247,7 +262,8 @@ class Ranked:
     doc: int
     # None when the index carries no document lengths, so cannot be ranked.
     score: float | None
-    payload: str
+    # Bytes when `payload_as="bytes"` was asked.
+    payload: str | bytes
 
 
 @dataclass(frozen=True)
@@ -701,6 +717,12 @@ def _bound(entry):
 # --- a file -----------------------------------------------------------------
 
 
+def _check_payload_as(payload_as):
+    """Refuses what is neither text nor bytes, before anything is read."""
+    if payload_as not in ("text", "bytes"):
+        raise ValueError('payload_as is "text" or "bytes"')
+
+
 class MokujiIndex:
     """One open Mokuji file: its resident set held, everything else read on demand."""
 
@@ -715,6 +737,7 @@ class MokujiIndex:
         # The whole term blocks section as stored, with its offset, when the
         # dictionary is held rather than fetched.
         self._term_blocks = None
+        self._opening = b""
         if _is_url(source):
             self.source = HttpSource(source)
         elif isinstance(source, (str, os.PathLike)):
@@ -784,12 +807,13 @@ class MokujiIndex:
         return section
 
     @classmethod
-    def open(cls, source, *, resident_dictionary=False, resident_payload_offsets=False):
+    def open(cls, source, *, resident_dictionary=False, resident_payload_offsets=False, expected_length=None):
         """Opens `source` and reads its resident set, in one request when the
         file is laid out as SPEC.md §5 recommends.
 
         `resident_dictionary` holds the whole term dictionary as stored, at one
-        more read now and its stored size in memory, and makes a term lookup
+        more read now, or none where the opening read already reached it, and
+        its stored size in memory, and makes a term lookup
         cost no read at all: each block is decompressed from what is held
         (SPEC.md §4.2). Which to choose is a deployment question, not one the
         format answers.
@@ -797,15 +821,31 @@ class MokujiIndex:
         `resident_payload_offsets`, in a file whose payload offsets are in
         chunks (SPEC.md §5.5.1a), reads every chunk now, in one more read, and
         holds them: a query then costs what it would with resident offsets.
+
+        `expected_length` is the file's length as the caller expects it, such
+        as a manifest's `length`, for a source that cannot say it before the
+        first read, as a URL cannot; one shorter than a header is ignored. The
+        opening read is sized to it, as to a known length. Nothing else trusts
+        it: offsets are checked against what the source says. A source that
+        says its length only by reading short then says it only of a file
+        shorter than this, so `MokujiCollection.open` passes it for a URL,
+        which says its length in its first answer, and for nothing else.
         """
         index = cls(source)
         try:
-            index._open()
+            index._open(expected_length)
             if resident_dictionary:
                 section = index._section(TERM_BLOCKS)
                 if section.length > 0xFFFFFFFF:
                     raise MokujiError("the term dictionary is too large to hold")
-                index._term_blocks = (section.offset, index._read_exact(section.offset, section.length))
+                # Taken from what opening read where it lies there, as it
+                # does in a file whose dictionary is small, as the other
+                # readers take it.
+                end = section.offset + section.length
+                opening = index._opening
+                held = opening[section.offset : end] if end <= len(opening) else None
+                index._term_blocks = (section.offset, held if held is not None else index._read_exact(section.offset, section.length))
+            index._opening = b""
             if resident_payload_offsets and index._offset_chunks is not None and index._offset_chunks.count:
                 index._hold_all_chunks()
         except BaseException:
@@ -813,13 +853,23 @@ class MokujiIndex:
             raise
         return index
 
-    def _open(self):
+    def _open(self, expected_length=None):
         # One request for the resident set, optimistically. SPEC.md §5
         # recommends a layout that puts all of it at the head of the file for
         # exactly this.
-        prefix = self.read(0, OPEN_PREFIX)
+        known = self.file_length
+        if known is None and _is_uint(expected_length) and expected_length >= HEADER_LEN:
+            known = expected_length
+        asked = _open_prefix_length(known)
+        # Where the expected length would be read whole, one byte more shows
+        # a longer file, whose read is then not short, as the length it is not.
+        if self.file_length is None and known is not None and asked == known:
+            asked += 1
+        prefix = self.read(0, asked)
+        # At least the file's length, where that length is not known.
+        self._opened_bytes = len(prefix)
         # Fewer bytes than asked for is the whole file.
-        if len(prefix) < OPEN_PREFIX:
+        if len(prefix) < asked:
             self._short_length = len(prefix)
         if len(prefix) < HEADER_LEN or prefix[:8] not in (MAGIC, MAGIC_V0):
             raise MokujiError("not a Mokuji file")
@@ -892,6 +942,8 @@ class MokujiIndex:
             # Only the part not already in hand. Re-reading the prefix would
             # double the bytes for no reason.
             span = prefix + self._read_exact(len(prefix), span_end - len(prefix))
+        # Kept until open is done, for what it holds of anything held whole.
+        self._opening = span
 
         def resident(section_id):
             section = self._section(section_id)
@@ -1482,6 +1534,25 @@ class MokujiIndex:
         docs = list(docs)
         if self.payload_offsets is None:
             return ["" for _ in docs]
+        return self._payloads(docs, as_bytes=False)
+
+    def payload_bytes(self, docs):
+        """Payload for documents as the bytes stored, for a file whose payload
+        is opaque (SPEC.md §5.5.2): what `payload_span` would decode as text,
+        which binary payload is not. Empty when the file has no payload;
+        refused when its payload is integers."""
+        docs = list(docs)
+        if self.payload_offsets is None:
+            return [b"" for _ in docs]
+        if self._payload_codec != PAYLOAD_OPAQUE:
+            raise MokujiError("the payload is not opaque bytes")
+        return self._payloads(docs, as_bytes=True)
+
+    def _payloads_as(self, docs, payload_as):
+        """`payload_span`, or `payload_bytes` when `payload_as` is "bytes"."""
+        return self.payload_bytes(docs) if payload_as == "bytes" else self.payload_span(docs)
+
+    def _payloads(self, docs, as_bytes):
         per_block = self._docs_per_block
         ordinals = {doc // per_block for doc in docs}
         # Where every block lies, read at once before any block is: in a file
@@ -1501,11 +1572,12 @@ class MokujiIndex:
         for doc in docs:
             ordinal, index = divmod(doc, per_block)
             deepest[ordinal] = max(deepest.get(ordinal, 0), index)
-        decoded = {ordinal: self._payload_entries(blocks[ordinal], last) for ordinal, last in deepest.items()}
+        decoded = {ordinal: self._payload_entries(blocks[ordinal], last, as_bytes) for ordinal, last in deepest.items()}
         return [decoded[doc // per_block][doc % per_block] for doc in docs]
 
-    def _payload_entries(self, block, last):
-        """A payload block's entries, as text, from the first to `last`."""
+    def _payload_entries(self, block, last, as_bytes=False):
+        """A payload block's entries, as text, or as bytes if `as_bytes`, from the
+        first to `last`."""
         cursor = _Cursor(block)
         count = cursor.varint()
         # The count is checked against the deepest entry asked of the block,
@@ -1516,7 +1588,8 @@ class MokujiIndex:
         out = []
         if self._payload_codec == PAYLOAD_OPAQUE:
             for _ in range(last + 1):
-                out.append(cursor.take(cursor.varint()).decode("utf-8", "replace"))
+                value = cursor.take(cursor.varint())
+                out.append(value if as_bytes else value.decode("utf-8", "replace"))
         elif self._payload_codec == PAYLOAD_DELTA_INTS:
             # Every entry up to the wanted one has to be decoded, because
             # each is a difference from the one before it.
@@ -1532,7 +1605,17 @@ class MokujiIndex:
     # --- queries ------------------------------------------------------------
 
     def search(
-        self, query, *, limit=10, any=False, probe=None, length_norm=0.75, boost=None, filter=None, phrase=False
+        self,
+        query,
+        *,
+        limit=10,
+        any=False,
+        probe=None,
+        length_norm=0.75,
+        boost=None,
+        filter=None,
+        phrase=False,
+        payload_as="text",
     ):
         """Documents ranked by BM25 over the terms the query becomes.
 
@@ -1552,12 +1635,14 @@ class MokujiIndex:
         that discarding a document costs no payload; `matched` counts what it
         kept. `phrase` keeps only the documents where the terms read occur at
         consecutive positions, in the order they were typed; the file must
-        carry positions.
+        carry positions. `payload_as="bytes"` gives each payload as the bytes
+        stored, as `payload_bytes` does, at the same reads as text.
 
         One request per run of dictionary blocks the terms fall in, then one
         per term whose postings are stored as a run, then, for a phrase, one
         per term for its positions, then the payload of the first `limit`.
         """
+        _check_payload_as(payload_as)
         split = SPLITTERS.get(self.tokenizer_id, lambda q: [q])
         terms = split(query)
         ranking = self.rank(
@@ -1565,7 +1650,7 @@ class MokujiIndex:
         )
         shown = ranking.ranked[:limit]
         wanted = sorted(r.doc for r in shown)
-        by_doc = dict(zip(wanted, self.payload_span(wanted)))
+        by_doc = dict(zip(wanted, self._payloads_as(wanted, payload_as)))
         return SearchResult(
             terms=terms,
             probed=ranking.probed,
@@ -1680,18 +1765,20 @@ class MokujiIndex:
                 kept.append(doc)
         return kept
 
-    def complete(self, typed, limit=10):
+    def complete(self, typed, limit=10, *, payload_as="text"):
         """The first `limit` documents for what has been typed.
 
         From the completions section when the prefix has an entry that reaches
         the limit — or lists fewer than it may, so lists them all — which costs
         no request before the payload. Otherwise every term the prefix matches,
         whose runs are united and returned in document order.
+        `payload_as="bytes"` gives the payloads as the bytes stored.
         """
+        _check_payload_as(payload_as)
         normalized = self.normalize(typed)
         docs, from_table = self.complete_docs(normalized, limit)
         requests_before_payload = self.stats.requests
-        payloads = self.payload_span(docs)
+        payloads = self._payloads_as(docs, payload_as)
         return Completion(normalized, from_table, docs, payloads, requests_before_payload)
 
     def complete_docs(self, normalized, limit):
@@ -1705,13 +1792,15 @@ class MokujiIndex:
         docs = sorted({doc for p in postings for doc in p.docs})[:limit]
         return docs, False
 
-    def lookup(self, prefix_text, limit=20):
+    def lookup(self, prefix_text, limit=20, *, payload_as="text"):
         """Complete a prefix, returning every matching document with its payload.
 
         The query goes through the index's own tokenizer first. Without that,
         an index built from `一丁目` is unreachable by anyone typing `一丁目`.
         `limit` is how many terms; a term may name more than one document.
+        `payload_as="bytes"` gives the payloads as the bytes stored.
         """
+        _check_payload_as(payload_as)
         normalized = self.normalize(prefix_text)
         entries = self.prefix(normalized, limit)
         postings = self.postings_span(entries)
@@ -1721,7 +1810,7 @@ class MokujiIndex:
         # would drop results silently. Documents are collected in ascending
         # order so that the payload reads share blocks.
         wanted = sorted({doc for p in postings for doc in p.docs})
-        payloads = dict(zip(wanted, self.payload_span(wanted)))
+        payloads = dict(zip(wanted, self._payloads_as(wanted, payload_as)))
 
         results = []
         for entry, p in zip(entries, postings):
@@ -1966,10 +2055,13 @@ def _fetch_json(url):
 
 def _check_segment(s, index):
     """What a manifest says of one segment, against the file opened for it."""
-    # A reader MUST reject a segment whose length differs from the manifest's;
-    # one that cannot say its length is taken on trust.
+    # A reader MUST reject a segment whose length differs from the manifest's.
+    # One that cannot say its length is refused only when opening read more of
+    # it than the manifest says, and is otherwise taken on trust.
     if index.file_length is not None and index.file_length != s["length"]:
         raise MokujiError(f"{s['path']} is {index.file_length} bytes, not the {s['length']} the manifest says")
+    if index.file_length is None and getattr(index, "_opened_bytes", 0) > s["length"]:
+        raise MokujiError(f"{s['path']} is more than the {s['length']} bytes the manifest says")
     deletes = s.get("deletes") or []
     if any(d >= index.num_docs or (i > 0 and d <= deletes[i - 1]) for i, d in enumerate(deletes)):
         raise MokujiError(f"{s['path']} has deletes that are out of order or out of range")
@@ -2054,7 +2146,14 @@ class MokujiCollection:
         try:
             for s in manifest["segments"]:
                 location = locate(s["path"])
-                segments.append(MokujiIndex.open(source_for(location) if source_for else location))
+                # The manifest says each file's length, so even a URL is
+                # opened with a read sized to it. Not a source `source_for`
+                # makes: one that says its length only by reading short would
+                # then not say it, and a file of another length would go
+                # unnoticed.
+                source = source_for(location) if source_for else location
+                expected = s["length"] if isinstance(source, str) else None
+                segments.append(MokujiIndex.open(source, expected_length=expected))
                 # As each opens, so that a file the manifest misdescribes is
                 # refused before the rest are opened; `of` checks it again.
                 _check_segment(s, segments[-1])
@@ -2112,8 +2211,10 @@ class MokujiCollection:
                 break
         return live[:need], from_table
 
-    def complete(self, typed, limit=10):
-        """The first `limit` live documents, in collection order."""
+    def complete(self, typed, limit=10, *, payload_as="text"):
+        """The first `limit` live documents, in collection order.
+        `payload_as="bytes"` gives the payloads as the bytes stored."""
+        _check_payload_as(payload_as)
         normalized = self.normalize(typed)
         hits = []
         consulted = []
@@ -2124,11 +2225,15 @@ class MokujiCollection:
             consulted.append(Consulted(at, from_table))
             hits.extend(Hit(at, doc) for doc in live)
         requests_before_payload = self.stats.requests
-        return CollectionCompletion(normalized, hits, consulted, self.payloads(hits), requests_before_payload)
+        return CollectionCompletion(
+            normalized, hits, consulted, self.payloads(hits, payload_as=payload_as), requests_before_payload
+        )
 
-    def candidates(self, typed, limit=10):
+    def candidates(self, typed, limit=10, *, payload_as="text"):
         """Every segment's own first `limit`, for a caller that ranks across
-        segments by a score of its own (MANIFEST.md §3.3)."""
+        segments by a score of its own (MANIFEST.md §3.3).
+        `payload_as="bytes"` gives the payloads as the bytes stored."""
+        _check_payload_as(payload_as)
         normalized = self.normalize(typed)
         lists = [self.live_in(at, normalized, limit) for at in range(len(self.segments))]
         hits = [Hit(segment, doc) for segment, (live, _) in enumerate(lists) for doc in live]
@@ -2137,25 +2242,30 @@ class MokujiCollection:
             normalized,
             hits,
             [Consulted(segment, from_table) for segment, (_, from_table) in enumerate(lists)],
-            self.payloads(hits),
+            self.payloads(hits, payload_as=payload_as),
             requests_before_payload,
         )
 
-    def payloads(self, hits):
-        """Payload for hits, one span per segment, in the hits' order."""
+    def payloads(self, hits, *, payload_as="text"):
+        """Payload for hits, one span per segment, in the hits' order: as text,
+        or as the bytes stored when `payload_as` is "bytes"."""
+        _check_payload_as(payload_as)
         for hit in hits:
             if not 0 <= hit.segment < len(self.segments):
                 raise MokujiError(f"the collection has no segment {hit.segment}")
         out = [None] * len(hits)
         for at, index in enumerate(self.segments):
             mine = sorted(((h.doc, i) for i, h in enumerate(hits) if h.segment == at))
+            # A segment with no hit is not asked, so with no hits integer
+            # payload is not refused for bytes, as an index asked for none
+            # refuses it.
             if not mine:
                 continue
-            for (_, i), payload in zip(mine, index.payload_span(doc for doc, _ in mine)):
+            for (_, i), payload in zip(mine, index._payloads_as([doc for doc, _ in mine], payload_as)):
                 out[i] = payload
         return out
 
-    def search(self, query, limit=10):
+    def search(self, query, limit=10, *, payload_as="text"):
         """The live documents holding every term the query becomes, in
         collection order: segments in manifest order, documents in each
         segment's. No ranking, which would need a score the segments share.
@@ -2163,8 +2273,10 @@ class MokujiCollection:
         Each segment is asked on its own, a term at a time, and a segment that
         lacks a term or has nothing left of the intersection is asked no
         further, as the Rust crate's `Collection::search` does. `matched` counts
-        every live document; the first `limit` come with their payload.
+        every live document; the first `limit` come with their payload, as the
+        bytes stored when `payload_as` is "bytes".
         """
+        _check_payload_as(payload_as)
         if not self.segments:
             return CollectionSearch([query], 0, [], [])
         split = SPLITTERS.get(self.segments[0].tokenizer_id, lambda q: [q])
@@ -2188,7 +2300,7 @@ class MokujiCollection:
             deleted = self.deletes[at]
             hits.extend(Hit(at, doc) for doc in (matched or []) if doc not in deleted)
         shown = hits[:limit]
-        return CollectionSearch(terms, len(hits), shown, self.payloads(shown))
+        return CollectionSearch(terms, len(hits), shown, self.payloads(shown, payload_as=payload_as))
 
     @property
     def attributions(self):

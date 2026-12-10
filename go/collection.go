@@ -73,6 +73,9 @@ type CollectionCompletion struct {
 	Hits       []Hit
 	Consulted  []Consulted
 	Payloads   []string
+	// The payloads as the bytes stored, in place of Payloads, when AsBytes
+	// was asked; nil otherwise.
+	PayloadBytes [][]byte
 	// The requests this completion made, across every segment, before it
 	// read the payload.
 	RequestsBeforePayload int
@@ -183,16 +186,21 @@ func NewCollection(ctx context.Context, manifest *Manifest, base string, options
 			return nil, err
 		}
 		var index *Index
+		// The manifest says each file's length, so even a URL is opened with
+		// a read sized to it. Not a source SourceFor gives: one that says its
+		// length only by reading short would then not say it, and a file of
+		// another length would go unnoticed.
+		expect := OpenOptions{ExpectedLength: s.Length}
 		if options.SourceFor != nil {
 			src, err := options.SourceFor(ctx, location)
 			if err != nil {
 				return nil, err
 			}
-			index, err = Open(ctx, src)
+			index, err = OpenWith(ctx, src, OpenOptions{})
 			if err != nil {
 				return nil, err
 			}
-		} else if index, err = openLocation(ctx, location); err != nil {
+		} else if index, err = openLocation(ctx, location, expect); err != nil {
 			return nil, err
 		}
 		segments = append(segments, index)
@@ -255,9 +263,12 @@ func CollectionOf(segments []*Index, manifest *Manifest) (*Collection, error) {
 // opened for it, and the segment's deletes.
 func checkSegment(s ManifestSegment, index *Index) (map[int]bool, error) {
 	// A reader MUST reject a segment whose length differs from the
-	// manifest's; one that cannot say its length is taken on trust.
+	// manifest's. One that cannot say its length is refused only when opening
+	// read more of it than the manifest says, and is otherwise taken on trust.
 	if n, known := index.FileLength(); known && n != s.Length {
 		return nil, malformed("%s is %d bytes, not the %d the manifest says", s.Path, n, s.Length)
+	} else if !known && index.openedBytes > s.Length {
+		return nil, malformed("%s is more than the %d bytes the manifest says", s.Path, s.Length)
 	}
 	deleted := make(map[int]bool, len(s.Deletes))
 	for j, d := range s.Deletes {
@@ -383,7 +394,8 @@ func (c *Collection) liveIn(ctx context.Context, at int, normalized string, need
 }
 
 // Complete is the first `limit` live documents, in collection order.
-func (c *Collection) Complete(ctx context.Context, typed string, limit int) (*CollectionCompletion, error) {
+// AsBytes gives the payload as bytes.
+func (c *Collection) Complete(ctx context.Context, typed string, limit int, options ...PayloadOption) (*CollectionCompletion, error) {
 	ctx, tally := withTally(ctx)
 	out := &CollectionCompletion{Normalized: c.Normalize(typed), Hits: []Hit{}, Consulted: []Consulted{}}
 	for at := range c.Segments {
@@ -401,15 +413,16 @@ func (c *Collection) Complete(ctx context.Context, typed string, limit int) (*Co
 	}
 	out.RequestsBeforePayload = int(tally.Load())
 	var err error
-	if out.Payloads, err = c.Payloads(ctx, out.Hits); err != nil {
+	if out.Payloads, out.PayloadBytes, err = c.payloadsAs(ctx, out.Hits, payloadDefaults(options).bytes); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
 // Candidates is every segment's own first `limit`, for a caller that ranks
-// across segments by a score of its own (MANIFEST.md §3.3).
-func (c *Collection) Candidates(ctx context.Context, typed string, limit int) (*CollectionCompletion, error) {
+// across segments by a score of its own (MANIFEST.md §3.3). AsBytes gives the
+// payload as bytes.
+func (c *Collection) Candidates(ctx context.Context, typed string, limit int, options ...PayloadOption) (*CollectionCompletion, error) {
 	ctx, tally := withTally(ctx)
 	out := &CollectionCompletion{Normalized: c.Normalize(typed), Hits: []Hit{}, Consulted: []Consulted{}}
 	for at := range c.Segments {
@@ -424,7 +437,7 @@ func (c *Collection) Candidates(ctx context.Context, typed string, limit int) (*
 	}
 	out.RequestsBeforePayload = int(tally.Load())
 	var err error
-	if out.Payloads, err = c.Payloads(ctx, out.Hits); err != nil {
+	if out.Payloads, out.PayloadBytes, err = c.payloadsAs(ctx, out.Hits, payloadDefaults(options).bytes); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -433,12 +446,32 @@ func (c *Collection) Candidates(ctx context.Context, typed string, limit int) (*
 // Payloads is the payload of each hit, one span per segment, in the hits'
 // order.
 func (c *Collection) Payloads(ctx context.Context, hits []Hit) ([]string, error) {
+	texts, _, err := c.payloadsAs(ctx, hits, false)
+	return texts, err
+}
+
+// PayloadBytes is the payload of each hit as the bytes stored, as
+// Index.PayloadBytes gives it, one span per segment, in the hits' order.
+func (c *Collection) PayloadBytes(ctx context.Context, hits []Hit) ([][]byte, error) {
+	_, bytes, err := c.payloadsAs(ctx, hits, true)
+	return bytes, err
+}
+
+// payloadsAs is Payloads, or PayloadBytes when asBytes: the other of the two
+// is nil.
+func (c *Collection) payloadsAs(ctx context.Context, hits []Hit, asBytes bool) ([]string, [][]byte, error) {
 	for _, h := range hits {
 		if h.Segment < 0 || h.Segment >= len(c.Segments) {
-			return nil, noSegment(h.Segment)
+			return nil, nil, noSegment(h.Segment)
 		}
 	}
-	out := make([]string, len(hits))
+	var texts []string
+	var bytes [][]byte
+	if asBytes {
+		bytes = make([][]byte, len(hits))
+	} else {
+		texts = make([]string, len(hits))
+	}
 	for at, index := range c.Segments {
 		var mine []int
 		for i, h := range hits {
@@ -446,6 +479,8 @@ func (c *Collection) Payloads(ctx context.Context, hits []Hit) ([]string, error)
 				mine = append(mine, i)
 			}
 		}
+		// A segment with no hit is not asked, so with no hits integer payload
+		// is not refused for bytes, as an index asked for none refuses it.
 		if len(mine) == 0 {
 			continue
 		}
@@ -454,15 +489,19 @@ func (c *Collection) Payloads(ctx context.Context, hits []Hit) ([]string, error)
 		for j, i := range mine {
 			docs[j] = hits[i].Doc
 		}
-		payloads, err := index.PayloadSpan(ctx, docs)
+		segmentTexts, segmentBytes, err := index.payloadsAs(ctx, docs, asBytes)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for j, i := range mine {
-			out[i] = payloads[j]
+			if asBytes {
+				bytes[i] = segmentBytes[j]
+			} else {
+				texts[i] = segmentTexts[j]
+			}
 		}
 	}
-	return out, nil
+	return texts, bytes, nil
 }
 
 func noSegment(at int) error {
@@ -478,6 +517,9 @@ type CollectionSearch struct {
 	// The first `limit` of them, in collection order, and their payloads.
 	Hits     []Hit
 	Payloads []string
+	// The payloads as the bytes stored, in place of Payloads, when AsBytes
+	// was asked; nil otherwise.
+	PayloadBytes [][]byte
 }
 
 // Search is the live documents holding every term the query becomes, in
@@ -488,8 +530,9 @@ type CollectionSearch struct {
 // Unranked. Scores from different segments are not comparable, since each
 // segment's statistics are its own (MANIFEST.md §3.3), so a caller that ranks
 // across them does so by a score of its own. Each segment is asked on its
-// own, so the cost is the sum of what each costs.
-func (c *Collection) Search(ctx context.Context, query string, limit int) (*CollectionSearch, error) {
+// own, so the cost is the sum of what each costs. AsBytes gives the payload as
+// bytes.
+func (c *Collection) Search(ctx context.Context, query string, limit int, options ...PayloadOption) (*CollectionSearch, error) {
 	terms := []string{query}
 	if len(c.Segments) > 0 {
 		terms = c.Segments[0].Split(query)
@@ -510,7 +553,7 @@ func (c *Collection) Search(ctx context.Context, query string, limit int) (*Coll
 	out.Matched = len(all)
 	out.Hits = append(out.Hits, all[:min(max(limit, 0), len(all))]...)
 	var err error
-	if out.Payloads, err = c.Payloads(ctx, out.Hits); err != nil {
+	if out.Payloads, out.PayloadBytes, err = c.payloadsAs(ctx, out.Hits, payloadDefaults(options).bytes); err != nil {
 		return nil, err
 	}
 	return out, nil

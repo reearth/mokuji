@@ -80,8 +80,10 @@ waiting costs rounds × the round trip. The routes run between stations.
 | 和光市 → 赤羽 | 9.9 km | 18.4 min | 245, 277, 1221 | 121, 303, 1328 | 19, 51, 319 | 10, 63, 364 | 18.4 min | 7, 19, 478 |
 | 志木 → 赤羽 | 14.2 km | 24.0 min | 336, 368, 1352 | 155, 389, 1442 | 22, 54, 322 | 15, 70, 376 | 24.0 min | 7, 19, 517 |
 
-Opening a file reads 256 KB more, in 2 reads: the first read of 256 KiB,
-then what is left of the table of contents, if anything.
+Opening a file costs one read more, not counted above: a 256th of the file,
+and at least 16 KiB. That holds the table of contents and the dictionary as
+well, which the routing readers hold. It is 16 KB for `roads.mokuji` and 46 KB
+for `roads-ch.mokuji`.
 
 The landing page searches the hierarchy live, on its map, and draws the
 first route's search in its list of examples. After a rebuild, give it

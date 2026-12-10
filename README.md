@@ -37,8 +37,9 @@ written down; without that, cost and latency are unpredictable in a way that
 no amount of implementation quality fixes.
 
 For a query of `k` terms returning `m` documents, Mokuji bounds a query at
-`2k + m` range reads, plus one read on a cold start. That bound is in the
-specification, and the conformance suite asserts it.
+`2k + m` range reads, plus one read on a cold start, or two where the resident
+set runs past the first. That bound is in the specification, and the
+conformance suite asserts it.
 
 Two consequences fall out of the design rather than being added to it: the
 term index is order-preserving, so prefix and range queries work structurally,
@@ -224,6 +225,17 @@ around read together. Contraction hierarchies, in a second file bound to the
 first, find the quickest route in 1 to 8 rounds, and the landing page searches
 them live. The same layout, with contraction hierarchies in a second file, drives
 across Japan in 7 to 13 rounds.
+
+[demo/geoid](demo/geoid) answers with a number that is not stored anywhere:
+the geoid height at a point, interpolated from GSI's grid. Each tile of the grid
+is a document, found from the point by arithmetic. Tiles overlap by a row and a
+column, so the four points around any point are in one tile. ジオイド2024 is
+**3.18 MB** against 3.78 MB as japan-geoid-go embeds it, and a point costs
+**1 range read of about 4 to 6 KB**. Every tile matches the whole grid point by
+point, and so does every value interpolated from them at 3,001 points. The
+same goes for EGM2008 at 2.5′, the whole Earth: **14.8 MB**, against 19.6 MB
+as a Cloud Optimized GeoTIFF, and a point is 1 read of about 7 KB, 12 KB at
+most.
 
 The section profiles are inverted. In the address index the postings section is
 empty and payload is five sixths of the file; in the document index postings are

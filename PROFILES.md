@@ -311,3 +311,38 @@ records `index=ivf-pq`, `clusters`, `code-bytes` and `align` in `attrs`.
 
 Open: where the cluster boundaries are (the demo keeps their sizes beside the
 centroids), the layout of the application section, and the distance.
+
+### `grid-tiles`
+
+A regular grid of values, such as a geoid model, cut into square tiles. Each
+tile is a document and a payload block, so a value at a point costs one tile
+rather than the whole grid (`demo/geoid`, on GSI's grids as
+[japan-geoid-go](https://github.com/eukarya-inc/japan-geoid-go) embeds them,
+and on EGM2008 at 2.5′).
+The tile and its document ID are arithmetic from the point, and the payload is
+read by that ID. The dictionary holds a term for each tile with data, which
+finds nothing a reader could not compute. Tiles overlap their neighbours by a
+row and a column, so a bilinear interpolation reads one tile wherever the point
+falls. For ジオイド2024 with the sea included, that is one range read of about 4
+to 6 KB, against 3.78 MB for the whole grid; for EGM2008, about 7 KB against
+34.9 MB as published. The demo's files follow a private profile,
+`x-grid-tiles`, whose parameters are `x-min`, `y-min`, `x-denom`, `y-denom`,
+`x-num`, `y-num`, `tile`, `overlap`, `nodata` and `encoding`; how a stored
+integer becomes metres, as `scale` (a power of ten, as its exponent) or as
+`scale-factor` and `add-offset`; and `wrap-x=1` for a grid whose columns go
+round the Earth, where the last column of tiles overlaps the first column of
+the grid.
+
+A tile is predicted planar inside itself (left + up − upper-left), written as
+zigzag varints, and stored as opaque payload (codec 0). Against the grid
+compressed whole, that costs 5–12% at 32 points a side, up to 4% at 64, and
+under 1% from 128, where a land-only grid's tiles of open sea hold nothing
+(`tools/grid-tiles.py`). The overlap adds 3%. Payload codec 1 would cost 33–66%
+before padding: it predicts a row only from the row above, holds one row
+length for the whole file, and at most 255 values a document.
+
+Open: where the encoding inside a tile is written down. Opaque payload leaves
+it to the profile; a third payload codec would put it in the specification.
+Also open: the parameters, as names and CBOR types; whether a value is
+written down one way, where the demo keeps each publisher's arithmetic; and how
+a reader interpolates, since a cubic needs a wider overlap.

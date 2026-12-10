@@ -11,7 +11,18 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
-import { MokujiBuilder, MokujiIndex, encodeCbor, encodeMetadata, split, writeParams } from "../dist/index.js";
+import { createHash } from "node:crypto";
+
+import {
+  MokujiBuilder,
+  MokujiCollection,
+  MokujiIndex,
+  encodeCbor,
+  encodeMetadata,
+  lookupPrefix,
+  split,
+  writeParams,
+} from "../dist/index.js";
 
 const FIXTURES = fileURLToPath(new URL("../../conformance/fixtures/", import.meta.url));
 const encoder = new TextEncoder();
@@ -366,10 +377,196 @@ async function oneDocumentABlock(docs, chunks = { chunkPayloadOffsetsAbove: Infi
   return builder.finish(encodeMetadata({ sources: [], tokenizerId: "identity" }));
 }
 
+/** A source that says the file's length, as a Blob does and as Go's Sizer and Python's `size` do. */
+const sizedSource = (bytes) => ({ ...bytesSource(bytes), size: bytes.length });
+
 test("a resident set that fits the opening read costs that read alone", async () => {
-  // 160 KB of payload offsets: past 64 KiB, within the 256 KiB every reader asks for first.
-  const index = await open(await oneDocumentABlock(20_000));
-  assert.equal(index.stats.requests, 1);
+  // 12 KB of payload offsets, within the 16 KiB a reader asks for first of a
+  // file whose length it knows.
+  const small = await MokujiIndex.open(sizedSource(await oneDocumentABlock(1_500)));
+  assert.equal(small.stats.requests, 1);
+  // 160 KB, within the 256 KiB it asks for first of a file whose length it
+  // does not know, as from a source that does not say it.
+  const unsized = await open(await oneDocumentABlock(20_000));
+  assert.equal(unsized.stats.requests, 1);
+});
+
+test("the opening read is a 256th of a file whose length is known", async () => {
+  // A file of 8 MiB, the end of it zeros past its sections: the first read
+  // asks for 32 KiB of it, between the floor of 16 KiB and the cap of 256 KiB.
+  const bytes = new Uint8Array(8 * 1024 * 1024);
+  bytes.set(await oneDocumentABlock(1_500));
+  const asked = [];
+  const source = {
+    size: bytes.length,
+    read: (offset, length) => (asked.push(length), bytes.subarray(offset, offset + length)),
+  };
+  await MokujiIndex.open(source);
+  assert.equal(asked[0], 32 * 1024);
+});
+
+test("a resident set past the opening read of its file costs one read more", async () => {
+  // 160 KB of payload offsets in a file of 290 KB: the opening read is a 256th
+  // of a file whose length is known, at least 16 KiB, so this is the rare file
+  // whose resident set is most of it.
+  const index = await MokujiIndex.open(sizedSource(await oneDocumentABlock(20_000)));
+  assert.equal(index.stats.requests, 2);
+  // A Blob says its length too.
+  const blob = await MokujiIndex.open(new Blob([await oneDocumentABlock(20_000)]));
+  assert.equal(blob.stats.requests, 2);
+});
+
+test("a length the caller expects sizes the opening read of a source that cannot say it", async () => {
+  // A file of 25 KB, from a source that does not say its length, as a URL
+  // cannot before it answers: read whole at first, or 16 KiB of it when the
+  // caller says how long to expect it to be, as a manifest does.
+  const bytes = await oneDocumentABlock(1_500);
+  const unsized = await MokujiIndex.open(bytesSource(bytes));
+  const expected = await MokujiIndex.open(bytesSource(bytes), { expectedLength: bytes.length });
+  assert.deepEqual(unsized.stats, { requests: 1, bytes: bytes.length });
+  assert.deepEqual(expected.stats, { requests: 1, bytes: 16 * 1024 });
+  // One shorter than a header is no length a file could have, and is ignored.
+  const tiny = await MokujiIndex.open(bytesSource(bytes), { expectedLength: 10 });
+  assert.deepEqual(tiny.stats, { requests: 1, bytes: bytes.length });
+});
+
+const oneSegment = (bytes, length) => ({
+  mokuji_manifest: "0.1",
+  generation: 1,
+  segments: [
+    {
+      path: "a.mokuji",
+      content_hash: "sha2-256:" + createHash("sha256").update(bytes).digest("hex"),
+      length,
+    },
+  ],
+});
+
+test("a collection sizes a URL segment's opening read to the length its manifest says", async () => {
+  const bytes = await oneDocumentABlock(1_500);
+  const served = [];
+  const fakeFetch = async (url, init) => {
+    const [, first, last] = init.headers.Range.match(/bytes=(\d+)-(\d+)/);
+    const end = Math.min(Number(last) + 1, bytes.length);
+    served.push(end - Number(first));
+    return new Response(bytes.slice(Number(first), end), {
+      status: 206,
+      headers: { "Content-Range": `bytes ${first}-${end - 1}/${bytes.length}` },
+    });
+  };
+  const url = "https://example.invalid/a.mokuji";
+  const collection = await MokujiCollection.open(oneSegment(bytes, bytes.length), () => url, { fetch: fakeFetch });
+  assert.deepEqual(served, [16 * 1024]);
+  assert.equal(collection.segments[0].fileLength, bytes.length);
+  // The URL says its length in its answer, so a manifest that says another
+  // is caught all the same.
+  await assert.rejects(
+    MokujiCollection.open(oneSegment(bytes, bytes.length - 1), () => url, { fetch: fakeFetch }),
+    /not the/,
+  );
+});
+
+test("a collection checks a URL that does not say its length against its manifest", async () => {
+  // A file the opening read would take whole is asked for one byte more, so
+  // that one longer than the manifest says shows it.
+  const bytes = await oneDocumentABlock(50);
+  assert.ok(bytes.length < 16 * 1024);
+  const fakeFetch = async (url, init) => {
+    const [, first, last] = init.headers.Range.match(/bytes=(\d+)-(\d+)/);
+    const end = Math.min(Number(last) + 1, bytes.length);
+    return new Response(bytes.slice(Number(first), end), {
+      status: 206,
+      headers: { "Content-Range": `bytes ${first}-${end - 1}/*` },
+    });
+  };
+  const url = "https://example.invalid/a.mokuji";
+  const collection = await MokujiCollection.open(oneSegment(bytes, bytes.length), () => url, { fetch: fakeFetch });
+  assert.equal(collection.segments[0].fileLength, bytes.length);
+  await assert.rejects(
+    MokujiCollection.open(oneSegment(bytes, bytes.length - 1), () => url, { fetch: fakeFetch }),
+    new RegExp(`more than the ${bytes.length - 1} bytes`),
+  );
+});
+
+test("a collection checks a source that cannot say its length against its manifest", async () => {
+  // Read whole, as without a manifest, so that a file longer than the
+  // manifest says reads short of what was asked and says its length.
+  const bytes = await oneDocumentABlock(1_500);
+  const collection = await MokujiCollection.open(oneSegment(bytes, bytes.length), () => bytesSource(bytes));
+  assert.deepEqual(collection.segments[0].stats, { requests: 1, bytes: bytes.length });
+  await assert.rejects(
+    MokujiCollection.open(oneSegment(bytes, bytes.length - 1), () => bytesSource(bytes)),
+    /not the/,
+  );
+});
+
+// Its other side, a dictionary inside a sized opening read of a file larger
+// than it, is not built here: the writers put the term blocks after the
+// postings, so it takes a file of few postings and a large payload.
+test("a resident dictionary past what opening read costs one read more", async () => {
+  // The 290 KB file again: opening reads its first 16 KiB and then the rest of
+  // its offsets, and the dictionary lies past both, after the postings.
+  const bytes = await oneDocumentABlock(20_000);
+  const plain = await MokujiIndex.open(sizedSource(bytes));
+  const held = await MokujiIndex.open(sizedSource(bytes), { residentDictionary: true });
+  assert.equal(plain.stats.requests, 2);
+  assert.equal(held.stats.requests, 3);
+});
+
+test("payloadBytes is opaque payload as stored, where payloadSpan decodes it as text", async () => {
+  // Bytes that are not UTF-8: text would turn them into replacement characters.
+  const stored = [new Uint8Array([0xff, 0x00, 0xc3]), new Uint8Array([0x80])];
+  const builder = new MokujiBuilder();
+  stored.forEach((bytes) => builder.addDocument(bytes));
+  ["a", "b"].forEach((term, doc) => builder.addPosting(term, doc, 1));
+  const index = await open(await builder.finish(encodeMetadata({ sources: [], tokenizerId: "identity" })));
+  assert.deepEqual(await index.payloadBytes([1, 0]), [stored[1], stored[0]]);
+  assert.ok((await index.payloadSpan([0]))[0].includes("\ufffd"));
+  // Integers are not bytes, and are refused rather than written out.
+  const ints = new MokujiBuilder({ ints: { valuesPerDoc: 1, scaleExponent: 0 } });
+  ints.addDocumentValues([7]);
+  ints.addPosting("a", 0, 1);
+  const numbers = await open(await ints.finish(encodeMetadata({ sources: [], tokenizerId: "identity" })));
+  await assert.rejects(numbers.payloadBytes([0]), /not opaque bytes/);
+});
+
+test("payloadAs: bytes gives every result's payload as stored, at the reads text costs", async () => {
+  const names = await fixture("names");
+  const enc = new TextEncoder();
+  // Each API asked twice of a fresh index, as text then as bytes: the bytes
+  // are the text's, and cost the same reads.
+  const both = async (ask, payloadsOf) => {
+    const text = await open(names);
+    const bytes = await open(names);
+    const asText = payloadsOf(await ask(text, {}));
+    const asBytes = payloadsOf(await ask(bytes, { payloadAs: "bytes" }));
+    assert.ok(asText.length > 0);
+    assert.ok(asBytes.every((b) => b instanceof Uint8Array));
+    assert.deepEqual(asBytes, asText.map((t) => enc.encode(t)));
+    assert.deepEqual(bytes.stats, text.stats);
+  };
+  await both((ix, o) => ix.search("Schwarzwald", o), (r) => r.results.map((x) => x.payload));
+  await both((ix, o) => ix.complete("bl", 10, o), (r) => r.payloads);
+  await both((ix, o) => ix.lookup("bl", 20, o), (r) => r.results.map((x) => x.payload));
+  await both((ix, o) => lookupPrefix(ix, "bl", 20, [], o), (r) => r.map((x) => x.payload));
+  const collected = (ask) =>
+    both(async (ix, o) => ask(MokujiCollection.of([ix]), o), (r) => r.payloads ?? r);
+  await collected((c, o) => c.search("Schwarzwald", 10, o));
+  await collected((c, o) => c.complete("bl", 10, o));
+  await collected((c, o) => c.candidates("bl", 10, o));
+  await collected((c, o) => c.payloads([{ segment: 0, doc: 0 }], o));
+  // Integers are refused, as payloadBytes refuses them; and what is neither
+  // text nor bytes is refused before anything is read.
+  const ints = new MokujiBuilder({ ints: { valuesPerDoc: 1, scaleExponent: 0 } });
+  ints.addDocumentValues([7]);
+  ints.addPosting("a", 0, 1);
+  const numbers = await open(await ints.finish(encodeMetadata({ sources: [], tokenizerId: "identity" })));
+  await assert.rejects(numbers.search("a", { payloadAs: "bytes" }), /not opaque bytes/);
+  const index = await open(names);
+  const before = index.stats.requests;
+  await assert.rejects(index.search("Schwarzwald", { payloadAs: "hex" }), TypeError);
+  await assert.rejects(MokujiCollection.of([index]).complete("bl", 10, { payloadAs: "hex" }), TypeError);
+  assert.equal(index.stats.requests, before);
 });
 
 test("a resident set of megabytes costs one read more", async () => {

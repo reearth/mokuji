@@ -232,11 +232,182 @@ def one_document_a_block(docs, above=sys.maxsize):
 
 class Reads(unittest.TestCase):
     def test_a_resident_set_that_fits_the_opening_read_costs_that_read_alone(self):
-        # 160 KB of payload offsets: past 64 KiB, within the 256 KiB every
-        # reader asks for first.
-        source = CountingSource(one_document_a_block(20_000))
+        # 12 KB of payload offsets, within the 16 KiB a reader asks for first of
+        # a file whose length it knows.
+        source = CountingSource(one_document_a_block(1_500))
         MokujiIndex.open(source)
         self.assertEqual(source.reads, 1)
+
+    def test_a_resident_set_past_the_opening_read_of_its_file_costs_one_read_more(self):
+        # 160 KB of payload offsets in a file of 290 KB: the opening read is a
+        # 256th of a file whose length is known, at least 16 KiB, so this is
+        # the rare file whose resident set is most of it.
+        source = CountingSource(one_document_a_block(20_000))
+        MokujiIndex.open(source)
+        self.assertEqual(source.reads, 2)
+
+    def test_a_length_the_caller_expects_sizes_the_opening_read_of_a_source_that_cannot_say_it(self):
+        # A file of 25 KB, from a source that does not say its length, as a
+        # URL cannot before it answers: read whole at first, or 16 KiB of it
+        # when the caller says how long to expect it to be, as a manifest does.
+        data = one_document_a_block(1_500)
+
+        class Unsized:
+            def read(self, offset, length):
+                return data[offset : offset + length]
+
+        unsized = MokujiIndex.open(Unsized())
+        expected = MokujiIndex.open(Unsized(), expected_length=len(data))
+        self.assertEqual((unsized.stats.requests, unsized.stats.bytes), (1, len(data)))
+        self.assertEqual((expected.stats.requests, expected.stats.bytes), (1, 16 * 1024))
+        # One shorter than a header is no length a file could have, and is
+        # ignored.
+        tiny = MokujiIndex.open(Unsized(), expected_length=10)
+        self.assertEqual((tiny.stats.requests, tiny.stats.bytes), (1, len(data)))
+
+    def test_a_collection_sizes_a_url_segments_opening_read_to_the_length_its_manifest_says(self):
+        data = one_document_a_block(1_500)
+        with _serve(data, honour_range=True) as url:
+            collection = MokujiCollection.open(_one_segment(data, len(data)), lambda path: url)
+            stats = collection.segments[0].stats
+            self.assertEqual((stats.requests, stats.bytes), (1, 16 * 1024))
+            self.assertEqual(collection.segments[0].file_length, len(data))
+            # The URL says its length in its answer, so a manifest that says
+            # another is caught all the same.
+            with self.assertRaisesRegex(MokujiError, "not the"):
+                MokujiCollection.open(_one_segment(data, len(data) - 1), lambda path: url)
+
+    def test_a_collection_checks_a_url_that_does_not_say_its_length_against_its_manifest(self):
+        # A file the opening read would take whole is asked for one byte more,
+        # so that one longer than the manifest says shows it.
+        data = one_document_a_block(50)
+        self.assertLess(len(data), 16 * 1024)
+        with _serve(data, honour_range=True, say_length=False) as url:
+            collection = MokujiCollection.open(_one_segment(data, len(data)), lambda path: url)
+            self.assertEqual(collection.segments[0].file_length, len(data))
+            with self.assertRaisesRegex(MokujiError, f"more than the {len(data) - 1} bytes"):
+                MokujiCollection.open(_one_segment(data, len(data) - 1), lambda path: url)
+
+    def test_a_collection_checks_a_source_that_cannot_say_its_length_against_its_manifest(self):
+        # Read whole, as without a manifest, so that a file longer than the
+        # manifest says reads short of what was asked and says its length.
+        data = one_document_a_block(1_500)
+
+        class Unsized:
+            def read(self, offset, length):
+                return data[offset : offset + length]
+
+        collection = MokujiCollection.open(_one_segment(data, len(data)), lambda path: Unsized())
+        stats = collection.segments[0].stats
+        self.assertEqual((stats.requests, stats.bytes), (1, len(data)))
+        with self.assertRaisesRegex(MokujiError, "not the"):
+            MokujiCollection.open(_one_segment(data, len(data) - 1), lambda path: Unsized())
+
+    def test_the_opening_read_is_a_256th_of_a_file_whose_length_is_known(self):
+        # A file of 8 MiB, the end of it zeros past its sections: the first
+        # read asks for 32 KiB of it, between the floor of 16 KiB and the cap
+        # of 256 KiB.
+        data = one_document_a_block(1_500)
+        data += bytes(8 * 1024 * 1024 - len(data))
+        asked = []
+
+        class Said:
+            size = len(data)
+
+            def read(self, offset, length):
+                asked.append(length)
+                return data[offset : offset + length]
+
+        MokujiIndex.open(Said())
+        self.assertEqual(asked[0], 32 * 1024)
+
+    def test_a_resident_dictionary_past_what_opening_read_costs_one_read_more(self):
+        # The 290 KB file again: opening reads its first 16 KiB and then the
+        # rest of its offsets, and the dictionary lies past both, after the
+        # postings.
+        data = one_document_a_block(20_000)
+        plain = CountingSource(data)
+        MokujiIndex.open(plain)
+        held = CountingSource(data)
+        MokujiIndex.open(held, resident_dictionary=True)
+        self.assertEqual(plain.reads, 2)
+        self.assertEqual(held.reads, 3)
+
+    def test_payload_bytes_is_opaque_payload_as_stored_where_payload_span_decodes_it_as_text(self):
+        # Bytes that are not UTF-8: text would turn them into replacement
+        # characters.
+        stored = [b"\xff\x00\xc3", b"\x80"]
+        builder = Builder(WriteOptions())
+        for data in stored:
+            builder.add_document(data)
+        for doc, term in enumerate(["a", "b"]):
+            builder.add_posting(term, doc, 1)
+        index = MokujiIndex.open(BytesSource(builder.finish(Meta(sources=[], tokenizer_id="identity").encode())))
+        self.assertEqual(index.payload_bytes([1, 0]), [stored[1], stored[0]])
+        self.assertIn("\ufffd", index.payload_span([0])[0])
+        # Integers are not bytes, and are refused rather than written out.
+        ints = Builder(WriteOptions(ints=(1, 0)))
+        ints.add_document_values([7])
+        ints.add_posting("a", 0, 1)
+        numbers = MokujiIndex.open(BytesSource(ints.finish(Meta(sources=[], tokenizer_id="identity").encode())))
+        with self.assertRaisesRegex(MokujiError, "not opaque bytes"):
+            numbers.payload_bytes([0])
+
+    def test_payload_as_bytes_gives_what_text_gives_as_stored_at_the_same_reads(self):
+        import json
+
+        from mokuji.query import lookup_prefix
+
+        def collection():
+            manifest = json.loads((FIXTURES / "collection.json").read_text())
+            sources = {s["path"]: fixture_source(s["path"].removesuffix(".mokuji")) for s in manifest["segments"]}
+            return MokujiCollection.open(manifest, sources.get)
+
+        def payloads_of(result):
+            if isinstance(result, list):
+                return [h if isinstance(h, (str, bytes)) else h.payload for h in result]
+            if hasattr(result, "results"):
+                return [r.payload for r in result.results]
+            return list(result.payloads) if hasattr(result, "payloads") else list(result)
+
+        hits = collection().complete("to").hits
+        asks = {
+            "search": (lambda: MokujiIndex.open(fixture_source("tiny")), lambda i, **k: i.search("tokyo", **k)),
+            "complete": (lambda: MokujiIndex.open(fixture_source("names")), lambda i, **k: i.complete("to", **k)),
+            "lookup": (lambda: MokujiIndex.open(fixture_source("names")), lambda i, **k: i.lookup("bl", **k)),
+            "lookup_prefix": (
+                lambda: MokujiIndex.open(fixture_source("names")),
+                lambda i, **k: lookup_prefix(i, i.normalize("bl"), 10, **k),
+            ),
+            "collection complete": (collection, lambda c, **k: c.complete("to", **k)),
+            "collection candidates": (collection, lambda c, **k: c.candidates("to", **k)),
+            "collection search": (collection, lambda c, **k: c.search("tokyo", **k)),
+            "collection payloads": (
+                collection,
+                lambda c, **k: c.payloads(hits, **k),
+            ),
+        }
+        for name, (open_, ask) in asks.items():
+            with self.subTest(name):
+                as_text, as_bytes = open_(), open_()
+                text = payloads_of(ask(as_text))
+                stored = payloads_of(ask(as_bytes, payload_as="bytes"))
+                self.assertTrue(text, name)
+                self.assertEqual(stored, [t.encode() for t in text])
+                self.assertEqual(as_bytes.stats.requests, as_text.stats.requests)
+                # Anything else is refused before a read.
+                before = as_bytes.stats.requests
+                with self.assertRaisesRegex(ValueError, 'payload_as is "text" or "bytes"'):
+                    ask(as_bytes, payload_as="utf-8")
+                self.assertEqual(as_bytes.stats.requests, before)
+        # Integers are not bytes, and are refused as payload_bytes refuses them.
+        ints = Builder(WriteOptions(ints=(1, 0)))
+        ints.add_document_values([7])
+        ints.add_posting("a", 0, 1)
+        numbers = MokujiIndex.open(BytesSource(ints.finish(Meta(sources=[], tokenizer_id="identity").encode())))
+        self.assertEqual(numbers.search("a").results[0].payload, "7")
+        with self.assertRaisesRegex(MokujiError, "not opaque bytes"):
+            numbers.search("a", payload_as="bytes")
 
     def test_a_resident_set_of_megabytes_costs_one_read_more(self):
         # 9.6 MB of payload offsets, read in one span after the opening read,
@@ -553,15 +724,25 @@ class Sources(unittest.TestCase):
             self.assertEqual({h.segment for h in both.hits}, {0, 1})
 
 
+def _one_segment(data, length):
+    """A manifest of one segment, `data`, said to be `length` bytes."""
+    return {
+        "mokuji_manifest": "0.1",
+        "generation": 1,
+        "segments": [{"path": "a.mokuji", "content_hash": "sha2-256:" + hashlib.sha256(data).hexdigest(), "length": length}],
+    }
+
+
 class _serve:
     """A local HTTP server for one file, honouring Range or not."""
 
-    def __init__(self, data, honour_range):
+    def __init__(self, data, honour_range, say_length=True):
         self.data = data
         self.honour_range = honour_range
+        self.say_length = say_length
 
     def __enter__(self):
-        data, honour = self.data, self.honour_range
+        data, honour, total = self.data, self.honour_range, len(self.data) if self.say_length else "*"
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
@@ -571,7 +752,7 @@ class _serve:
                     start, end = int(first), min(int(last), len(data) - 1)
                     body = data[start : end + 1]
                     self.send_response(206)
-                    self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
                 else:
                     body = data
                     self.send_response(200)

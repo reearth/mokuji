@@ -2,6 +2,7 @@
 // MokujiIndex: a prefix that falls back to the longest term a query begins
 // with, and the polygons holding a point, from a file of geohash coverings.
 import { MokujiError } from "./errors.js";
+import { payloadAsOf } from "./mokuji.js";
 const utf8 = new TextDecoder();
 /**
  * The terms that begin with `normalized`, as many as `limit` documents, or,
@@ -12,9 +13,11 @@ const utf8 = new TextDecoder();
  * town. Every prefix of every reading, from two characters to one fewer than
  * the reading, is looked up at once; prefixes of one string fall in one or
  * two dictionary blocks, read together. `normalized` and `readings` are
- * already normalized, as the file's tokenizer does (`index.normalize`).
+ * already normalized, as the file's tokenizer does (`index.normalize`). The
+ * payload is text unless `payloadAs` asks for bytes.
  */
-export async function lookupPrefix(index, normalized, limit = 20, readings = []) {
+export async function lookupPrefix(index, normalized, limit = 20, readings = [], options = {}) {
+    const as = payloadAsOf(options);
     // Nothing asked for, nothing read.
     if (limit <= 0)
         return [];
@@ -47,7 +50,7 @@ export async function lookupPrefix(index, normalized, limit = 20, readings = [])
             hits.push({ term, doc, match });
     });
     const shown = hits.slice(0, limit);
-    const payloads = await index.payloadSpan(shown.map((h) => h.doc));
+    const payloads = await index.payloadsAs(shown.map((h) => h.doc), as);
     return shown.map((h, i) => ({ ...h, payload: payloads[i] }));
 }
 // --- geohash coverings ---------------------------------------------------------

@@ -59,6 +59,13 @@ tiny.search("tokyo chuo", phrase=True)  # "tokyo chuo", not "chuo … tokyo"
 tiny.rank(["tokyo", "chuo"]).ranked     # [Scored(doc=1, score=1.04…)]
 ```
 
+`payload_span(docs)` is those documents' payload as text, the way a result
+carries it. `payload_bytes(docs)` is opaque payload as stored, for a file whose
+payload is binary, which text would mangle; a file of integer payload refuses
+it. `search`, `complete`, `lookup`, `lookup_prefix` and a collection's
+`search`, `complete`, `candidates` and `payloads` take `payload_as="bytes"` to
+give their payloads so, at the reads text costs.
+
 An attribute column the file does not carry raises `NoColumnError`, a
 `MokujiError` and, as before, a `ValueError`.
 
@@ -204,8 +211,9 @@ with MokujiIndex.open("postal.mokuji") as postal:
 ```
 
 A file already in memory is a `BytesSource`. `resident_dictionary=True` holds
-the whole term dictionary as stored, at one more read when opening, and then
-a term lookup costs no read at all (SPEC.md §4.2):
+the whole term dictionary as stored, at one more read when opening, or none
+where the opening read already reached it, and then a term lookup costs no
+read at all (SPEC.md §4.2):
 
 ```python
 index = MokujiIndex.open(BytesSource(data), resident_dictionary=True)
@@ -214,6 +222,16 @@ index = MokujiIndex.open(BytesSource(data), resident_dictionary=True)
 `resident_payload_offsets=True` does the same for a file whose payload offsets
 are in chunks (SPEC.md §5.5.1a): every chunk at one more read when opening,
 and then a query reads no chunk.
+
+Opening asks first for a 256th of the file, between 16 KiB and 256 KiB, where
+its length is known, and for 256 KiB where it is not, as for a URL before it
+answers. `expected_length` says how long the caller expects the file to be, as
+a manifest does, and sizes that first read to it; nothing else trusts it.
+`MokujiCollection.open` passes each segment's for a URL, which says its length
+in its first answer, so the manifest's length is checked all the same. A
+server that answers without the total (`bytes 0-99/*`) leaves only a short
+read to say it: a segment up to 16 KiB is asked for whole and a byte more, so
+a longer file is still caught, and a larger one is taken on trust.
 
 ### Reading from something else
 
