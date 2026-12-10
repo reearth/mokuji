@@ -5,6 +5,7 @@ import { MokujiIndex } from "../mokuji.js";
 import { geohash } from "../query.js";
 import { Lists, StateHeap, States, TermDocs, numbersOf } from "./states.js";
 import { prefetches } from "./graph.js";
+import { CellVertex, SearchStep } from "./graph.js";
 import { RoutingError, hierarchyParamsOf, metres, metresBetween, within } from "./profile.js";
 const isInts = (value) => Array.isArray(value) && value.every((x) => Number.isSafeInteger(x));
 function parseCell(index, params, doc, text) {
@@ -205,7 +206,7 @@ export class RoutingHierarchy {
     vertexIn(cell, i, q) {
         const vw = this.params.vertexWidth;
         const key = cell.k[i];
-        return { source: "hierarchy", key, keys: [key, ...(cell.up.get(i) ?? [])], level: this.graph.levelOf(Math.floor(key / this.graph.unit)), point: q, numbers: numbersOf(cell.p, i * vw, (i + 1) * vw), payload: cell.payload, place: i };
+        return new CellVertex("hierarchy", key, this.graph.levelOf(Math.floor(key / this.graph.unit)), i, cell.payload, cell.p, vw, cell.up, q);
     }
     /** The point of the vertex named `name`, in one of the cells `docs` (read). */
     pointIn(name, docs) {
@@ -469,7 +470,7 @@ export class RoutingHierarchy {
         // state, by an id: the key or name itself without rules.
         const rules = options.rules;
         // The step a rule is asked about, changed for each (Step).
-        const step = { from: undefined, to: 0, kind: "edge", cost: 0, numbers: [], index: -1, cell: {} };
+        const step = new SearchStep();
         // States as the network's search keeps them (states.ts): a key or name,
         // and with rules the application's state.
         const states = new States(!!rules);
@@ -478,8 +479,7 @@ export class RoutingHierarchy {
                 return graph.vertex(key);
             const cell = this.cells.get(where.get(key));
             const i = place(key);
-            const vw = this.params.vertexWidth;
-            return { source: "hierarchy", key, keys: [key, ...(cell.up.get(i) ?? [])], level: levelOfKey(key), point: hPoint(key), numbers: numbersOf(cell.p, i * vw, (i + 1) * vw), payload: cell.payload, place: i };
+            return new CellVertex("hierarchy", key, levelOfKey(key), i, cell.payload, cell.p, this.params.vertexWidth, cell.up);
         };
         const startState = rules?.start(vertexOf(start));
         const first = states.make(start, startState, rules ? rules.id(startState) : undefined);
@@ -555,13 +555,11 @@ export class RoutingHierarchy {
                 let ns;
                 if (rules) {
                     from ??= vertexOf(state);
-                    const numbers = m.e ? numbersOf(m.e, m.index, m.index + m.width) : [];
                     step.from = from;
                     step.to = m.next;
                     step.kind = m.kind;
                     step.cost = cost;
-                    step.numbers = numbers;
-                    step.index = m.index;
+                    step.set(m.e, m.index, m.width);
                     step.cell = m.cell ?? from.payload;
                     const r = rules.step(states.state(s), step);
                     if (!r)

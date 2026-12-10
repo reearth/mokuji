@@ -420,7 +420,7 @@ const rules = {
     return { state: step.from.key };
   },
 };
-const route = await graph.route(from, to, { rules, snapTo: (v) => v.source === "network" && (v.numbers[2] & 1) === 1 });
+const route = await graph.route(from, to, { rules, snapTo: (v) => v.source === "network" && (v.number(2) & 1) === 1 });
 ```
 
 `step` is asked before each step: an edge of the network, a change of level
@@ -433,7 +433,12 @@ with a cost no less than the step's own, since the search's bound assumes
 none is cheaper. A vertex is searched once in each state, by `id`, and the
 goal is reached in any. `snapTo` keeps an end off the vertices it refuses;
 a vertex's `numbers` are `n`'s in the network and `p`'s in a hierarchy,
-which differ, so it says which (`source`). A route gives the network's edges
+which differ, so it says which (`source`). A rule asked at every step
+reads the step's and the vertex's numbers one by one with `number(j)`, the
+same as `numbers[j]` without making the array. One `step` object is changed
+for each step: a rule keeps what its fields hold, never the object. The
+vertices and steps a search gives are read, not copied: their arrays are made
+when read, so a spread or `JSON.stringify` of one leaves them out. A route gives the network's edges
 it took, `edges`, each with its ends' `points` and its numbers past the
 profile's, which `writeGraph` and `writeHierarchy` write from an edge's
 `extra`. A rule that knows a vertex by one key and meets it by another asks

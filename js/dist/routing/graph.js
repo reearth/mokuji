@@ -5,6 +5,81 @@ import { MokujiIndex } from "../mokuji.js";
 import { cellsAround } from "../query.js";
 import { RoutingError, metres, metresBetween, paramsOf, within } from "./profile.js";
 import { Lists, StateHeap, States, TermDocs, numbersOf } from "./states.js";
+/** A Vertex of a cell read, whose arrays (`keys`, `numbers`, `point`) are
+ * made when first read: a search makes one for each state it expands with
+ * rules, which read few of them. Internal. */
+export class CellVertex {
+    source;
+    key;
+    level;
+    place;
+    payload;
+    table;
+    width;
+    up;
+    keysMade;
+    numbersMade;
+    pointMade;
+    constructor(source, key, level, place, payload, 
+    /** Its cell's `n` (or a hierarchy's `p`), of `width` numbers a vertex. */
+    table, width, 
+    /** Its cell's keys at the other levels, by place. */
+    up, point) {
+        this.source = source;
+        this.key = key;
+        this.level = level;
+        this.place = place;
+        this.payload = payload;
+        this.table = table;
+        this.width = width;
+        this.up = up;
+        this.pointMade = point;
+    }
+    get keys() {
+        if (!this.keysMade) {
+            const keys = [this.key];
+            for (let x = this.up.start(this.place), xe = this.up.end(this.place); x < xe; x++)
+                keys.push(this.up.at(x));
+            this.keysMade = keys;
+        }
+        return this.keysMade;
+    }
+    get numbers() {
+        return (this.numbersMade ??= numbersOf(this.table, this.place * this.width, (this.place + 1) * this.width));
+    }
+    get point() {
+        const i = this.place * this.width;
+        return (this.pointMade ??= [this.table[i] / 1e6, this.table[i + 1] / 1e6]);
+    }
+    number(j) {
+        // An integer in range only: `j` added to an offset, a string would join.
+        return Number.isInteger(j) && j >= 0 && j < this.width ? this.table[this.place * this.width + j] : undefined;
+    }
+}
+/** The Step a search asks its rules about, one a search, changed for each
+ * step; its numbers are read from the cell's `e` where they are. Internal. */
+export class SearchStep {
+    from = undefined;
+    to = 0;
+    kind = "edge";
+    cost = 0;
+    index = -1;
+    cell = {};
+    e = null;
+    width = 0;
+    /** The edge's numbers: `width` of `e` from `index`; none for `e` null. */
+    set(e, index, width) {
+        this.e = e;
+        this.index = index;
+        this.width = width;
+    }
+    get numbers() {
+        return this.e ? numbersOf(this.e, this.index, this.index + this.width) : [];
+    }
+    number(j) {
+        return this.e !== null && Number.isInteger(j) && j >= 0 && j < this.width ? this.e[this.index + j] : undefined;
+    }
+}
 /** Whether a search prefetches around a cell of `level`, as `prefetch` says. @internal */
 export const prefetches = (prefetch, level) => (Array.isArray(prefetch) ? prefetch.includes(level) : prefetch);
 const isInts = (value) => Array.isArray(value) && value.every((x) => Number.isSafeInteger(x));
@@ -136,17 +211,7 @@ export class RoutingGraph {
     vertex(key) {
         const cell = this.cells.get(Math.floor(key / this.unit));
         const place = key % this.unit;
-        const w = this.params.vertexWidth;
-        return {
-            source: "network",
-            key,
-            keys: [key, ...(cell.up.get(place) ?? [])],
-            level: cell.level,
-            point: this.point(key),
-            numbers: numbersOf(cell.n, place * w, (place + 1) * w),
-            payload: cell.payload,
-            place,
-        };
+        return new CellVertex("network", key, cell.level, place, cell.payload, cell.n, this.params.vertexWidth, cell.up);
     }
     /** The vertex of the cells read among `docs` nearest a point, and how far
      * it is; with `to`, the nearest of those it takes. */
@@ -232,7 +297,7 @@ export class RoutingGraph {
         // so that a long route fits in a Worker's memory.
         const rules = options.rules;
         // The step a rule is asked about, changed for each (Step).
-        const step = { from: undefined, to: 0, kind: "edge", cost: 0, numbers: [], index: -1, cell: {} };
+        const step = new SearchStep();
         const states = new States(!!rules);
         const startState = rules?.start(this.vertex(a.key));
         const start = states.make(a.key, startState, rules ? rules.id(startState) : undefined);
@@ -295,13 +360,11 @@ export class RoutingGraph {
                 let ns;
                 if (rules) {
                     from ??= this.vertex(key);
-                    const numbers = m.index < 0 ? [] : numbersOf(cell.e, m.index, m.index + ew);
                     step.from = from;
                     step.to = m.next;
                     step.kind = m.kind;
                     step.cost = cost;
-                    step.numbers = numbers;
-                    step.index = m.index;
+                    step.set(m.index < 0 ? null : cell.e, m.index, ew);
                     step.cell = cell.payload;
                     const r = rules.step(states.state(s), step);
                     if (!r)

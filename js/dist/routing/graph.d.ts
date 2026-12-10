@@ -31,10 +31,40 @@ export interface Vertex {
     /** Its numbers in its cell: in the network, `n`'s; in a hierarchy, `p`'s,
      * whose layout is not `n`'s. The application's come after the profile's. */
     numbers: number[];
+    /** `numbers[j]`, without the array: a rule asked at every step reads one
+     * or two. */
+    number(j: number): number;
     /** Its cell's payload, the application's keys included. Read only. */
     payload: Readonly<Record<string, unknown>>;
     /** Its place in its cell. */
     place: number;
+}
+/** A Vertex of a cell read, whose arrays (`keys`, `numbers`, `point`) are
+ * made when first read: a search makes one for each state it expands with
+ * rules, which read few of them. Internal. */
+export declare class CellVertex implements Vertex {
+    readonly source: "network" | "hierarchy";
+    readonly key: number;
+    readonly level: number;
+    readonly place: number;
+    readonly payload: Readonly<Record<string, unknown>>;
+    /** Its cell's `n` (or a hierarchy's `p`), of `width` numbers a vertex. */
+    private readonly table;
+    private readonly width;
+    /** Its cell's keys at the other levels, by place. */
+    private readonly up;
+    private keysMade?;
+    private numbersMade?;
+    private pointMade?;
+    constructor(source: "network" | "hierarchy", key: number, level: number, place: number, payload: Readonly<Record<string, unknown>>, 
+    /** Its cell's `n` (or a hierarchy's `p`), of `width` numbers a vertex. */
+    table: Float64Array, width: number, 
+    /** Its cell's keys at the other levels, by place. */
+    up: Lists, point?: LonLat);
+    get keys(): number[];
+    get numbers(): number[];
+    get point(): LonLat;
+    number(j: number): number;
 }
 /** A step a search is about to take. A search asks about each step with one
  * object it changes for the next: a rule may keep what its fields hold
@@ -50,12 +80,30 @@ export interface Step {
     /** The edge's numbers in its cell's `e`, the application's after the
      * profile's; empty for a change of level. */
     numbers: number[];
+    /** `numbers[j]`, without the array: a rule asked at every step reads a few. */
+    number(j: number): number;
     /** Where the edge's numbers start in its cell's `e`; -1 for a change of level. */
     index: number;
     /** The application's keys in the payload of the cell the edge is in:
      * `from`'s, but for a hierarchy's edge down, which is kept with the vertex
      * it goes to. */
     cell: Readonly<Record<string, unknown>>;
+}
+/** The Step a search asks its rules about, one a search, changed for each
+ * step; its numbers are read from the cell's `e` where they are. Internal. */
+export declare class SearchStep implements Step {
+    from: Vertex;
+    to: number;
+    kind: Step["kind"];
+    cost: number;
+    index: number;
+    cell: Readonly<Record<string, unknown>>;
+    private e;
+    private width;
+    /** The edge's numbers: `width` of `e` from `index`; none for `e` null. */
+    set(e: Float64Array | null, index: number, width: number): void;
+    get numbers(): number[];
+    number(j: number): number;
 }
 /** Rules an application adds to a search, such as turns a car may not
  * make: a state of its own, carried along the route and asked at each step.

@@ -39,10 +39,56 @@ export interface Vertex {
   /** Its numbers in its cell: in the network, `n`'s; in a hierarchy, `p`'s,
    * whose layout is not `n`'s. The application's come after the profile's. */
   numbers: number[];
+  /** `numbers[j]`, without the array: a rule asked at every step reads one
+   * or two. */
+  number(j: number): number;
   /** Its cell's payload, the application's keys included. Read only. */
   payload: Readonly<Record<string, unknown>>;
   /** Its place in its cell. */
   place: number;
+}
+
+/** A Vertex of a cell read, whose arrays (`keys`, `numbers`, `point`) are
+ * made when first read: a search makes one for each state it expands with
+ * rules, which read few of them. Internal. */
+export class CellVertex implements Vertex {
+  private keysMade?: number[];
+  private numbersMade?: number[];
+  private pointMade?: LonLat;
+  constructor(
+    readonly source: "network" | "hierarchy",
+    readonly key: number,
+    readonly level: number,
+    readonly place: number,
+    readonly payload: Readonly<Record<string, unknown>>,
+    /** Its cell's `n` (or a hierarchy's `p`), of `width` numbers a vertex. */
+    private readonly table: Float64Array,
+    private readonly width: number,
+    /** Its cell's keys at the other levels, by place. */
+    private readonly up: Lists,
+    point?: LonLat,
+  ) {
+    this.pointMade = point;
+  }
+  get keys(): number[] {
+    if (!this.keysMade) {
+      const keys = [this.key];
+      for (let x = this.up.start(this.place), xe = this.up.end(this.place); x < xe; x++) keys.push(this.up.at(x));
+      this.keysMade = keys;
+    }
+    return this.keysMade;
+  }
+  get numbers(): number[] {
+    return (this.numbersMade ??= numbersOf(this.table, this.place * this.width, (this.place + 1) * this.width));
+  }
+  get point(): LonLat {
+    const i = this.place * this.width;
+    return (this.pointMade ??= [this.table[i]! / 1e6, this.table[i + 1]! / 1e6]);
+  }
+  number(j: number): number {
+    // An integer in range only: `j` added to an offset, a string would join.
+    return Number.isInteger(j) && j >= 0 && j < this.width ? this.table[this.place * this.width + j]! : (undefined as unknown as number);
+  }
 }
 
 /** A step a search is about to take. A search asks about each step with one
@@ -59,12 +105,39 @@ export interface Step {
   /** The edge's numbers in its cell's `e`, the application's after the
    * profile's; empty for a change of level. */
   numbers: number[];
+  /** `numbers[j]`, without the array: a rule asked at every step reads a few. */
+  number(j: number): number;
   /** Where the edge's numbers start in its cell's `e`; -1 for a change of level. */
   index: number;
   /** The application's keys in the payload of the cell the edge is in:
    * `from`'s, but for a hierarchy's edge down, which is kept with the vertex
    * it goes to. */
   cell: Readonly<Record<string, unknown>>;
+}
+
+/** The Step a search asks its rules about, one a search, changed for each
+ * step; its numbers are read from the cell's `e` where they are. Internal. */
+export class SearchStep implements Step {
+  from = undefined as unknown as Vertex;
+  to = 0;
+  kind: Step["kind"] = "edge";
+  cost = 0;
+  index = -1;
+  cell: Readonly<Record<string, unknown>> = {};
+  private e: Float64Array | null = null;
+  private width = 0;
+  /** The edge's numbers: `width` of `e` from `index`; none for `e` null. */
+  set(e: Float64Array | null, index: number, width: number): void {
+    this.e = e;
+    this.index = index;
+    this.width = width;
+  }
+  get numbers(): number[] {
+    return this.e ? numbersOf(this.e, this.index, this.index + this.width) : [];
+  }
+  number(j: number): number {
+    return this.e !== null && Number.isInteger(j) && j >= 0 && j < this.width ? this.e[this.index + j]! : (undefined as unknown as number);
+  }
 }
 
 /** Rules an application adds to a search, such as turns a car may not
@@ -276,17 +349,7 @@ export class RoutingGraph {
   vertex(key: number): Vertex {
     const cell = this.cells.get(Math.floor(key / this.unit))!;
     const place = key % this.unit;
-    const w = this.params.vertexWidth;
-    return {
-      source: "network",
-      key,
-      keys: [key, ...(cell.up.get(place) ?? [])],
-      level: cell.level,
-      point: this.point(key),
-      numbers: numbersOf(cell.n, place * w, (place + 1) * w),
-      payload: cell.payload,
-      place,
-    };
+    return new CellVertex("network", key, cell.level, place, cell.payload, cell.n, this.params.vertexWidth, cell.up);
   }
 
   /** The vertex of the cells read among `docs` nearest a point, and how far
@@ -372,7 +435,7 @@ export class RoutingGraph {
     // so that a long route fits in a Worker's memory.
     const rules = options.rules;
     // The step a rule is asked about, changed for each (Step).
-    const step: Step = { from: undefined as unknown as Vertex, to: 0, kind: "edge", cost: 0, numbers: [], index: -1, cell: {} };
+    const step = new SearchStep();
     const states = new States(!!rules);
     const startState = rules?.start(this.vertex(a.key));
     const start = states.make(a.key, startState, rules ? rules.id(startState) : undefined);
@@ -435,13 +498,11 @@ export class RoutingGraph {
         let ns: number;
         if (rules) {
           from ??= this.vertex(key);
-          const numbers = m.index < 0 ? [] : numbersOf(cell.e, m.index, m.index + ew);
           step.from = from;
           step.to = m.next;
           step.kind = m.kind;
           step.cost = cost;
-          step.numbers = numbers;
-          step.index = m.index;
+          step.set(m.index < 0 ? null : cell.e, m.index, ew);
           step.cell = cell.payload;
           const r = rules.step(states.state(s), step);
           if (!r) continue;

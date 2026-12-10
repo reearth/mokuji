@@ -684,6 +684,44 @@ test("a hierarchy over weights finds the route cheapest by them, with rules weig
   await assert.rejects(writeHierarchy(input, file, { weigh: (e) => e.cost + 0.5 }), /no less than its cost/);
 });
 
+test("a rule reads a step's and a vertex's numbers one by one as in their arrays, over the network and through a hierarchy", async () => {
+  const { points, edges, at } = grid(10);
+  const named = edges.map((e, i) => ({ ...e, extra: [i, i * 2] }));
+  const input = { points, edges: named, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE, vertexExtra: points.map((_, i) => [i]) };
+  const file = await writeGraph(input);
+  const ch = await writeHierarchy(input, file, { levels: 1, core: 8 });
+  const seen = { steps: 0, kinds: new Set(), sources: new Set() };
+  const rules = {
+    start: () => 0,
+    id: () => 0,
+    step: (state, step) => {
+      seen.steps++;
+      seen.kinds.add(step.kind);
+      seen.sources.add(step.from.source);
+      const n = step.numbers;
+      for (let j = 0; j < n.length; j++) assert.equal(step.number(j), n[j]);
+      assert.equal(step.number(n.length), undefined);
+      assert.equal(step.number(-1), undefined);
+      assert.equal(step.number("1"), undefined);
+      const v = step.from.numbers;
+      for (let j = 0; j < v.length; j++) assert.equal(step.from.number(j), v[j]);
+      assert.equal(step.from.number(v.length), undefined);
+      // Made when read, once: the same arrays read again.
+      assert.equal(step.from.keys, step.from.keys);
+      assert.equal(step.from.keys[0], step.from.key);
+      assert.deepEqual(step.from.point, [step.from.number(0) / 1e6, step.from.number(1) / 1e6]);
+      return { state };
+    },
+  };
+  const graph = await open(file);
+  await graph.route(points[at(1, 1)], points[at(8, 8)], { rules });
+  const hierarchy = await RoutingHierarchy.open(new Blob([ch]), await open(file));
+  await hierarchy.route(points[at(1, 1)], points[at(8, 8)], { rules, radius: [Infinity, 100_000, 100_000] });
+  assert.ok(seen.steps > 0);
+  assert.deepEqual([...seen.sources].sort(), ["hierarchy", "network"]);
+  for (const kind of ["edge", "level", "up", "down"]) assert.ok(seen.kinds.has(kind), kind);
+});
+
 test("snapTo keeps an end off a vertex over a hierarchy that snaps in its own cells", async () => {
   const { points, edges, at } = grid(10);
   const input = { points, edges, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE };
