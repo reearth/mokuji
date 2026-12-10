@@ -6,14 +6,15 @@ The query is three steps, and only the middle one touches the file:
 1. Find the `nprobe` nearest cluster centres. This is arithmetic over a resident
    table, not a read.
 2. Look those clusters up as terms. That is `2k + m` of `SPEC.md` §4 with k set
-   by nprobe.
+   by nprobe. With `--by-document`, read them by document ID instead, a read a
+   cluster, since the cluster sizes say where each one's documents are.
 3. Rerank what came back by asymmetric distance against the quantized codes,
    which is a table lookup per code rather than a distance over the vector.
 
 Recall is measured against the ground truth SIFT ships, so the numbers are
 comparable to what any other index reports on the same data.
 
-    python3 search.py --index vec.mokuji --nprobe 8 --queries 200
+    python3 search.py --index vec.mokuji --nprobe 8 --align 1024 --queries 200
 """
 
 import argparse
@@ -51,6 +52,19 @@ def quantizer(mokuji, index, section, clusters, dim, m):
     books = np.frombuffer(blob[at : at + m * 256 * (dim // m) * 4], dtype=np.float32)
     sizes = np.frombuffer(blob[at + books.nbytes :], dtype=np.int32)
     return centroids, books.reshape(m, 256, -1), sizes
+
+
+def attrs_of(mokuji, index):
+    """The build parameters the file records with `--meta`, as text."""
+    table = subprocess.run(
+        [mokuji, "info", str(index)], capture_output=True, text=True, check=True
+    ).stdout
+    out = {}
+    for line in table.splitlines():
+        if line.startswith("attr"):
+            key, _, value = line[len("attr") :].strip().partition(" = ")
+            out[key] = value
+    return out
 
 
 def probe(mokuji, index, clusters, width, limit):
@@ -91,6 +105,36 @@ def probe(mokuji, index, clusters, width, limit):
     )
 
 
+def probe_by_document(index, clusters, bounds, sizes):
+    """Every document in the named clusters, read by document ID.
+
+    The quantizer section already says where each cluster's documents are, so
+    the dictionary and the postings say nothing a reader does not know. Read
+    by document ID (`SPEC.md` §4), a cluster costs the blocks it fills and no
+    lookup, and with clusters aligned to blocks, one request each. No read
+    waits on another, so they are one round on a network.
+    """
+    docs = []
+    for c in clusters:
+        docs.extend(range(bounds[c], bounds[c] + int(sizes[c])))
+    index.reset_stats()
+    ids = []
+    codes = []
+    for payload in index.payload_span(docs):
+        original, _, code = payload.partition("|")
+        ids.append(int(original))
+        codes.append(base64.urlsafe_b64decode(code + "=="))
+    return (
+        np.array(docs),
+        np.array(ids),
+        # Probed clusters that are all empty would fail to reshape, as in
+        # `probe`; k-means here leaves no cluster empty, so it is not handled.
+        np.frombuffer(b"".join(codes), dtype=np.uint8).reshape(len(docs), -1),
+        index.stats.requests,
+        index.stats.bytes,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--index", default="vec.mokuji")
@@ -104,7 +148,25 @@ def main():
     parser.add_argument("--queries", type=int, default=200)
     parser.add_argument("--k", type=int, default=10)
     parser.add_argument("--mokuji", default="mokuji")
+    parser.add_argument(
+        "--by-document",
+        action="store_true",
+        help="read clusters by document ID with the Python reader, not as terms",
+    )
     args = parser.parse_args()
+    index = None
+    if args.by_document:
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "python"))
+        from mokuji import MokujiIndex
+
+        index = MokujiIndex.open(args.index)
+
+    # The layout the file was built with is recorded in it; a flag that says
+    # otherwise would read padding as vectors, or split clusters wrongly.
+    recorded = attrs_of(args.mokuji, args.index)
+    for key, flag in (("align", args.align), ("clusters", args.clusters), ("code-bytes", args.code_bytes)):
+        if key in recorded and int(recorded[key]) != flag:
+            raise SystemExit(f"{args.index} records {key}={recorded[key]}, not {flag}")
 
     m = args.code_bytes
     centroids, books, sizes = quantizer(
@@ -142,9 +204,14 @@ def main():
         total_candidates = total_reads = total_bytes = 0
         for q, want in zip(queries, truth[:, : args.k]):
             order = np.argsort(((centroids - q) ** 2).sum(1))[:nprobe]
-            docs, ids, codes, reads, read_bytes = probe(
-                args.mokuji, args.index, sorted(order), width, 4_000_000
-            )
+            if index is not None:
+                docs, ids, codes, reads, read_bytes = probe_by_document(
+                    index, sorted(order), bounds, sizes
+                )
+            else:
+                docs, ids, codes, reads, read_bytes = probe(
+                    args.mokuji, args.index, sorted(order), width, 4_000_000
+                )
             total_candidates += len(docs)
             total_reads += reads
             total_bytes += read_bytes

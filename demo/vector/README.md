@@ -24,7 +24,8 @@ mokuji build vec.tsv vec.mokuji --tokenizer space-split \
     --section 0x8000=quantizer.bin \
     --meta index=ivf-pq --meta clusters=1024 --meta code-bytes=16 --meta align=1024
 
-python3 search.py --index vec.mokuji --nprobe 8
+python3 search.py --index vec.mokuji --nprobe 8 --align 1024
+python3 search.py --index vec.mokuji --nprobe 8 --align 1024 --by-document
 ```
 
 | | |
@@ -34,22 +35,24 @@ python3 search.py --index vec.mokuji --nprobe 8
 | Index | **21.8 MB**, quantizer included |
 | Clusters | 1,024 — terms |
 | Code | 16 bytes per vector |
-| A query | **21 range reads, 190 KB** |
+| A query | **8 range reads, 183 KB**, read by document ID; 17 reads, 190 KB, looked up as terms |
 
 ## Recall
 
 Measured against the ground truth SIFT ships, so the numbers mean the same thing
 they mean anywhere else. `1-recall@10` is whether the true nearest neighbour came
-back at all; `10-recall@10` is how much of the true top ten did.
+back at all; `10-recall@10` is how much of the true top ten did. The clusters
+are read two ways, as terms and by document ID (see below); both return the same
+candidates, so recall is the same.
 
-| nprobe | 1-recall@10 | 10-recall@10 | Candidates | Reads | KB |
-|---|---|---|---|---|---|
-| 1 | 0.490 | 0.330 | 1,144 | 3.6 | 28 |
-| 2 | 0.605 | 0.410 | 2,315 | 6.2 | 52 |
-| 4 | 0.760 | 0.481 | 4,596 | 11.2 | 99 |
-| **8** | **0.885** | **0.539** | **9,051** | **21.4** | **190** |
-| 16 | 0.920 | 0.555 | 17,673 | 41.4 | 368 |
-| 32 | 0.925 | 0.564 | 34,376 | 80.6 | 713 |
+| nprobe | 1-recall@10 | 10-recall@10 | Candidates | As terms: reads | KB | By document: reads | KB |
+|---|---|---|---|---|---|---|---|
+| 1 | 0.490 | 0.330 | 1,144 | 3.0 | 28 | 1.0 | 23 |
+| 2 | 0.605 | 0.410 | 2,315 | 5.0 | 52 | 2.0 | 47 |
+| 4 | 0.760 | 0.481 | 4,596 | 9.0 | 99 | 4.0 | 93 |
+| **8** | **0.885** | **0.539** | **9,051** | **16.9** | **190** | **8.0** | **183** |
+| 16 | 0.920 | 0.555 | 17,673 | 32.8 | 368 | 15.8 | 358 |
+| 32 | 0.925 | 0.564 | 34,376 | 64.1 | 713 | 31.1 | 699 |
 
 Recall is bounded twice over, and it is worth knowing which bound is binding.
 The clusters are the first: at nprobe 8, 85.1% of the true ten are in a probed
@@ -61,14 +64,28 @@ Which is a knob, and it costs bytes rather than reads:
 
 | Code | Index | 1-recall@10 | 10-recall@10 | Reads | KB |
 |---|---|---|---|---|---|
-| 8 bytes | 13.6 MB | 0.620 | 0.353 | 21.4 | 118 |
-| 16 bytes | 21.8 MB | 0.885 | 0.539 | 21.4 | 190 |
-| 32 bytes | 37.8 MB | 0.915 | 0.656 | 21.4 | 331 |
+| 8 bytes | 13.6 MB | 0.620 | 0.353 | 8.0 | 111 |
+| 16 bytes | 21.8 MB | 0.885 | 0.539 | 8.0 | 183 |
+| 32 bytes | 37.8 MB | 0.915 | 0.656 | 8.0 | 324 |
 
 The read count does not move. A longer code changes what a block holds, not how
 many blocks a query touches.
 
+Reads are by document ID at nprobe 8, here and below.
+
 ## What this demonstrates
+
+**A cluster is one read, without the dictionary.** Looked up as terms, a
+cluster costs its term's dictionary block, its postings and its payload. But a
+cluster's documents are consecutive, so the cluster sizes in the quantizer
+section (below), with the padding rule of `--align`, say where each one
+starts. `--by-document` goes from cluster to document range and reads the
+payload by document ID (`SPEC.md` §4), with no dictionary or postings read on
+the way: 8 reads instead of 17, and the same candidates. No read waits on
+another, so a reader that sends them together waits one round trip for all 8;
+the Python reader used here sends them one after another, so that is not
+measured. The reader has to know the layout for this, which the format does
+not say; see Where it stops.
 
 **Padding is free, and it halves the bytes.** A cluster's documents are
 consecutive, but a cluster does not start on a payload block boundary, so its
@@ -78,26 +95,30 @@ so that every cluster starts on a boundary.
 
 | | Reads | KB fetched | File |
 |---|---|---|---|
-| Unaligned | 25.7 | 356 | 21,198,443 |
-| Aligned | 21.4 | 190 | 21,174,665 |
+| Unaligned | 7.9 | 349 | 21,858,023 |
+| Aligned | 8.0 | 183 | 21,834,278 |
 
 Bytes fetched nearly halve, and **the file gets smaller**. A document with no
 text has no terms and is never a candidate; its payload is empty, which is one
 varint that deflates to nothing. 44% more documents cost 24 KB less than the
 block misalignment did.
 
-**Block size is the reads-versus-bytes dial, and it is set by the cluster size.**
+**Block size trades the bytes a query fetches against what the file holds.**
+Neighbouring blocks are one range of the file, and the readers fetch them in
+one request, so a cluster is one read whatever the block size. What the size
+changes is how much of the blocks at a cluster's edges is fetched for nothing,
+and how many offsets a reader holds (§5.5.1, 8 bytes a block). Unaligned:
 
-| Documents per payload block | Reads | KB |
-|---|---|---|
-| 64 | 162.8 | 213 |
-| 256 | 53.4 | 240 |
-| 1,024 | 26.1 | 363 |
-| 2,048 | 21.6 | 532 |
+| Documents per payload block | Reads | KB | File | Offsets held |
+|---|---|---|---|---|
+| 64 | 8.0 | 199 | 22,560,834 | 125 KB |
+| 256 | 8.0 | 227 | 22,007,443 | 31 KB |
+| 1,024 | 7.9 | 349 | 21,858,023 | 8 KB |
+| 2,048 | 7.8 | 509 | 21,831,982 | 4 KB |
 
-The default of 64 is right for a document index, where a query returns ten
-things. Here a query returns nine thousand, and the block wants to be the size of
-a cluster.
+Small blocks come close to alignment's bytes without padding, and cost a
+larger file and 117 KB more held at open. Alignment gets both: blocks the size
+of a cluster, and nothing fetched for nothing.
 
 **The quantizer rides in the file.** Centroids, codebooks and cluster sizes are
 659 KB that a reader needs before it can ask anything, and the format has no
@@ -126,12 +147,14 @@ argument that kept a monolithic FST out of the term dictionary (`SPEC.md`
 Appendix A). IVF fits because probing is a fixed number of independent lookups
 and a graph walk is not.
 
-**The postings are doing very little work.** Every cluster's postings list is a
-run of consecutive document IDs, which two numbers would state. A reader that
-already holds the cluster sizes — this one does, they are in the quantizer
-section — could skip the postings entirely and go from cluster to document range,
-saving 8 of the 21 reads. The generality costs something here; in the demos where
-a term names scattered documents it is the whole point.
+**Reading by document ID rests on an agreement the format does not make.**
+That the quantizer section holds centroids, codebooks and sizes in that order,
+and that clusters are laid out in order and padded to `align`, is this demo's
+convention: `search.py` reads the section, takes the layout from its flags,
+and checks them against what the build recorded in `attrs`. Another reader
+of the same file cannot know it. Read as terms, the file needs no such
+agreement, at twice the reads. Writing the agreement down, once, for every
+IVF file, is what would let a general reader take the shorter way.
 
 **Nothing here is a benchmark of the algorithm.** k-means with twelve iterations
 and a textbook PQ are what these numbers were measured on. FAISS would train

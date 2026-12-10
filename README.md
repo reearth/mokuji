@@ -199,7 +199,8 @@ address 94% of the time.
 vectors and the cluster is a term, the vectors in it are its postings, and the
 quantized code is the payload — which is IVF, the structure a vector database
 runs. SIFT1M in **21.8 MB** against 512 MB raw, and a nearest-neighbour query in
-**21 range reads**.
+**8 range reads**, when the reader goes from cluster to documents without the
+dictionary.
 
 [demo/reverse](demo/reverse) takes that further and goes the other way round the
 map. A geohash cell is a string whose prefixes are the cells containing it, so
