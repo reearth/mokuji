@@ -334,8 +334,9 @@ the cell the search is stepping from (`prefetch: false` to read only what the
 edges reach). Cells read stay read, for the next route.
 
 By default every level is followed everywhere, and the route is the cheapest
-there is. `radius[level]` gives how far, in metres, from the vertex either end
-was snapped to that level's edges are followed; level 0 is followed
+there is. `radius[level]` gives how far, in metres, from either end (the
+point asked for, or the vertex it was snapped to) that level's edges are
+followed; level 0 is followed
 everywhere, whatever `radius[0]` says. `[Infinity, 10000, 3000]` keeps a long
 drive to main roads between the streets at its ends, and reads far fewer
 cells, at the price of a route that may cost a little more. `maxCells` gives

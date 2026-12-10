@@ -5,6 +5,8 @@ import { MokujiIndex } from "../mokuji.js";
 import { cellsAround } from "../query.js";
 import { RoutingError, metres, paramsOf } from "./profile.js";
 import { Lists, StateHeap, States } from "./states.js";
+/** Whether a search prefetches around a cell of `level`, as `prefetch` says. @internal */
+export const prefetches = (prefetch, level) => (Array.isArray(prefetch) ? prefetch.includes(level) : prefetch);
 const isInts = (value) => Array.isArray(value) && value.every((x) => Number.isSafeInteger(x));
 /** A road network in a graph-cells file, and the cells of it read so far. */
 export class RoutingGraph {
@@ -203,12 +205,14 @@ export class RoutingGraph {
         const goal = this.point(b.key);
         const perMetre = (this.params.costPerKm ?? 0) / 1000;
         const bound = (p) => metres(p, goal) * perMetre;
-        // Measured from the vertices the ends were snapped to, so that an end
-        // further than a radius from its road still starts on it.
-        const ends = [this.point(a.key), goal];
+        // Measured from the points asked for, and from the vertices they were
+        // snapped to, so that an end further than a radius from its road still
+        // starts on it, and cells chosen by a radius about the points (as an
+        // application reads ahead) are followed as far as it says.
+        const ends = [from, this.point(a.key), to, goal];
         const near = (p, level) => {
             const r = level === 0 ? Infinity : (radius[level] ?? Infinity);
-            return r === Infinity || Math.min(metres(p, ends[0]), metres(p, ends[1])) <= r;
+            return r === Infinity || ends.some((q) => metres(p, q) <= r);
         };
         // The goal is reached at any of its keys.
         const goalCell = this.cells.get(Math.floor(b.key / this.unit));
@@ -284,7 +288,7 @@ export class RoutingGraph {
             }
             if (!steps.length)
                 continue;
-            await this.load(steps.map((m) => Math.floor(m.next / this.unit)), prefetch ? cell.r : []);
+            await this.load(steps.map((m) => Math.floor(m.next / this.unit)), prefetches(prefetch, cell.level) ? cell.r : []);
             if (this.cells.size - before > maxCells) {
                 reason = `gave up after ${maxCells} cells`;
                 break;
@@ -323,7 +327,7 @@ export class RoutingGraph {
             if (d >= 0) {
                 const c = this.cells.get(d);
                 const j = states.prevIndex[x];
-                edges.push({ from: d * this.unit + c.e[j], to: k, level: c.level, extra: Array.from(c.e.subarray(j + 3, j + ew)) });
+                edges.push({ from: d * this.unit + c.e[j], to: k, level: c.level, cost: c.e[j + 2], extra: Array.from(c.e.subarray(j + 3, j + ew)) });
             }
             if (keys[keys.length - 1] !== k)
                 keys.push(k);

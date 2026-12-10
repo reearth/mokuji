@@ -526,6 +526,7 @@ test("rules keep a route off the turns they forbid, as a search over their state
     if (expected !== cheapest(points, named, a, b)) differs++;
     // The edges taken, each the network's own, adding up to the cost.
     assert.equal(route.edges.reduce((sum, e) => sum + named[e.extra[0]].cost, 0), route.cost);
+    assert.deepEqual(route.edges.map((e) => e.cost), route.edges.map((e) => named[e.extra[0]].cost));
     for (const e of route.edges) {
       const edge = named[e.extra[0]];
       assert.deepEqual([byKey.get(e.from), byKey.get(e.to), e.level], [edge.from, edge.to, edge.level]);
@@ -690,4 +691,18 @@ test("the search's typed-array maps, states, queue and lists hold what a Map, ob
   const zero = new KeyMap();
   zero.set(0, 0);
   assert.deepEqual([zero.get(0), zero.get(1)], [0, -1]);
+});
+
+test("prefetch may name the levels whose cells it reads around, and finds the same route", async () => {
+  const { points, edges, at } = grid(12);
+  const file = await writeGraph({ points, edges, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE });
+  const runs = [];
+  for (const prefetch of [true, [0], false]) {
+    const graph = await open(file);
+    const route = await graph.route(points[at(0, 0)], points[at(11, 11)], { prefetch });
+    runs.push([route.cost, graph.cells.size]);
+  }
+  assert.equal(new Set(runs.map((r) => r[0])).size, 1);
+  // Around level 0's cells only, no more than around every level's, and no fewer than around none.
+  assert.ok(runs[1][1] <= runs[0][1] && runs[1][1] >= runs[2][1]);
 });

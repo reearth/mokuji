@@ -4,6 +4,7 @@
 import { MokujiIndex } from "../mokuji.js";
 import { geohash } from "../query.js";
 import { Lists, StateHeap, States } from "./states.js";
+import { prefetches } from "./graph.js";
 import { RoutingError, hierarchyParamsOf, metres } from "./profile.js";
 const isInts = (value) => Array.isArray(value) && value.every((x) => Number.isSafeInteger(x));
 /** Contraction hierarchies over a network's upper levels, in a graph-ch file
@@ -326,30 +327,33 @@ export class RoutingHierarchy {
             return upper(key) && name !== null ? enter(name, endPoint(key)) : key;
         };
         const pointOf = (state) => (upper(state) ? hPoint(state) : graph.point(state));
-        const ends = [endPoint(a.key), endPoint(b.key)];
+        // From the points asked for and the vertices they were snapped to, as
+        // the network's search measures.
+        const [endA, endB] = [endPoint(a.key), endPoint(b.key)];
+        const ends = [from, endA, to, endB];
         const near = (p, level) => {
             const r = level === 0 ? Infinity : (radius[level] ?? Infinity);
-            return r === Infinity || Math.min(metres(p, ends[0]), metres(p, ends[1])) <= r;
+            return r === Infinity || ends.some((q) => metres(p, q) <= r);
         };
         // The vertices a search may come down into: those within reach of an end,
         // where it may leave the upper levels, and those it reaches them from going
         // down, found by climbing from them. The cells covering the ends come in
         // one round with the core, and hold the ends' own vertices.
         // With no levels below the hierarchy, the ends' own names are the seeds.
-        const [nearFrom, nearTo] = alone ? [[], []] : await Promise.all([this.cover(ends[0], reach), this.cover(ends[1], reach)]);
-        await this.load([this.core, ...nearFrom, ...nearTo]);
+        const covered = alone ? [] : [...new Set((await Promise.all(ends.map((q) => this.cover(q, reach)))).flat())];
+        await this.load([this.core, ...covered]);
         const start = await stateOf(a.key);
         const goalKeys = keysOf(b.key);
         const goalName = nameOf(goalKeys);
         const goals = new Set(goalKeys.filter((k) => !upper(k)));
         if (goalName !== null)
-            goals.add(await enter(goalName, ends[1]));
+            goals.add(await enter(goalName, endB));
         const seeds = new Set();
-        for (const doc of [this.core, ...nearFrom, ...nearTo]) {
+        for (const doc of [this.core, ...covered]) {
             const cell = this.cells.get(doc);
             cell.k.forEach((name, i) => {
                 const p = [cell.p[i * this.params.vertexWidth] / 1e6, cell.p[i * this.params.vertexWidth + 1] / 1e6];
-                if (Math.min(metres(p, ends[0]), metres(p, ends[1])) <= reach) {
+                if (ends.some((q) => metres(p, q) <= reach)) {
                     seeds.add(name);
                     where.set(name, doc);
                 }
@@ -387,7 +391,7 @@ export class RoutingHierarchy {
         // goes; through them up, across the core, and down where the climb found.
         const before = tally().cellsRead;
         const perMetre = (graph.params.costPerKm ?? 0) / 1000;
-        const bound = (p) => metres(p, ends[1]) * perMetre;
+        const bound = (p) => metres(p, endB) * perMetre;
         // A state is a key or a name, or with rules that and the application's
         // state, by an id: the key or name itself without rules.
         const rules = options.rules;
@@ -511,7 +515,7 @@ export class RoutingHierarchy {
                 else
                     baseDocs.push(Math.floor(m.next / unit));
             }
-            await Promise.all([this.load(hDocs), graph.load(baseDocs, prefetch && !upper(state) ? baseCell(state).r : [])]);
+            await Promise.all([this.load(hDocs), graph.load(baseDocs, !upper(state) && prefetches(prefetch, baseCell(state).level) ? baseCell(state).r : [])]);
             if (tally().cellsRead - before > maxCells) {
                 reason = `gave up after ${maxCells} cells`;
                 break;
@@ -547,7 +551,7 @@ export class RoutingHierarchy {
             if (d >= 0) {
                 const c = graph.cells.get(d);
                 const j = states.prevIndex[x];
-                edge = { from: d * unit + c.e[j], to: key, level: c.level, extra: Array.from(c.e.subarray(j + 3, j + graph.params.edgeWidth)) };
+                edge = { from: d * unit + c.e[j], to: key, level: c.level, cost: c.e[j + 2], extra: Array.from(c.e.subarray(j + 3, j + graph.params.edgeWidth)) };
             }
             const taken = states.takenUnpack[x] >= 0 ? { id: states.takenId[x], unpack: states.takenUnpack[x] } : undefined;
             steps.push({ state: key, ...(taken ? { taken } : {}), ...(edge ? { edge } : {}) });

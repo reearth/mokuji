@@ -85,6 +85,9 @@ export interface RouteEdge {
   from: number;
   to: number;
   level: number;
+  /** Its cost as the network has it, not as rules weighed it; for an edge
+   * a hierarchy's was unpacked into, which `o` does not say, none. */
+  cost?: number;
   /** Its numbers past the profile's: in `e` for an edge the network was
    * searched by, in `o` for one a hierarchy's was unpacked into. */
   extra: number[];
@@ -92,7 +95,8 @@ export interface RouteEdge {
 
 /** How a route is searched. */
 export interface RouteOptions {
-  /** For each level, how far from either end, in metres, the search follows
+  /** For each level, how far from either end (the point asked for, or the
+   * vertex it was snapped to), in metres, the search follows
    * that level's edges; a level past the end of this array, or given
    * `Infinity`, everywhere. Level 0 is followed everywhere whatever this says.
    * With every level everywhere, the route is the cheapest there is; a
@@ -107,9 +111,10 @@ export interface RouteOptions {
    * the ends. */
   maxCells?: number;
   /** When a step has cells to read, read with them those around the cell the
-   * step is from (`r`), so that the next steps find them read. On unless
-   * false. */
-  prefetch?: boolean;
+   * step is from (`r`), so that the next steps find them read: from a cell of
+   * any level, unless false, or of the levels listed (an application that
+   * has read the cells near the ends ahead wants them only at level 0). */
+  prefetch?: boolean | number[];
   /** The application's rules: see Rules. */
   rules?: Rules<any>;
   /** The vertices an end may be snapped to: any unless given. */
@@ -137,6 +142,9 @@ export interface Route {
   /** Rounds of payload reads for this graph so far. */
   rounds: number;
 }
+
+/** Whether a search prefetches around a cell of `level`, as `prefetch` says. @internal */
+export const prefetches = (prefetch: boolean | number[], level: number): boolean => (Array.isArray(prefetch) ? prefetch.includes(level) : prefetch);
 
 const isInts = (value: unknown): value is number[] => Array.isArray(value) && value.every((x) => Number.isSafeInteger(x));
 
@@ -331,12 +339,14 @@ export class RoutingGraph {
     const goal = this.point(b.key);
     const perMetre = (this.params.costPerKm ?? 0) / 1000;
     const bound = (p: LonLat) => metres(p, goal) * perMetre;
-    // Measured from the vertices the ends were snapped to, so that an end
-    // further than a radius from its road still starts on it.
-    const ends = [this.point(a.key), goal];
+    // Measured from the points asked for, and from the vertices they were
+    // snapped to, so that an end further than a radius from its road still
+    // starts on it, and cells chosen by a radius about the points (as an
+    // application reads ahead) are followed as far as it says.
+    const ends = [from, this.point(a.key), to, goal];
     const near = (p: LonLat, level: number) => {
       const r = level === 0 ? Infinity : (radius[level] ?? Infinity);
-      return r === Infinity || Math.min(metres(p, ends[0]!), metres(p, ends[1]!)) <= r;
+      return r === Infinity || ends.some((q) => metres(p, q) <= r);
     };
     // The goal is reached at any of its keys.
     const goalCell = this.cells.get(Math.floor(b.key / this.unit))!;
@@ -407,7 +417,7 @@ export class RoutingGraph {
       if (!steps.length) continue;
       await this.load(
         steps.map((m) => Math.floor(m.next / this.unit)),
-        prefetch ? cell.r : [],
+        prefetches(prefetch, cell.level) ? cell.r : [],
       );
       if (this.cells.size - before > maxCells) {
         reason = `gave up after ${maxCells} cells`;
@@ -445,7 +455,7 @@ export class RoutingGraph {
       if (d >= 0) {
         const c = this.cells.get(d)!;
         const j = states.prevIndex[x]!;
-        edges.push({ from: d * this.unit + c.e[j]!, to: k, level: c.level, extra: Array.from(c.e.subarray(j + 3, j + ew)) });
+        edges.push({ from: d * this.unit + c.e[j]!, to: k, level: c.level, cost: c.e[j + 2]!, extra: Array.from(c.e.subarray(j + 3, j + ew)) });
       }
       if (keys[keys.length - 1] !== k) keys.push(k);
       const pt = this.point(k);

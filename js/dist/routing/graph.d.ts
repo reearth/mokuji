@@ -77,13 +77,17 @@ export interface RouteEdge {
     from: number;
     to: number;
     level: number;
+    /** Its cost as the network has it, not as rules weighed it; for an edge
+     * a hierarchy's was unpacked into, which `o` does not say, none. */
+    cost?: number;
     /** Its numbers past the profile's: in `e` for an edge the network was
      * searched by, in `o` for one a hierarchy's was unpacked into. */
     extra: number[];
 }
 /** How a route is searched. */
 export interface RouteOptions {
-    /** For each level, how far from either end, in metres, the search follows
+    /** For each level, how far from either end (the point asked for, or the
+     * vertex it was snapped to), in metres, the search follows
      * that level's edges; a level past the end of this array, or given
      * `Infinity`, everywhere. Level 0 is followed everywhere whatever this says.
      * With every level everywhere, the route is the cheapest there is; a
@@ -98,9 +102,10 @@ export interface RouteOptions {
      * the ends. */
     maxCells?: number;
     /** When a step has cells to read, read with them those around the cell the
-     * step is from (`r`), so that the next steps find them read. On unless
-     * false. */
-    prefetch?: boolean;
+     * step is from (`r`), so that the next steps find them read: from a cell of
+     * any level, unless false, or of the levels listed (an application that
+     * has read the cells near the ends ahead wants them only at level 0). */
+    prefetch?: boolean | number[];
     /** The application's rules: see Rules. */
     rules?: Rules<any>;
     /** The vertices an end may be snapped to: any unless given. */
@@ -127,6 +132,8 @@ export interface Route {
     /** Rounds of payload reads for this graph so far. */
     rounds: number;
 }
+/** Whether a search prefetches around a cell of `level`, as `prefetch` says. @internal */
+export declare const prefetches: (prefetch: boolean | number[], level: number) => boolean;
 /** A road network in a graph-cells file, and the cells of it read so far. */
 export declare class RoutingGraph {
     readonly index: MokujiIndex;
