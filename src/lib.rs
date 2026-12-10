@@ -140,6 +140,10 @@ pub enum Error {
     /// [`query::locate`] was asked of a file that does not say its geohash
     /// precisions and geometry scale, and the caller did not say them either.
     NotCoverings,
+    /// [`query::locate`] was asked of a file that follows another profile
+    /// than `geohash-cover`, named here, by a caller that did not say the
+    /// precisions and geometry scale either.
+    OtherProfile(String),
     /// A payload's rings are not the integers `geometry=delta-int-1e…` writes.
     Rings,
     /// A collection's manifest, or a segment against it, was refused.
@@ -158,6 +162,9 @@ impl std::fmt::Display for Error {
                     f,
                     "the file does not say its geohash precisions and geometry scale"
                 )
+            }
+            Error::OtherProfile(id) => {
+                write!(f, "the file follows the profile {id}, not geohash-cover")
             }
             Error::Rings => write!(f, "rings are not integers"),
             Error::Collection(e) => write!(f, "{e}"),

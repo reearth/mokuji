@@ -178,6 +178,9 @@ class CoveringsTest(unittest.TestCase):
         self.assertEqual(other.profile.id, "x-other")
         self.assertIsNone(precisions_of(other))
         self.assertIsNone(scale_of(other))
+        # And locate says which it follows.
+        with self.assertRaisesRegex(MokujiError, "^the file follows the profile x-other, not geohash-cover$"):
+            locate(other, 35.68, 139.76)
         # Precisions out of order, or out of range, are no precisions.
         for precisions in ([6, 5], [0], [13], [], [5, 5]):
             index = coverings_declared({"id": "geohash-cover", "params": {"precisions": precisions}}, None)

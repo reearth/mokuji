@@ -286,6 +286,8 @@ def locate(index, lat, lon, precisions=None, scale=None):
     if not (isinstance(scale, (int, float)) and not isinstance(scale, bool) and math.isfinite(scale) and scale > 0):
         scale = scale_of(index)
     if not precisions or not scale:
+        if index.profile is not None and index.profile.id != "geohash-cover":
+            raise MokujiError(f"the file follows the profile {index.profile.id}, not geohash-cover")
         raise MokujiError("the file does not say its geohash precisions and geometry scale")
     names = fields_of(index)
     cell = geohash(lat, lon, max(precisions))

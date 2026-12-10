@@ -215,6 +215,15 @@ fn declared<R: RangeReader>(index: &MokujiIndex<R>) -> Option<Declared<'_>> {
     }
 }
 
+/// Why the file does not say how it was built: it follows another profile,
+/// which is named, or it says nothing.
+fn not_coverings<R: RangeReader>(index: &MokujiIndex<R>) -> Error {
+    match &index.meta().profile {
+        Some(p) if p.id != "geohash-cover" => Error::OtherProfile(p.id.clone()),
+        _ => Error::NotCoverings,
+    }
+}
+
 /// `delta-int-1e<n>`, `n` from 0 to 12, as integers per degree.
 fn geometry_scale(declared: &str) -> Option<f64> {
     let exponent = declared.strip_prefix("delta-int-1e")?;
@@ -376,8 +385,9 @@ pub struct LocateOptions {
 /// boundary cell at once. The cells are prefixes of one string, so they fall
 /// in neighbouring dictionary blocks, read together; the candidates' rings
 /// come with their payload, and an even-odd test settles them. A file that
-/// does not say its precisions and geometry is [`Error::NotCoverings`],
-/// unless `options` say them.
+/// does not say its precisions and geometry is [`Error::NotCoverings`], or
+/// [`Error::OtherProfile`] when it follows another profile, unless `options`
+/// say them.
 pub async fn locate<R: RangeReader>(
     index: &MokujiIndex<R>,
     lat: f64,
@@ -390,13 +400,13 @@ pub async fn locate<R: RangeReader>(
     let precisions = match options.precisions.as_ref().filter(|p| !p.is_empty()) {
         Some(given) if given.iter().all(|p| (1..=12).contains(p)) => given.clone(),
         Some(_) => return Err(Error::NotCoverings),
-        None => precisions_of(index).ok_or(Error::NotCoverings)?,
+        None => precisions_of(index).ok_or_else(|| not_coverings(index))?,
     };
     let scale = options
         .scale
         .filter(|s| s.is_finite() && *s > 0.0)
         .or_else(|| scale_of(index))
-        .ok_or(Error::NotCoverings)?;
+        .ok_or_else(|| not_coverings(index))?;
     let names = fields_of(index);
     let finest = *precisions.iter().max().expect("not empty");
     let cell = geohash(lat, lon, finest);

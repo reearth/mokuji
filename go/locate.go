@@ -124,6 +124,16 @@ func LookupPrefix(ctx context.Context, ix *Index, normalized string, limit int, 
 
 const geohashBase32 = "0123456789bcdefghjkmnpqrstuvwxyz"
 
+// otherProfileError is ErrNotCoverings for a file that follows another
+// profile than geohash-cover, and names it.
+type otherProfileError struct{ id string }
+
+func (e otherProfileError) Error() string {
+	return "mokuji: the file follows the profile " + e.id + ", not geohash-cover"
+}
+
+func (e otherProfileError) Is(target error) bool { return target == ErrNotCoverings }
+
 var (
 	// ErrNotCoverings is Locate asked of a file that does not say its
 	// geohash precisions and geometry scale, by a caller that did not say
@@ -423,7 +433,8 @@ type LocateOptions struct {
 // in neighbouring dictionary blocks, read together; the candidates' rings
 // come with their payload, and an even-odd test settles them. A file that
 // does not say its precisions and geometry is ErrNotCoverings, unless
-// options say them.
+// options say them; one that follows another profile names it, and is
+// ErrNotCoverings to errors.Is.
 func Locate(ctx context.Context, ix *Index, lat, lon float64, options *LocateOptions) (*Located, error) {
 	var precisions []int
 	var scale float64
@@ -439,6 +450,9 @@ func Locate(ctx context.Context, ix *Index, lat, lon float64, options *LocateOpt
 		scale = ScaleOf(ix)
 	}
 	if len(precisions) == 0 || scale == 0 {
+		if ix.Profile != nil && ix.Profile.ID != "geohash-cover" {
+			return nil, otherProfileError{ix.Profile.ID}
+		}
 		return nil, ErrNotCoverings
 	}
 	for _, p := range precisions {

@@ -341,6 +341,16 @@ fn a_profile_says_what_it_says_and_attrs_beside_another_are_not_read() {
     assert_eq!(precisions_of(&other), None);
     assert_eq!(scale_of(&other), None);
     assert_eq!(fields_of(&other), None);
+    // And locate says which it follows.
+    match block_on(locate(&other, 35.68, 139.76, &LocateOptions::default())) {
+        Err(e @ Error::OtherProfile(_)) => {
+            assert_eq!(
+                e.to_string(),
+                "the file follows the profile x-other, not geohash-cover"
+            )
+        }
+        other => panic!("got {:?}", other.map(|_| ())),
+    }
     // Precisions out of order, or out of range, are no precisions.
     for precisions in [vec![6, 5], vec![0], vec![13], vec![]] {
         let index = coverings_declared(

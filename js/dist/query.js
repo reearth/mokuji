@@ -251,7 +251,10 @@ export async function locate(index, lat, lon, options = {}) {
     const precisions = given ?? precisionsOf(index);
     const scale = scaleGiven ?? scaleOf(index);
     if (!precisions || !scale) {
-        throw new MokujiError("the file does not say its geohash precisions and geometry scale");
+        const other = index.profile && index.profile.id !== "geohash-cover" ? index.profile.id : null;
+        throw new MokujiError(other
+            ? `the file follows the profile ${other}, not geohash-cover`
+            : "the file does not say its geohash precisions and geometry scale");
     }
     const names = fieldsOf(index);
     const cell = geohash(lat, lon, Math.max(...precisions));

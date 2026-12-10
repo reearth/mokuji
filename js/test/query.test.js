@@ -172,6 +172,10 @@ test("locate: a profile says what it says, and attrs beside another are not read
   // Another profile: its file is not a covering, whatever its attrs say.
   const other = await coveringsDeclared({ profile: { id: "x-other", params: {} }, attrs });
   assert.equal(precisionsOf(other), null);
+  // And locate says which it follows.
+  await assert.rejects(locate(other, 35.68, 139.76), {
+    message: "the file follows the profile x-other, not geohash-cover",
+  });
   // Precisions out of order, or out of range, are no precisions.
   for (const precisions of [[6, 5], [0], [13], []]) {
     const index = await coveringsDeclared({ profile: { id: "geohash-cover", params: { precisions } } });

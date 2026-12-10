@@ -254,6 +254,11 @@ func TestAProfileSaysWhatItSaysAndAttrsBesideAnotherAreNotRead(t *testing.T) {
 	if got := ScaleOf(other); got != 0 {
 		t.Fatalf("scale %v", got)
 	}
+	// And Locate says which it follows.
+	_, err := Locate(context.Background(), other, 35.68, 139.76, nil)
+	if !errors.Is(err, ErrNotCoverings) || err.Error() != "mokuji: the file follows the profile x-other, not geohash-cover" {
+		t.Fatalf("got %v", err)
+	}
 	// Precisions out of order, or out of range, are no precisions.
 	for _, precisions := range [][]any{{6, 5}, {0}, {13}, {}} {
 		index := coveringsDeclared(t, &Profile{ID: "geohash-cover", Params: map[string]any{"precisions": precisions}}, nil)
