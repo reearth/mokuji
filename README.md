@@ -231,7 +231,10 @@ is a document, found from the point by arithmetic. Tiles overlap by a row and a
 column, so the four points around any point are in one tile. ジオイド2024 is
 **3.18 MB** against 3.78 MB as japan-geoid-go embeds it, and a point costs
 **1 range read of about 4 to 6 KB**. Every tile matches the whole grid point by
-point, and so does every value interpolated from them at 3,001 points.
+point, and so does every value interpolated from them at 3,001 points. The
+same goes for EGM2008 at 2.5′, the whole Earth: **14.8 MB**, against 19.6 MB
+as a Cloud Optimized GeoTIFF, and a point is 1 read of about 7 KB, 12 KB at
+most.
 
 The section profiles are inverted. In the address index the postings section is
 empty and payload is five sixths of the file; in the document index postings are
