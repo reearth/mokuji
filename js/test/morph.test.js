@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MokujiIndex } from "../dist/index.js";
-import { MorphError, matrixParamsOf, paramsOf, writeDictionary, writeMatrix } from "../dist/morph/index.js";
+import { MorphDictionary, MorphError, matrixParamsOf, paramsOf, writeDictionary, writeMatrix } from "../dist/morph/index.js";
 
 const META = { sources: [{ contentHash: "sha2-256:" + "0".repeat(64) }] };
 const open = (bytes) => MokujiIndex.open(new Blob([bytes]));
@@ -87,7 +87,7 @@ test("what the writer's own reader would refuse is not written", async () => {
   await refused({ entries: [] });
   await refused({ maxGroup: 1.5 });
   await refused({ maxGroup: Infinity });
-  await refused({ ranges: [[0x20, 0x110000, [1]]] });
+  await refused({ ranges: [[0x20, 0xffff, [1]]] });
   await refused({ ranges: [[0x20, 0x20, [0.5]]] });
   await refused({ ranges: [[0x20, 0x20, [1, 1]]] });
   await refused({ ranges: [[0x20, 0x20, [1], "x"]] });
@@ -122,4 +122,159 @@ test("a file of another profile, or whose documents do not add up, is not read",
   assert.throws(() => paramsOf(matrix), MorphError);
   const dict = await open(await writeDictionary(DICTIONARY, await writeMatrix(MATRIX)));
   assert.throws(() => matrixParamsOf(dict), MorphError);
+});
+
+// --- splitting ----------------------------------------------------------------
+
+/** A dictionary of `words`, [surface, cost] or [surface, cost, pos], over a
+ * matrix that costs nothing but what `matrix` says, with the categories
+ * DEFAULT, SPACE (U+0020 and U+3000), ALPHA (a–z: grouping, no lengths),
+ * KANJI (漢字語: lengths to 2, no grouping) and DIGIT (0–9: grouping,
+ * always unknown), each unknown word costing 1000. */
+async function analyzer(words, { maxGroup, matrix = [0, 0, 0, 0] } = {}) {
+  const matrixBytes = await writeMatrix({ leftSize: 2, rightSize: 2, matrix, metadata: META });
+  const unk = (pos) => [{ left: 1, right: 1, cost: 1000, pos }];
+  const bytes = await writeDictionary(
+    {
+      entries: words.map(([surface, cost, pos = "名詞"]) => ({ surface, left: 1, right: 1, cost, pos })),
+      categories: [
+        { name: "DEFAULT", invoke: false, group: true, length: 0 },
+        { name: "SPACE", invoke: false, group: true, length: 0 },
+        { name: "ALPHA", invoke: false, group: true, length: 0 },
+        { name: "KANJI", invoke: false, group: false, length: 2 },
+        { name: "DIGIT", invoke: true, group: true, length: 0 },
+      ],
+      ranges: [
+        // U+0000 is ALPHA, so that a character past U+FFFE, which takes its
+        // categories, shows it.
+        [0x00, 0x00, [2]],
+        [0x20, 0x20, [1]],
+        [0x3000, 0x3000, [1]],
+        [0x61, 0x7a, [2]],
+        [0x6f22, 0x6f22, [3]],
+        [0x5b57, 0x5b57, [3]],
+        [0x8a9e, 0x8a9e, [3]],
+        [0x30, 0x39, [4]],
+      ],
+      unknown: [unk("記号"), unk("空白"), unk("英字"), unk("漢字"), unk("数")],
+      ...(maxGroup ? { maxGroup } : {}),
+      docsPerPayloadBlock: 2,
+      metadata: META,
+    },
+    matrixBytes,
+  );
+  return MorphDictionary.open(new Blob([bytes]), new Blob([matrixBytes]));
+}
+const surfaces = (words) => words.map((w) => w.surface);
+
+test("a split is the path of least cost", async () => {
+  const dict = await analyzer([
+    ["にわ", 10],
+    ["に", 10],
+    ["わ", 10],
+    ["にわとり", 15],
+    ["とり", 10],
+  ]);
+  assert.deepEqual(surfaces(await dict.split("にわとり")), ["にわとり"]);
+  const words = await dict.split("にわに");
+  assert.deepEqual(surfaces(words), ["にわ", "に"]);
+  assert.deepEqual(
+    words.map((w) => [w.start, w.end, w.pos, w.unknown]),
+    [
+      [0, 2, "名詞", false],
+      [2, 3, "名詞", false],
+    ],
+  );
+  assert.deepEqual(await dict.split(""), []);
+});
+
+test("connection costs count, the matrix's row the earlier word's right ID", async () => {
+  // Right ID 1 then left ID 1 costs 100: two words cost more than one.
+  const dict = await analyzer(
+    [
+      ["にわ", 10],
+      ["に", 1],
+      ["わ", 1],
+    ],
+    { matrix: [0, 0, 0, 100] },
+  );
+  assert.deepEqual(surfaces(await dict.split("にわ")), ["にわ"]);
+});
+
+test("equal costs go to the word connected last, as MeCab's", async () => {
+  // あい|う and あ|いう cost the same; of the words ending at the end, う was
+  // connected after いう, from a later position.
+  const dict = await analyzer([
+    ["あい", 10],
+    ["う", 10],
+    ["あ", 10],
+    ["いう", 10],
+  ]);
+  assert.deepEqual(surfaces(await dict.split("あいう")), ["あい", "う"]);
+  // Two entries of one surface at one cost: connected in the reverse of
+  // their order, so the first is connected last.
+  const two = await analyzer([
+    ["あ", 10, "一"],
+    ["あ", 10, "二"],
+  ]);
+  assert.deepEqual((await two.split("あ")).map((w) => w.pos), ["一"]);
+});
+
+test("unknown words: groups, lengths, and the one character", async () => {
+  const dict = await analyzer([["is", 10]]);
+  // A grouping category makes one word of a run, where no word starts.
+  assert.deepEqual(surfaces(await dict.split("this")), ["this"]);
+  // A word starts there, so no unknown word is made: is, then "is" is.
+  assert.deepEqual(surfaces(await dict.split("isis")), ["is", "is"]);
+  // Lengths to 2 and no group: 漢字|語 and 漢|字語 cost the same, and 語 was
+  // connected last.
+  const words = await dict.split("漢字語");
+  assert.deepEqual(surfaces(words), ["漢字", "語"]);
+  assert.ok(words.every((w) => w.unknown && w.pos === "漢字"));
+  // Always making unknown words: the group of digits, beside any word.
+  const digits = await analyzer([["1", 10]]);
+  assert.deepEqual(surfaces(await digits.split("123")), ["123"]);
+});
+
+test("a group longer than max-group is not made, and the one character is", async () => {
+  // The chain after a is 2 long, past a max-group of 1: no group, and ALPHA
+  // makes no word by length, so a alone. The chain after b is 1 long.
+  const one = await analyzer([["ん", 10]], { maxGroup: 1 });
+  assert.deepEqual(surfaces(await one.split("abc")), ["a", "bc"]);
+});
+
+test("spaces are passed over, at the start, between words and at the end", async () => {
+  const dict = await analyzer([
+    ["に", 10],
+    ["わ", 10],
+  ]);
+  const words = await dict.split(" に　 わ  ");
+  assert.deepEqual(surfaces(words), ["に", "わ"]);
+  assert.deepEqual(
+    words.map((w) => [w.start, w.end]),
+    [
+      [1, 2],
+      [4, 5],
+    ],
+  );
+  assert.deepEqual(await dict.split("   "), []);
+});
+
+test("a character past U+FFFE has U+0000's categories, as in MeCab", async () => {
+  const dict = await analyzer([["に", 10]]);
+  // 𠮷 and 😀 are ALPHA, as U+0000 is, which groups: one unknown word of
+  // both, and of the a after them; ん, in no range, is DEFAULT.
+  const words = await dict.split("に𠮷😀aん");
+  assert.deepEqual(surfaces(words), ["に", "𠮷😀a", "ん"]);
+  assert.deepEqual(
+    words.map((w) => w.pos),
+    ["名詞", "英字", "記号"],
+  );
+  assert.deepEqual([words[1].start, words[1].end], [1, 4]);
+});
+
+test("a dictionary not bound to the matrix it is opened with is refused", async () => {
+  const dict = await open(await writeDictionary(DICTIONARY, await writeMatrix(MATRIX)));
+  const other = await open(await writeMatrix({ ...MATRIX, matrix: [9, 9, 9, 9, 9, 9] }));
+  assert.throws(() => new MorphDictionary(dict, other), MorphError);
 });

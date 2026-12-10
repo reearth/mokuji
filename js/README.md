@@ -504,9 +504,31 @@ the same round as its own.
 words with a MeCab-style dictionary, IPADIC say, kept as two files: the
 words, of the [`morph-dict`](../PROFILES.md#morph-dict) profile, bound to
 the connection costs, of [`morph-matrix`](../PROFILES.md#morph-matrix). Both
-profiles are candidates. So far the engine writes the two files and checks
-their parameters; the split is still to come (`demo/morph`). It is in
+profiles are candidates. It writes the two files and splits text with them
+by MeCab's rules (`demo/morph`). It is in
 TypeScript only, and experimental: its API may change in any release.
+
+```js
+import { MorphDictionary } from "mokuji/morph";
+
+const dict = await MorphDictionary.open("https://example.com/ipadic.mokuji", "https://example.com/ipadic-matrix.mokuji");
+const words = await dict.split("すもももももももものうち");
+// [{ surface: "すもも", start: 0, end: 3, pos: "名詞,一般,*,*", unknown: false, extra: ["すもも", "スモモ"], … }, …]
+```
+
+Opening reads the dictionary's header. A split reads in three rounds: the
+term blocks of every substring of the text a word could be, the words found,
+and the matrix rows of the words the lattice holds; a round more where a
+file's payload offsets are in chunks. Rows read stay read, for the next
+split, and so do the substrings looked up, up to 200,000. The lowest-cost
+path is chosen as MeCab chooses it, equal costs included, and unknown words
+are made from the characters' categories as MeCab makes them; PROFILES.md
+says how. A dictionary not bound
+to the matrix it is opened with is refused with a `MorphError`, as is one
+whose header, words or rows are not in the profiles' form when they are
+read.
+
+The two files are written from a dictionary already parsed:
 
 ```js
 import { writeDictionary, writeMatrix } from "mokuji/morph";

@@ -4,7 +4,7 @@
 // Both files are opened afresh for each text, so that each text counts its
 // own reads, as a page's first query does; opening is counted apart.
 //
-//   node measure.mjs ipadic-matrix.mokuji ipadic.mokuji
+//   node measure.mjs ipadic.mokuji ipadic-matrix.mokuji
 
 import { openAsBlob } from "node:fs";
 import { MokujiIndex } from "../../js/dist/index.js";
@@ -20,9 +20,9 @@ const TEXTS = [
   "PLATEAUのデータを使ってブラウザで検索したい",
 ];
 
-const [matrixPath, dictPath] = process.argv.slice(2);
+const [dictPath, matrixPath] = process.argv.slice(2);
 if (!matrixPath || !dictPath) {
-  console.error("usage: node measure.mjs <matrix.mokuji> <dictionary.mokuji>");
+  console.error("usage: node measure.mjs <dictionary.mokuji> <matrix.mokuji>");
   process.exit(2);
 }
 

@@ -4,4 +4,5 @@
 // Engines): in TypeScript only, and experimental, outside the package's
 // version promises.
 export { MATRIX_PROFILE, MorphError, PROFILE, matrixParamsOf, paramsOf } from "./profile.js";
+export { MorphDictionary } from "./split.js";
 export { writeDictionary, writeMatrix } from "./write.js";

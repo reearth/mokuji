@@ -40,8 +40,8 @@ export interface DictionaryInput {
     /** The character categories, their names distinct; the first is the
      * default. */
     categories: CategoryInput[];
-    /** A first code point, a last, and the categories of the characters in
-     * between, the first of them their own; a later range wins. */
+    /** A first code point, a last, both to U+FFFE, and the categories of the
+     * characters in between, the first of them their own; a later range wins. */
     ranges: [number, number, number[]][];
     /** Each category's unknown-word entries, by its index, at least one each. */
     unknown: EntryInput[][];

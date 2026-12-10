@@ -27,9 +27,23 @@ if (!tarball || !dir || !matrixPath || !outPath || !(block >= 1)) {
 }
 
 const eucjp = new TextDecoder("euc-jp", { fatal: true });
+// TextDecoder maps EUC-JP by the WHATWG table, which for seven cells of JIS
+// X 0208 gives Microsoft's characters, where iconv, and so MeCab's own build
+// of IPADIC, gives JIS's: ― for —, ～ for 〜, and so on. These are put back,
+// so that a split finds — where MeCab does.
+const JIS = new Map([
+  ["―", "—"], // A1BD —
+  ["～", "〜"], // A1C1 〜
+  ["∥", "‖"], // A1C2 ‖
+  ["－", "−"], // A1DD −
+  ["￠", "¢"], // A1F1 ¢
+  ["￡", "£"], // A1F2 £
+  ["￢", "¬"], // A2CC ¬
+]);
 const lines = (name) =>
   eucjp
     .decode(readFileSync(join(dir, name)))
+    .replace(/[―～∥－￠-￢]/g, (c) => JIS.get(c))
     .split("\n")
     .map((l) => l.replace(/\r$/, ""));
 
@@ -115,7 +129,7 @@ const bytes = await writeDictionary(
     docsPerPayloadBlock: block,
     // How the entries were read from IPADIC, which a rebuild needs and the
     // source's hash does not say.
-    metadata: { sources: [source], ...LICENSE, generatorParams: { "pos-features": 4, "extra-features": [6, 7] } },
+    metadata: { sources: [source], ...LICENSE, generatorParams: { "pos-features": 4, "extra-features": [6, 7], "euc-jp": "jis-x-0208" } },
   },
   matrixBytes,
 );

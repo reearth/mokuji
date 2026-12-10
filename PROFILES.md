@@ -477,10 +477,12 @@ opaque payload codec.
     whether it always makes unknown words, whether it groups, and its length,
     as a boolean, a boolean and a uint; the names are distinct. Category 0 is
     the default, `DEFAULT` in `char.def`.
-  - `ranges`: arrays of a first code point, a last, and the indexes in
-    `categories` of the categories a character in that range is in, the
-    first of them its own. Where ranges overlap, the later wins. A character
-    in no range is in category 0 alone.
+  - `ranges`: arrays of a first code point, a last, both at most U+FFFE, and
+    the indexes in `categories` of the categories a character in that range
+    is in, each once, the first of them its own. Where ranges overlap, the
+    later wins. A character in no range is in category 0 alone, and one past
+    U+FFFE is in U+0000's categories, as in MeCab, whose table stops at
+    U+FFFE and which reads a character past U+FFFF as U+0000.
   - `unknown`: for each category, by its index, an array of at least one
     unknown-word entry, each as a surface document's entries are.
 
@@ -497,28 +499,48 @@ any of the ones `ranges` gives them. A *chain* after a character is the run
 of characters that follow it, each alike with the one before it.
 
 Nodes start at the start of the text and wherever a node ends. At each such
-position, the reader first passes over U+0020 and its chain, if the text has
-a character there alike with U+0020; no node holds what it passes over. Then,
-from the character *x* it has reached, with *c* its own category, it looks
-up the dictionary words that start there. If *c* always makes unknown words,
-or no dictionary word starts there, it makes, for each of *c*'s unknown-word
-entries:
+position, the reader first passes over the character there, if it is alike
+with U+0020, and the chain after it; no node holds what it passes over, and
+if that is the rest of the text, no node starts there. Then, from the
+character *x* it has reached, with *c* its own category, it makes, in this
+order, a node for each entry, in its order, of:
 
-- if *c* groups, one node of *x* and its chain, unless the chain is longer
-  than `max-group` code points, when there is none;
-- for each length *n* from 1 to *c*'s length, one node of *x* and the *n* − 1
-  characters after it, stopping before the first of those that is not alike
-  with *x*, and, if *c* groups, before the length of *x* and its chain,
-  whether its node was made or not.
+- each dictionary word that starts at *x*, shortest first;
+- and, if *c* always makes unknown words or there was no such word, *c*'s
+  unknown-word entries:
+  - if *c* groups, for *x* and its chain, unless the chain is longer than
+    `max-group` code points;
+  - for each length *n* from 1 to *c*'s length in turn, for *x* and the
+    *n* − 1 characters after it, stopping before the first of those that is
+    not alike with *x*, and, if *c* groups, before the length of *x* and its
+    chain, whether its node was made or not.
 
-If after that no node starts there, it makes one node of *x* alone for each
-of *c*'s entries. A length of 0 makes no node by length.
+If after that no node starts there, it makes one of *x* alone for each of
+*c*'s entries. A length of 0 makes no node by length. A node starts where
+the reader began passing over, so that what it passed over is between the
+node and the one before it.
 
 **The question.** The lowest-cost split of a text into words: the path from
 start to end, through a lattice of dictionary and unknown-word nodes, whose
 word costs and connection costs add up to the least, a connection costing
 the matrix row of the earlier node's right context ID at the later node's
-left context ID. A reader reads the header once, when it opens the file;
+left context ID. The end is the last position, up to the text's end, where
+a node ends, so that what the reader passes over at the end of a text is in
+no word.
+
+Equal costs are settled as MeCab settles them. The nodes are *connected* a
+position at a time from the start, each position's in the reverse of the
+order they were made; connecting a node chooses, among the nodes that end
+where it starts, the one through which the path to it costs least, and of
+those, the one connected last. The end is connected last of all.
+
+This gives MeCab's split wherever MeCab gives one. MeCab has limits this
+does not: its costs are 16-bit, it allows 17 categories and lengths to 15,
+it gives up on a text whose path costs 2^31 − 1 or more, and it looks no
+further than 65,535 bytes ahead, so that a run of spaces longer than that
+ends in an unknown word.
+
+A reader reads the header once, when it opens the file;
 looks up exactly each substring of up to `max-length` code points the text
 holds, not as a query, since almost none of them is a term; reads the
 surface documents it found; then reads from the matrix file, by document ID,
@@ -529,13 +551,12 @@ says.
 The two files redistribute the dictionary, so its license and credit go in
 each one's `license` and `attribution` (`SPEC.md` §6).
 
-Open: the order in which equal-cost paths are chosen, which two readers must
-agree on to give the same split; whether the unknown words above are MeCab's
-exactly, which the engine checks against MeCab's own splits; where a split
-of a text that ends in characters passed over ends, which MeCab answers with
-an unknown word past the text's end; whether a character past U+FFFF is in
-category 0, as here, or has U+0000's categories, as in MeCab, whose table
-stops at U+FFFF; whether the text is normalized before it is looked up;
+The rules above are written from MeCab 0.996's source, and the engine gives
+MeCab's split, word for word and part of speech for part of speech, on
+10,000 sentences of the PLATEAU specifications and of 青空文庫 with IPADIC
+(`demo/morph`).
+
+Open: whether the text is normalized before it is looked up;
 whether the matrix is better cut into tiles than rows, since a split uses a
 few of each row's costs; and how an index split by this dictionary says so
 — a tokenizer identifier, private or registered, whose parameter names the

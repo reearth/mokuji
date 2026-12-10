@@ -56,8 +56,8 @@ export interface DictionaryInput {
   /** The character categories, their names distinct; the first is the
    * default. */
   categories: CategoryInput[];
-  /** A first code point, a last, and the categories of the characters in
-   * between, the first of them their own; a later range wins. */
+  /** A first code point, a last, both to U+FFFE, and the categories of the
+   * characters in between, the first of them their own; a later range wins. */
   ranges: [number, number, number[]][];
   /** Each category's unknown-word entries, by its index, at least one each. */
   unknown: EntryInput[][];
@@ -157,7 +157,7 @@ export async function writeDictionary(input: DictionaryInput, matrixFile: Uint8A
   for (const range of ranges) {
     if (!Array.isArray(range) || range.length !== 3) refuse("a range is not a first, a last and its categories");
     const [first, last, cats] = range;
-    if (!(isBelow(first, 0x110000) && isBelow(last, 0x110000) && first <= last)) refuse("a range is not of code points, first to last");
+    if (!(isBelow(first, 0xffff) && isBelow(last, 0xffff) && first <= last)) refuse("a range is not of code points to U+FFFE, first to last");
     if (!Array.isArray(cats) || cats.length === 0 || !cats.every((c) => isBelow(c, categories.length))) {
       refuse("a range names no category, or one that does not exist");
     }

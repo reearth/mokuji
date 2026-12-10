@@ -8,16 +8,17 @@ only the words a text could hold.
 
 The dictionary is two files, `morph-dict` for its words and `morph-matrix`
 for its connection costs (PROFILES.md, Candidates), written by
-`mokuji/morph`. There is no split yet: `measure.mjs` makes the reads a
-split would make, up to the point where the lattice would be built, and
-counts them.
+`mokuji/morph`, which splits with them. `split.mjs` prints the splits and
+what each read; `measure.mjs` takes the reads apart, round by round.
 
 ```sh
 ./fetch-ipadic.sh
 (cd ../../js && npm run build)
 node build.mjs mecab-ipadic-2.7.0-20070801.tar.gz mecab-ipadic-2.7.0-20070801 \
   ipadic-matrix.mokuji ipadic.mokuji
-node measure.mjs ipadic-matrix.mokuji ipadic.mokuji
+node split.mjs ipadic.mokuji ipadic-matrix.mokuji
+node measure.mjs ipadic.mokuji ipadic-matrix.mokuji
+node compare.mjs ipadic.mokuji ipadic-matrix.mokuji lines.txt   # with mecab installed
 ```
 
 IPADIC 2.7.0 is 392,126 entries of 325,871 surfaces, the longest 26 code
@@ -82,11 +83,56 @@ The dictionary's file names the matrix's documents by context ID, so it is
 bound to the matrix file (`SPEC.md` §6.1), and `measure.mjs` checks the pair
 before it reads.
 
+## The splits
+
+`split.mjs` splits the same seven texts in three rounds after opening (the
+header is read at open). すもももももももものうち comes out as MeCab's
+well-known すもも/も/もも/も/もも/の/うち, and 和光市駅から徒歩5分のカフェ
+with IPADIC's own 分の, one suffix:
+
+```
+和光	名詞,固有名詞,地域,一般,和光,ワコウ
+市	名詞,接尾,地域,*,市,シ
+駅	名詞,一般,*,*,駅,エキ
+から	助詞,格助詞,一般,*,から,カラ
+徒歩	名詞,一般,*,*,徒歩,トホ
+5	名詞,数,*,*	(unknown)
+分の	名詞,接尾,助数詞,*,分の,ブンノ
+カフェ	名詞,一般,*,*,カフェ,カフェ
+EOS	51 reads, 129.8 KB after opening
+```
+
+The rules the split follows, the choice among equal costs and the making of
+unknown words included, are written from MeCab 0.996's source
+(`tokenizer.cpp`, `viterbi.cpp`, `char_property`), and the tests hold them on
+small dictionaries.
+
+## Against MeCab
+
+`compare.mjs` splits each line of a file with the engine and with the
+`mecab` command (MeCab 0.996 and IPADIC 2.7.0 from Homebrew), and compares
+the words and their parts of speech:
+
+| Text | Sentences | As MeCab splits them | Reads, one dictionary for all |
+|---|---|---|---|
+| PLATEAU specifications (`../documents`) | 5,000 | 5,000 | 105,010 |
+| 青空文庫 (`../aozora`) | 5,000 | 5,000 | 132,264 |
+
+The sentences are the first 5,000 distinct ones, cut at 。, of
+`documents.tsv` and of `passages.tsv` as those demos build them.
+
+The first run agreed on 4,319 of the PLATEAU sentences, and nearly all the
+rest had — in them. IPADIC is EUC-JP, and seven of its characters become
+different Unicode characters by the WHATWG table, which `TextDecoder`
+follows, and by JIS X 0208's, which iconv, and so MeCab's build of IPADIC,
+follows: ― for —, ～ for 〜, － for −, ∥ for ‖, and ￠ ￡ ￢ for ¢ £ ¬. A text's
+— was then no word of the dictionary. `build.mjs` puts JIS's back, and
+records that it does (`euc-jp` in the generator's parameters). Of every
+cell of EUC-JP that both read, these seven are the only ones that differ.
+
 ## What is next
 
-The split itself: the lattice, the Viterbi search over it, and unknown
-words as PROFILES.md describes them, compared with MeCab's splits of the
-same texts. After that, whether tiles of the matrix read less than rows.
+Whether tiles of the matrix read less than rows.
 
 IPADIC is © Nara Institute of Science and Technology, under its own license
 (NAIST-2003), which both files record (`license`, `attribution`).
