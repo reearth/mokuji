@@ -1,0 +1,97 @@
+// The graph-cells profile (PROFILES.md): its parameters, and the distance its
+// `cost-per-km` is a bound over.
+
+import type { MokujiIndex } from "../mokuji.js";
+
+/** The profile's identifier in the registry. */
+export const PROFILE = "graph-cells";
+
+/** Longitude and latitude, in degrees. */
+export type LonLat = [number, number];
+
+/** The units an edge's cost may be in. */
+export type CostUnit = "ds" | "dm";
+
+/** A graph-cells file's parameters, as PROFILES.md names them. */
+export interface GraphParams {
+  /** The geohash length of each level's cells. */
+  precisions: number[];
+  /** Each level's first document. */
+  levelStarts: number[];
+  /** The bits of a key that number a vertex within its cell. */
+  localBits: number;
+  /** Numbers a vertex takes in `n`. */
+  vertexWidth: number;
+  /** Numbers an edge takes in `e`. */
+  edgeWidth: number;
+  /** The unit of an edge's cost: tenths of a second, or decimetres. */
+  cost: CostUnit;
+  /** A lower bound on the cost of a kilometre as the crow flies, or null. */
+  costPerKm: number | null;
+}
+
+/** A file this engine cannot search, or a payload not in the profile's form. */
+export class RoutingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RoutingError";
+  }
+}
+
+const uint = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const uints = (value: unknown): value is number[] => Array.isArray(value) && value.every(uint);
+
+/** The parameters of a file that follows graph-cells, or a RoutingError
+ * saying why it cannot be searched: another profile, or parameters missing or
+ * out of range. Parameters the profile does not name are ignored. */
+export function paramsOf(index: MokujiIndex): GraphParams {
+  if (index.profile?.id !== PROFILE) {
+    throw new RoutingError(`the file follows ${index.profile ? `the profile ${index.profile.id}` : "no profile"}, not ${PROFILE}`);
+  }
+  const p = index.profile.params;
+  const refuse = (what: string): never => {
+    throw new RoutingError(`the file's ${PROFILE} parameters are not usable: ${what}`);
+  };
+  const precisions = p["precisions"];
+  if (!uints(precisions) || precisions.length < 1 || precisions.length > 10 || precisions.some((x) => x < 1 || x > 12)) {
+    refuse("precisions");
+  }
+  const levelStarts = p["level-starts"];
+  if (
+    !uints(levelStarts) ||
+    levelStarts.length !== (precisions as number[]).length ||
+    levelStarts[0] !== 0 ||
+    levelStarts.some((x, i) => i > 0 && x < levelStarts[i - 1]!)
+  ) {
+    refuse("level-starts");
+  }
+  const localBits = p["local-bits"];
+  if (!uint(localBits) || localBits < 1 || localBits > 32) refuse("local-bits");
+  const vertexWidth = p["vertex-width"];
+  if (!uint(vertexWidth) || vertexWidth < 2) refuse("vertex-width");
+  const edgeWidth = p["edge-width"];
+  if (!uint(edgeWidth) || edgeWidth < 3) refuse("edge-width");
+  const cost = p["cost"];
+  if (cost !== "ds" && cost !== "dm") refuse("cost");
+  // One that is not a uint is as if not given (PROFILES.md).
+  const costPerKm = p["cost-per-km"];
+  return {
+    precisions: precisions as number[],
+    levelStarts: levelStarts as number[],
+    localBits: localBits as number,
+    vertexWidth: vertexWidth as number,
+    edgeWidth: edgeWidth as number,
+    cost: cost as CostUnit,
+    costPerKm: uint(costPerKm) ? costPerKm : null,
+  };
+}
+
+const RADIUS = 6_371_000;
+const RAD = Math.PI / 180;
+
+/** Metres between two points along a sphere of radius 6,371 km, the distance
+ * `cost-per-km` bounds edges over (PROFILES.md). */
+export function metres([lon1, lat1]: LonLat, [lon2, lat2]: LonLat): number {
+  const a = Math.sin(((lat2 - lat1) * RAD) / 2) ** 2 + Math.cos(lat1 * RAD) * Math.cos(lat2 * RAD) * Math.sin(((lon2 - lon1) * RAD) / 2) ** 2;
+  return 2 * RADIUS * Math.asin(Math.sqrt(Math.min(1, a)));
+}

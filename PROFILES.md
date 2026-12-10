@@ -17,7 +17,7 @@ same question from it.
 A profile says what the terms and the payload of a conforming file are, and
 names the parameters a reader needs, which the file carries in
 `profile.params`. It may require a tokenizer that leaves its terms as they are,
-and a payload codec.
+a payload codec, and how many documents a payload block holds.
 
 It does not change how a file is read. A reader that does not know a profile
 reads the file as any other: every section, bound and check in `SPEC.md`
@@ -114,23 +114,101 @@ precisions need not be in order. A file with no profile and no
 `geohash-precisions` is not read as this profile; a file with another profile
 is not either, whatever its `attrs` say.
 
+### `graph-cells`
+
+A directed graph with costs, a road network most often, cut into geohash
+cells, so that a search reads the part of the network it reaches and no more:
+a route between two points (Re:Earth Whereabouts' `pipeline/drive-route`).
+Read by the routing engine, `mokuji/routing` in TypeScript.
+
+**Parameters.**
+
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `precisions` | array of uint | yes | The geohash length of each level's cells, each 1 to 12; one to ten levels |
+| `level-starts` | array of uint | yes | Each level's first document, one for each of `precisions`: 0 first, never decreasing |
+| `local-bits` | uint | yes | The bits of a vertex key that number a vertex within its cell, 1 to 32 |
+| `vertex-width` | uint | yes | Numbers a vertex takes in `n`, at least 2 |
+| `edge-width` | uint | yes | Numbers an edge takes in `e`, at least 3 |
+| `cost` | text | yes | The unit of an edge's cost: `ds`, tenths of a second, or `dm`, decimetres |
+| `cost-per-km` | uint | no | A lower bound on the cost of a kilometre, as the crow flies, below |
+
+A reader ignores a parameter it does not know, and does not search a file
+whose parameters it cannot use: one missing or out of range, `level-starts`
+not as long as `precisions`, or a `cost` it does not know. It treats a
+`cost-per-km` that is not a uint as not given.
+
+**Levels.** The network is split into levels, each edge into exactly one: level
+0 holds the roads a long route keeps to, motorways and trunk roads, and each
+level after it the roads below the one before. A level is cut into cells of
+its precision; the geohash is the one `geohash-cover` defines. A vertex
+belongs to each level that has one of its edges, and has a cell at each.
+
+**Terms.** A cell's term is its level, as one decimal digit, then its geohash:
+`0xn7`, `1xn76u`, `2xn76ur`. The documents are the cells, in the order of
+their terms, so that each level is a run starting at its `level-starts`. The
+tokenizer leaves a term as it is (`identity`, `space-split`). Each payload
+block holds one document, so that reading a cell reads that cell and nothing
+else.
+
+**Vertex keys.** A vertex at a level has the key `doc × 2^local-bits + i`, where
+`doc` is its cell there and `i` its place in that cell's `n`. Every key is
+below 2^53. An edge names the vertex it goes to by its key, so following it
+reads the cell `⌊key / 2^local-bits⌋` by document ID (`SPEC.md` §4, payload by
+document ID), without the dictionary.
+
+**Payload.** A cell's payload is a JSON object (RFC 8259) in UTF-8, and holds:
+
+- `n`: its vertices, `vertex-width` numbers each, the first two the vertex's
+  longitude and latitude in integer millionths of a degree. The point is in
+  the cell, to within that rounding.
+- `e`: the edges leaving its vertices at its level, `edge-width` numbers each:
+  the place in `n` of the vertex it leaves, the key of the vertex it goes to
+  at the same level, and its cost, a non-negative integer in the `cost` unit.
+  A road driven both ways is two edges.
+- `u`: the same vertices at the other levels, two numbers each: a place in
+  `n` and the vertex's key at another level. Moving between a vertex's levels
+  costs nothing.
+- `r`: the documents of the cells around it at its level, up to eight, for a
+  reader to read ahead.
+
+Each is a flat array of integers; `e`, `u` and `r` may be empty. The numbers past
+the first ones in a vertex or an edge, and the object's other keys, are the
+application's, and a reader that does not know them ignores them. Such a
+field may restrict the network, as turns a car may not make do; a reader that
+ignores it answers for the network without that restriction. A payload
+otherwise not in this form makes the question unanswerable, and a reader
+reports an error.
+
+**The question.** The cheapest route from one vertex to another: a path along
+edges, and between a vertex's levels, whose costs add up to the least. A
+search finds its ends by looking up the cells around them, which is a query
+of those terms, and reads every cell after that by document ID, each read
+bounded as `SPEC.md` §4 says; how many it makes depends on how far the search
+spreads, and no profile bounds that.
+
+With `cost-per-km`, every edge costs at least its ends' distance in kilometres
+times `cost-per-km`, the distance being along a sphere of radius 6,371 km
+between the points as `n` writes them; a writer that gives it makes sure of
+that, so that an A* search may use it and still find the cheapest route.
+
+**Conformance.** Tested with the routing engine (`js/test/routing.test.js`), the one reader so far.
+
 ## Candidates
 
 Written down from what a demo already does, and not registered until what is
 listed as open is settled.
 
-### `graph-cells`
+### `graph-ch`
 
-A road network cut into geohash cells, one cell a document and a payload
-block, a vertex named by its cell's document ID and its place in the cell, so
-that following an edge reads the next cell by document ID, with no dictionary
-in the loop (`demo/routing`; `SPEC.md` §4, payload by document ID). The demo
-records `cell-precision`, `main-cell-precision` and `place-bits` in `attrs`.
+Contraction hierarchies over a `graph-cells` network, in a file of its own
+bound to the network's (`SPEC.md` §6.1), so that a long route is searched
+over a few thousand vertices and a short one reads nothing of it. Written down
+from Re:Earth Whereabouts' `pipeline/drive-route/ch.ts`: cells of their own
+keyed `c<geohash>`, a core document, and documents a shortcut is unpacked
+from. `demo/routing` lays one out differently.
 
-Open: the payload layout of vertices and edges, which the demo and Re:Earth
-Whereabouts write differently; levels; whether a hierarchy file (contraction
-hierarchies, bound to its network by `SPEC.md` §6.1) is the same profile or
-one of its own.
+Open: everything, since only Whereabouts writes and reads this layout.
 
 ### `ivf-pq`
 

@@ -1,0 +1,35 @@
+import type { MokujiIndex } from "../mokuji.js";
+/** The profile's identifier in the registry. */
+export declare const PROFILE = "graph-cells";
+/** Longitude and latitude, in degrees. */
+export type LonLat = [number, number];
+/** The units an edge's cost may be in. */
+export type CostUnit = "ds" | "dm";
+/** A graph-cells file's parameters, as PROFILES.md names them. */
+export interface GraphParams {
+    /** The geohash length of each level's cells. */
+    precisions: number[];
+    /** Each level's first document. */
+    levelStarts: number[];
+    /** The bits of a key that number a vertex within its cell. */
+    localBits: number;
+    /** Numbers a vertex takes in `n`. */
+    vertexWidth: number;
+    /** Numbers an edge takes in `e`. */
+    edgeWidth: number;
+    /** The unit of an edge's cost: tenths of a second, or decimetres. */
+    cost: CostUnit;
+    /** A lower bound on the cost of a kilometre as the crow flies, or null. */
+    costPerKm: number | null;
+}
+/** A file this engine cannot search, or a payload not in the profile's form. */
+export declare class RoutingError extends Error {
+    constructor(message: string);
+}
+/** The parameters of a file that follows graph-cells, or a RoutingError
+ * saying why it cannot be searched: another profile, or parameters missing or
+ * out of range. Parameters the profile does not name are ignored. */
+export declare function paramsOf(index: MokujiIndex): GraphParams;
+/** Metres between two points along a sphere of radius 6,371 km, the distance
+ * `cost-per-km` bounds edges over (PROFILES.md). */
+export declare function metres([lon1, lat1]: LonLat, [lon2, lat2]: LonLat): number;

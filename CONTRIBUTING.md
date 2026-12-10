@@ -66,23 +66,33 @@ function it calls does, unless only building from a corpus needs it.
 
 An engine answers one kind of question over files that follow one profile
 (`PROFILES.md`): a route through a road graph, the nearest vectors to a
-query. It is a package of its own under `engines/`, built on the libraries
-above, and it holds both halves of its profile: the builder that turns data
-into a corpus `mokuji build` takes, and the search that reads the file.
+query. It is a module of the library, one in each language it is written in
+— `mokuji/routing` in TypeScript, and where it is added, `mokuji.routing`,
+`github.com/reearth/mokuji/go/routing` and `mokuji::routing` behind a cargo
+feature — and it holds both halves of its profile: the builder that writes
+such a file, and the search that reads it. It ships with the library, at the
+library's version.
 
-- **An engine names its languages.** Its README says which languages it is
-  written in. It starts in the one its first user needs, and another is
-  added when someone needs it there. A language an engine lacks is not a gap
-  in the sense above, and is not listed under "Where it differs".
+- **An engine names its languages.** The README of each language it is in
+  shows it; a language without it does not mention it. It starts in the one
+  its first user needs, and another is added when someone needs it there. A
+  language an engine lacks is not a gap in the sense above, and is not
+  listed under "Where it differs".
 - **Within its languages, an engine is one engine.** Written in more than
   one, it gives the same answer and costs the same reads in each, and its
-  tests ask the same questions, as the libraries' do.
-- **An engine uses only what the libraries make public.** When it needs
-  something they do not offer, such as a way to read a file, that goes into
-  the libraries under the rules above, in all four languages, and not into
-  the engine.
+  tests ask the same questions, as the libraries' do; the questions go into
+  `conformance/` once a second language answers them.
+- **An engine depends on nothing but the library.** It uses what the library
+  makes public; when it needs something the library does not offer, such as
+  a way to read a file, that goes into the library under the rules above, in
+  all four languages. What it would need from elsewhere — a model to embed a
+  query, say — it asks for through an interface the application implements,
+  so that the library brings in nothing new for those who never use it.
+- **An engine is experimental until its README says otherwise.** Its API
+  may change in any release until then; the library's other promises are not
+  held back by it.
 - **The profile is written down before the engine depends on it.** Its
-  entry in `PROFILES.md` defines the terms, the payload and the parameters
-  precisely enough that the engine could be written again from it, in a
-  language it does not have yet. The engine's code is one reading of that
-  entry, not the definition.
+  entry in `PROFILES.md` says what the terms, the parameters and the parts of
+  the payload every file has mean, so that another program can read the same
+  files. What one application adds to the payload stays out of the entry; an
+  engine may read it, and another program ignores it.

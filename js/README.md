@@ -289,6 +289,69 @@ valid encodings a compressor emits. Such a file says the same thing and every
 reader reads it; its `generator.name` is `mokuji-js`, and a rebuild is
 checked on the same runtime.
 
+## Routes over a road network
+
+`mokuji/routing` is an engine (see
+[CONTRIBUTING.md](../CONTRIBUTING.md#engines)): it writes and searches files
+of the [`graph-cells`](../PROFILES.md#graph-cells) profile, a road network cut
+into geohash cells, so that a route reads the part of the network it spreads
+over. It is in TypeScript only, and experimental: its API may change in any
+release.
+
+```js
+import { RoutingGraph, writeGraph } from "mokuji/routing";
+
+const file = await writeGraph({
+  points: [[139.7, 35.65], [139.703, 35.65] /* … */], // [lon, lat]
+  edges: [
+    { from: 0, to: 1, cost: 360, level: 2 }, // tenths of a second
+    { from: 1, to: 0, cost: 360, level: 2 }, // a road driven both ways is two edges
+    // …
+  ],
+  precisions: [4, 5, 6], // level 0 in geohash-4 cells, level 1 in 5, level 2 in 6
+  cost: "ds",
+  metadata: { sources: [{ contentHash: "sha2-256:…", uri: "…" }] },
+});
+
+const graph = await RoutingGraph.open("https://example.com/roads.mokuji");
+const route = await graph.route([139.70, 35.65], [139.73, 35.68]);
+// { found: true, cost, keys, line: [[lon, lat], …], snapped: [m, m], cellsRead, rounds }
+```
+
+Level 0 holds the roads a long route keeps to; each level after it the roads
+below. The writer records `cost-per-km`, so that a search can use A*: the
+least cost a kilometre any edge has, rounded down and a hair below, so that
+every edge still costs at least that by another reader's arithmetic. It is
+left out when that comes to 0, as when an edge between two points costs
+nothing. `vertexExtra` and an edge's `extra` add the application's own
+integers after the profile's, which the search ignores.
+
+Each end is snapped to the nearest vertex in the cells around it, at every
+level unless `snapLevels` says which. The search is A* with `cost-per-km` as
+its bound, or Dijkstra without it, and reads a cell by document ID when an
+edge first reaches it. With those, in the same read, come the cells around
+the cell the search is stepping from (`prefetch: false` to read only what the
+edges reach). Cells read stay read, for the next route.
+
+By default every level is followed everywhere, and the route is the cheapest
+there is. `radius[level]` gives how far, in metres, from the vertex either end
+was snapped to that level's edges are followed; level 0 is followed
+everywhere, whatever `radius[0]` says. `[Infinity, 10000, 3000]` keeps a long
+drive to main roads between the streets at its ends, and reads far fewer
+cells, at the price of a route that may cost a little more. `maxCells` gives
+up after that many cells.
+
+A file of another profile, or whose parameters the engine cannot use, is
+refused with a `RoutingError` when the graph is made; a cell not in the
+profile's form, or a key or document past the end of the file, when it is
+read.
+
+The profile defines the network and its costs, and the search answers for
+that network. What an application adds to the payload is its own: turns a car
+may not make, roads a drive may keep off, the geometry of a road between its
+ends. A file written with such restrictions is searched as if they were not
+there.
+
 ## Install
 
 ```sh

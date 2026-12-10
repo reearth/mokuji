@@ -1,0 +1,273 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { MokujiBuilder, MokujiIndex, encodeMetadata, geohash } from "../dist/index.js";
+import { RoutingError, RoutingGraph, metres, paramsOf, writeGraph } from "../dist/routing/index.js";
+
+const SOURCE = { sources: [{ contentHash: "sha2-256:" + "0".repeat(64) }] };
+
+/** A grid of streets, `size` by `size` points 0.003° apart near Tokyo, both
+ * ways at level 2 (30 km/h), with row 5 a main road at level 1 (60 km/h) and
+ * column 5 a trunk road at level 0 (90 km/h), each the only edge between its
+ * two points. Costs are tenths of a second, rounded up. */
+function grid(size = 12) {
+  const points = [];
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) points.push([139.7 + x * 0.003, 35.65 + y * 0.003]);
+  const at = (x, y) => y * size + x;
+  const edges = [];
+  const road = (a, b, kmh, level, extra) => {
+    const ds = Math.ceil((metres(points[a], points[b]) / (kmh / 3.6)) * 10);
+    edges.push({ from: a, to: b, cost: ds, level, ...(extra ? { extra } : {}) }, { from: b, to: a, cost: ds, level, ...(extra ? { extra } : {}) });
+  };
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (x + 1 < size) road(at(x, y), at(x + 1, y), y === 5 ? 60 : 30, y === 5 ? 1 : 2);
+      if (y + 1 < size) road(at(x, y), at(x, y + 1), x === 5 ? 90 : 30, x === 5 ? 0 : 2);
+    }
+  }
+  return { points, edges, at };
+}
+
+/** The cheapest cost from `a` to `b` over the edges, by Dijkstra in memory. */
+function cheapest(points, edges, a, b) {
+  const out = points.map(() => []);
+  for (const e of edges) out[e.from].push(e);
+  const best = new Map([[a, 0]]);
+  const done = new Set();
+  for (;;) {
+    let v = -1;
+    for (const [k, g] of best) if (!done.has(k) && (v < 0 || g < best.get(v))) v = k;
+    if (v < 0) return null;
+    if (v === b) return best.get(v);
+    done.add(v);
+    for (const e of out[v]) if (best.get(v) + e.cost < (best.get(e.to) ?? Infinity)) best.set(e.to, best.get(v) + e.cost);
+  }
+}
+
+/** A point as the file writes it, in millionths of a degree. */
+const written = ([lon, lat]) => [Math.round(lon * 1e6) / 1e6, Math.round(lat * 1e6) / 1e6];
+
+async function open(bytes) {
+  return RoutingGraph.open(new Blob([bytes]));
+}
+
+test("a route costs what the cheapest path over the edges does", async () => {
+  const { points, edges, at } = grid();
+  const file = await writeGraph({ points, edges, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE });
+  for (const [a, b] of [
+    [at(0, 0), at(11, 11)],
+    [at(1, 9), at(10, 2)],
+    [at(5, 5), at(5, 6)],
+    [at(3, 3), at(3, 3)],
+  ]) {
+    const graph = await open(file);
+    const route = await graph.route(points[a], points[b]);
+    assert.equal(route.found, true);
+    assert.equal(route.cost, cheapest(points, edges, a, b));
+    assert.deepEqual(route.line[0], written(points[a]));
+    assert.deepEqual(route.line.at(-1), written(points[b]));
+    // Snapped to the vertex itself, within the rounding to millionths.
+    assert.ok(route.snapped.every((m) => m < 0.1));
+  }
+});
+
+test("the writer records the parameters, and the most cost-per-km the edges allow", async () => {
+  const { points, edges } = grid();
+  const index = await MokujiIndex.open(new Blob([await writeGraph({ points, edges, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE })]));
+  const params = paramsOf(index);
+  assert.equal(index.profile.id, "graph-cells");
+  assert.deepEqual(params.precisions, [4, 5, 6]);
+  assert.equal(params.localBits, 20);
+  assert.equal(params.vertexWidth, 2);
+  assert.equal(params.edgeWidth, 3);
+  assert.equal(params.cost, "ds");
+  // The least cost a kilometre of any edge, rounded down: 90 km/h is 400
+  // tenths of a second a kilometre, and rounding each cost up only adds.
+  const least = Math.min(...edges.map((e) => (e.cost * 1000) / metres(written(points[e.from]), written(points[e.to]))));
+  assert.equal(params.costPerKm, Math.floor(least * (1 - 1e-9)));
+  assert.ok(params.costPerKm >= 400 && params.costPerKm < 410, String(params.costPerKm));
+  assert.equal(index.tokenizerId, "identity");
+  // Each level is a run of documents in term order, starting where it says:
+  // one geohash-4 cell holds the trunk road, two geohash-5 cells the main
+  // road, and the streets span the rest.
+  assert.deepEqual(params.levelStarts, [0, 1, 3]);
+  const graph = new RoutingGraph(index);
+  for (const level of [0, 1, 2]) {
+    const docs = await graph.cellsAround(points[5 * 12 + 5], level);
+    assert.ok(docs.length > 0);
+    assert.ok(docs.every((d) => graph.levelOf(d) === level));
+  }
+  for (const e of edges) {
+    assert.ok(e.cost >= (metres(points[e.from], points[e.to]) / 1000) * params.costPerKm);
+  }
+});
+
+test("without cost-per-km the search is Dijkstra, and finds the same cost", async () => {
+  const { points, edges, at } = grid();
+  const free = [...edges, { from: at(0, 0), to: at(0, 1), cost: 0, level: 2 }];
+  const file = await writeGraph({ points, edges: free, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE });
+  const graph = await open(file);
+  assert.equal(graph.params.costPerKm, null);
+  const route = await graph.route(points[at(0, 0)], points[at(11, 11)]);
+  assert.equal(route.cost, cheapest(points, free, at(0, 0), at(11, 11)));
+});
+
+test("a finite radius keeps a level's edges near the ends, and can cost more", async () => {
+  // Row 0 from end to end is 5.7 km of streets; with streets only within
+  // 2 km of an end, the route climbs 1.7 km to the main road on row 5.
+  const { points, edges, at } = grid(20);
+  const file = await writeGraph({ points, edges, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE });
+  const everywhere = await (await open(file)).route(points[at(0, 0)], points[at(19, 0)]);
+  const near = await (await open(file)).route(points[at(0, 0)], points[at(19, 0)], { radius: [Infinity, Infinity, 2000] });
+  assert.equal(everywhere.cost, cheapest(points, edges, at(0, 0), at(19, 0)));
+  assert.ok(everywhere.line.every(([, lat]) => lat === written(points[0])[1]));
+  assert.equal(near.found, true);
+  assert.ok(near.cost > everywhere.cost);
+  assert.ok(near.line.some(([, lat]) => lat === written(points[at(0, 5)])[1]));
+  assert.ok(near.cellsRead < everywhere.cellsRead);
+});
+
+test("an application's numbers past the profile's are ignored", async () => {
+  const { points, edges, at } = grid();
+  const extra = edges.map((e) => ({ ...e, extra: [7, -1] }));
+  const file = await writeGraph({ points, vertexExtra: points.map(() => [1]), edges: extra, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE });
+  const graph = await open(file);
+  assert.equal(graph.params.vertexWidth, 3);
+  assert.equal(graph.params.edgeWidth, 5);
+  const route = await graph.route(points[at(2, 1)], points[at(9, 10)]);
+  assert.equal(route.cost, cheapest(points, edges, at(2, 1), at(9, 10)));
+});
+
+test("a search reads a cell at most once, by document ID", async () => {
+  const { points, edges, at } = grid();
+  const graph = await open(await writeGraph({ points, edges, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE }));
+  graph.index.resetStats();
+  const route = await graph.route(points[at(0, 0)], points[at(11, 11)]);
+  // The dictionary is held, so the ends are found without a read, and each
+  // cell is a block of its own (SPEC.md §4, payload by document ID).
+  assert.ok(graph.index.stats.requests <= route.cellsRead, JSON.stringify(graph.index.stats));
+  const again = await graph.route(points[at(0, 0)], points[at(11, 11)]);
+  assert.equal(again.rounds, route.rounds);
+  assert.equal(again.cost, route.cost);
+});
+
+/** A file of one cell with this payload and these parameters. */
+async function oneCell(payload, params, profile = "graph-cells") {
+  const builder = new MokujiBuilder({ docsPerPayloadBlock: 1 });
+  builder.addDocument(payload);
+  builder.addPosting("0xn76", 0);
+  return builder.finish(encodeMetadata({ ...SOURCE, tokenizerId: "identity", profile: { id: profile, params } }));
+}
+
+const PARAMS = { precisions: [5], "level-starts": [0], "local-bits": 20, "vertex-width": 2, "edge-width": 3, cost: "ds" };
+
+test("a file of another profile, or with parameters it cannot use, is refused", async () => {
+  const payload = JSON.stringify({ n: [139700000, 35650000], e: [], u: [], r: [] });
+  await assert.rejects(open(await oneCell(payload, PARAMS, "geohash-cover")), RoutingError);
+  for (const bad of [
+    { precisions: [13] },
+    { "level-starts": [1] },
+    { "level-starts": [0, 0] },
+    { "local-bits": 0 },
+    { "edge-width": 2 },
+    { cost: "s" },
+  ]) {
+    await assert.rejects(open(await oneCell(payload, { ...PARAMS, ...bad })), RoutingError, JSON.stringify(bad));
+  }
+  // A parameter it does not know is ignored; a cost-per-km not a uint, as if not given.
+  const graph = await open(await oneCell(payload, { ...PARAMS, later: 1, "cost-per-km": "fast" }));
+  assert.equal(graph.params.costPerKm, null);
+});
+
+test("a cell not in the profile's form is an error, not a road left out", async () => {
+  for (const payload of ["{", "[]", JSON.stringify({ n: [1], e: [], u: [], r: [] }), JSON.stringify({ n: [1, 2], e: [5, 0, 1], u: [], r: [] }), JSON.stringify({ n: [1, 2], e: [], r: [] })]) {
+    const graph = await open(await oneCell(payload, PARAMS));
+    await assert.rejects(graph.load([0]), RoutingError, payload);
+  }
+});
+
+test("the writer refuses what it cannot write", async () => {
+  const { points, edges } = grid(3);
+  await assert.rejects(writeGraph({ points, edges: [], precisions: [6], cost: "ds", metadata: SOURCE }), RoutingError);
+  await assert.rejects(writeGraph({ points, edges, precisions: [6], cost: "ds", metadata: SOURCE }), RoutingError); // the streets are level 2
+  await assert.rejects(writeGraph({ points, edges: edges.map((e) => ({ ...e, level: 0 })), precisions: [6], cost: "s", metadata: SOURCE }), RoutingError);
+  await assert.rejects(writeGraph({ points, edges: [{ from: 0, to: 1, cost: -1, level: 0 }], precisions: [6], cost: "ds", metadata: SOURCE }), RoutingError);
+  await assert.rejects(writeGraph({ points, edges: [{ from: 0, to: 9, cost: 1, level: 0 }], precisions: [6], cost: "ds", metadata: SOURCE }), RoutingError);
+  await assert.rejects(writeGraph({ points, edges: edges.map((e) => ({ ...e, level: 0 })), precisions: [6], cost: "ds", localBits: 1, metadata: SOURCE }), RoutingError);
+});
+
+test("an end is snapped at the levels asked, and a radius is measured from where it was snapped", async () => {
+  const { points, edges, at } = grid();
+  const file = await writeGraph({ points, edges, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE });
+  // The crossing of the trunk road and the main road has no street.
+  const crossing = points[at(5, 5)];
+  const all = await (await open(file)).route(crossing, points[at(5, 6)]);
+  assert.ok(all.snapped[0] < 0.1);
+  const streets = await (await open(file)).route(crossing, points[at(5, 6)], { snapLevels: [2] });
+  assert.ok(streets.snapped[0] > 250); // the next street vertex, 0.003° along
+  await assert.rejects((await open(file)).route(crossing, crossing, { snapLevels: [3] }), RangeError);
+  // 200 m off the street at the corner, with streets followed only 100 m
+  // from an end: the end's own vertex is still followed.
+  const off = [points[0][0] - 0.0022, points[0][1]];
+  const route = await (await open(file)).route(off, points[at(1, 0)], { radius: [Infinity, Infinity, 100] });
+  assert.equal(route.found, true);
+  assert.ok(route.snapped[0] > 150);
+  assert.equal(route.cost, cheapest(points, edges, at(0, 0), at(1, 0)));
+});
+
+test("a search gives up past maxCells, and reads only what the edges reach without prefetch", async () => {
+  const { points, edges, at } = grid();
+  const file = await writeGraph({ points, edges, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE });
+  const gaveUp = await (await open(file)).route(points[at(0, 0)], points[at(11, 11)], { maxCells: 1 });
+  assert.equal(gaveUp.found, false);
+  assert.match(gaveUp.reason, /gave up/);
+  const ahead = await (await open(file)).route(points[at(0, 0)], points[at(11, 11)]);
+  const reached = await (await open(file)).route(points[at(0, 0)], points[at(11, 11)], { prefetch: false });
+  assert.equal(reached.cost, ahead.cost);
+  assert.ok(reached.rounds >= ahead.rounds);
+  await assert.rejects((await open(file)).route(points[0], points[1], { radius: [NaN] }), RangeError);
+  await assert.rejects((await open(file)).route([200, 0], points[1]), RangeError);
+});
+
+test("cells whose postings are stored, not implied, are found all the same", async () => {
+  // A term before the cells takes the first term ID, so no cell's postings
+  // can be implied by its own (SPEC.md 5.3.4): the writer stores them.
+  const payload = (n, e, r) => JSON.stringify({ n, e, u: [], r });
+  const builder = new MokujiBuilder({ docsPerPayloadBlock: 1 });
+  const [p, q] = [[139.7, 35.65], [139.71, 35.65]];
+  const [cp, cq] = [p, q].map(([lon, lat]) => `0${geohash(lat, lon, 6)}`);
+  assert.ok(cp < cq);
+  builder.addDocument(payload([139700000, 35650000], [0, 2 ** 20, 10], []));
+  builder.addDocument(payload([139710000, 35650000], [], []));
+  builder.addPosting("!", 0);
+  builder.addPosting("!", 1);
+  builder.addPosting(cp, 0);
+  builder.addPosting(cq, 1);
+  const file = await builder.finish(encodeMetadata({ ...SOURCE, tokenizerId: "identity", profile: { id: "graph-cells", params: { ...PARAMS, precisions: [6] } } }));
+  const graph = await open(file);
+  const route = await graph.route(p, q);
+  assert.equal(route.found, true);
+  assert.equal(route.cost, 10);
+});
+
+test("a key or document past the file, or at another level, is an error", async () => {
+  const two = { ...PARAMS, precisions: [5, 6], "level-starts": [0, 1] };
+  async function twoCells(first) {
+    const builder = new MokujiBuilder({ docsPerPayloadBlock: 1 });
+    builder.addDocument(first);
+    builder.addDocument(JSON.stringify({ n: [139700000, 35650000], e: [], u: [], r: [] }));
+    builder.addPosting("0xn76g", 0);
+    builder.addPosting("1xn76gw", 1);
+    return builder.finish(encodeMetadata({ ...SOURCE, tokenizerId: "identity", profile: { id: "graph-cells", params: two } }));
+  }
+  for (const first of [
+    { n: [139700000, 35650000], e: [0, 2 ** 20, 1], u: [], r: [] }, // an edge to level 1
+    { n: [139700000, 35650000], e: [0, 5 * 2 ** 20, 1], u: [], r: [] }, // past the file
+    { n: [139700000, 35650000], e: [], u: [0, 0], r: [] }, // "another level" at its own
+    { n: [139700000, 35650000], e: [], u: [], r: [1] }, // a cell around it at another level
+  ]) {
+    const graph = await open(await twoCells(JSON.stringify(first)));
+    await assert.rejects(graph.load([0]), RoutingError, JSON.stringify(first));
+  }
+  const graph = await open(await twoCells(JSON.stringify({ n: [139700000, 35650000], e: [], u: [], r: [] })));
+  await assert.rejects(graph.load([7]), RoutingError);
+});
