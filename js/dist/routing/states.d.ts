@@ -72,3 +72,7 @@ export declare class Lists {
     static of(count: number, pairs: number, placeOf: (i: number) => number, valueOf: (i: number) => number): Lists;
     get(place: number): Float64Array;
 }
+/** `a`'s numbers from `start` to `end`, as an array: by a loop, which is
+ * several times as quick as Array.from over a view, and a search makes one
+ * for each step a rule is asked about. */
+export declare function numbersOf(a: Float64Array, start: number, end: number): number[];

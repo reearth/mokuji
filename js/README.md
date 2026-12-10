@@ -408,8 +408,10 @@ none is cheaper. A vertex is searched once in each state, by `id`, and the
 goal is reached in any. `snapTo` keeps an end off the vertices it refuses;
 a vertex's `numbers` are `n`'s in the network and `p`'s in a hierarchy,
 which differ, so it says which (`source`). A route gives the network's edges
-it took, `edges`, each with its numbers past the profile's, which
-`writeGraph` and `writeHierarchy` write from an edge's `extra`.
+it took, `edges`, each with its ends' `points` and its numbers past the
+profile's, which `writeGraph` and `writeHierarchy` write from an edge's
+`extra`. A rule that knows a vertex by one key and meets it by another asks
+`graph.keysOf(key)` for its keys at every level, where its cell is read.
 
 Over a hierarchy, a step may be a shortcut, and a rule sees only its ends:
 not the vertices it passes, nor the edges at its ends. Rules hold there only
@@ -419,6 +421,13 @@ makes it needless, leaves the vertices a rule is about uncontracted, and
 gives each edge, in numbers of its own, what a rule asks of its ends (Re:Earth
 Whereabouts' drive hierarchy gives its first and last segment, and the
 vertices after its start and before its end).
+
+A server answering many routes over one hierarchy reads its core once,
+`await RoutingHierarchy.readCore(index)`, and gives it to each
+`new RoutingHierarchy(index, graph, core)`, which then reads it neither from
+the file nor from its JSON. `hierarchy.cellsNear(point, metres)` gives the
+cells a search reads about an end, for an application that reads them in
+the same round as its own.
 
 ## Install
 

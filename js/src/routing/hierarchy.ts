@@ -5,7 +5,7 @@
 import { MokujiIndex } from "../mokuji.js";
 import type { OpenOptions } from "../mokuji.js";
 import { geohash } from "../query.js";
-import { Lists, StateHeap, States } from "./states.js";
+import { Lists, StateHeap, States, numbersOf } from "./states.js";
 import { prefetches } from "./graph.js";
 import type { Route, RouteEdge, RouteOptions, RoutingGraph, Step, Vertex } from "./graph.js";
 import { RoutingError, hierarchyParamsOf, metres } from "./profile.js";
@@ -47,6 +47,68 @@ interface Taken {
 
 const isInts = (value: unknown): value is number[] => Array.isArray(value) && value.every((x) => Number.isSafeInteger(x));
 
+function parseCell(index: MokujiIndex, params: HierarchyParams, doc: number, text: string): HierarchyCell {
+  const { vertexWidth: vw, edgeWidth: ew, unpackStart } = params;
+  const refuse = (what: string): never => {
+    throw new RoutingError(`cell ${doc}'s payload is not graph-ch: ${what}`);
+  };
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    refuse("not JSON");
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) refuse("not an object");
+  const { k, p, w, e, u, ...payload } = value as Record<string, unknown>;
+  // Names are keys the search's maps hold, which are never negative.
+  if (!isInts(k) || k.some((name) => name < 0)) refuse("k");
+  const count = (k as number[]).length;
+  if (!isInts(p) || p.length !== count * vw) refuse("p");
+  if (!Number.isSafeInteger(w) || (w as number) < unpackStart || (w as number) > index.numDocs) refuse("w");
+
+  if (!isInts(e) || e.length % ew) refuse("e");
+  if (!isInts(u) || u.length % 2) refuse("u");
+  const edges = e as number[];
+  for (let j = 0; j < edges.length; j += ew) {
+    const [at, kind, , cost, id, other] = edges.slice(j, j + 6) as [number, number, number, number, number, number];
+    const [, , name] = edges.slice(j, j + 3) as [number, number, number];
+    if (at < 0 || at >= count || kind < 0 || kind > 2 || name < 0 || cost < 0 || id < 0 || other < 0 || other >= unpackStart) refuse("e");
+    // The unpack document of a vertex that owns edges is one of the file's
+    // (one that owns none may name any, as the writer's 0 past the last).
+    const unpack = (w as number) + (p as number[])[at * vw + 2]!;
+    if (unpack < unpackStart || unpack >= index.numDocs) refuse("p");
+  }
+  const ups = u as number[];
+  for (let j = 0; j < ups.length; j += 2) if (ups[j]! < 0 || ups[j]! >= count) refuse("u");
+  const offsets = (into: boolean) => {
+    const js: number[] = [];
+    for (let j = 0; j < edges.length; j += ew) if ((edges[j + 1] === 1) === into) js.push(j);
+    return Lists.of(count, js.length, (i) => edges[js[i]!]!, (i) => js[i]!);
+  };
+  // In typed arrays, and the payload without the profile's keys, as the
+  // network's cells are.
+  return {
+    k: Float64Array.from(k as number[]),
+    local: new Map((k as number[]).map((name, i) => [name, i])),
+    p: Float64Array.from(p as number[]),
+    w: w as number,
+    e: Float64Array.from(edges),
+    out: offsets(false),
+    into: offsets(true),
+    up: Lists.of(count, ups.length / 2, (j) => ups[j * 2]!, (j) => ups[j * 2 + 1]!),
+    payload,
+  };
+}
+
+/** A hierarchy's core, read (RoutingHierarchy.readCore): the same for every
+ * search over its file, and changed by none, so that searches one after
+ * another may share it rather than each read it again. */
+export interface HierarchyCore {
+  readonly index: MokujiIndex;
+  /** @internal */
+  readonly cell: HierarchyCell;
+}
+
 /** Contraction hierarchies over a network's upper levels, in a graph-ch file
  * bound to the network's, and what of it has been read. */
 export class RoutingHierarchy {
@@ -66,14 +128,28 @@ export class RoutingHierarchy {
 
   /** A hierarchy over a file already open; a RoutingError if it does not
    * follow graph-ch, its parameters are not usable, or it is not bound to
-   * `graph`'s file, so that its keys may be another network's. */
-  constructor(index: MokujiIndex, graph: RoutingGraph) {
+   * `graph`'s file, so that its keys may be another network's. `core`, read
+   * from this file by readCore, is not read again. */
+  constructor(index: MokujiIndex, graph: RoutingGraph, core?: HierarchyCore) {
     this.params = hierarchyParamsOf(index);
     if (!index.boundTo(graph.index)) throw new RoutingError("the hierarchy is not bound to this network's file");
     if (this.params.levels > graph.params.precisions.length) throw new RoutingError("the hierarchy is over more levels than the network has");
     if (this.params.unpackStart > index.numDocs) throw new RoutingError("the hierarchy's unpack-start is past its last document");
     this.index = index;
     this.graph = graph;
+    if (core) {
+      if (core.index !== index) throw new RoutingError("a core read from another file");
+      this.cells.set(this.core, core.cell);
+    }
+  }
+
+  /** Reads a graph-ch file's core, in a round of its own, for hierarchies
+   * over the file to share (the constructor's `core`). */
+  static async readCore(index: MokujiIndex): Promise<HierarchyCore> {
+    const params = hierarchyParamsOf(index);
+    const doc = params.unpackStart - 1;
+    const [text] = await index.payloadSpan([doc]);
+    return { index, cell: parseCell(index, params, doc, text!) };
   }
 
   /** The core's document. */
@@ -88,61 +164,9 @@ export class RoutingHierarchy {
     for (const d of want) if (d < 0 || d >= this.params.unpackStart) throw new RoutingError(`document ${d} is not a cell of the hierarchy`);
     this.rounds++;
     const texts = await this.index.payloadSpan(want);
-    want.forEach((d, i) => this.cells.set(d, this.parse(d, texts[i]!)));
+    want.forEach((d, i) => this.cells.set(d, parseCell(this.index, this.params, d, texts[i]!)));
   }
 
-  private parse(doc: number, text: string): HierarchyCell {
-    const { vertexWidth: vw, edgeWidth: ew, unpackStart } = this.params;
-    const refuse = (what: string): never => {
-      throw new RoutingError(`cell ${doc}'s payload is not graph-ch: ${what}`);
-    };
-    let value: unknown;
-    try {
-      value = JSON.parse(text);
-    } catch {
-      refuse("not JSON");
-    }
-    if (value === null || typeof value !== "object" || Array.isArray(value)) refuse("not an object");
-    const { k, p, w, e, u, ...payload } = value as Record<string, unknown>;
-    // Names are keys the search's maps hold, which are never negative.
-    if (!isInts(k) || k.some((name) => name < 0)) refuse("k");
-    const count = (k as number[]).length;
-    if (!isInts(p) || p.length !== count * vw) refuse("p");
-    if (!Number.isSafeInteger(w) || (w as number) < unpackStart || (w as number) > this.index.numDocs) refuse("w");
-
-    if (!isInts(e) || e.length % ew) refuse("e");
-    if (!isInts(u) || u.length % 2) refuse("u");
-    const edges = e as number[];
-    for (let j = 0; j < edges.length; j += ew) {
-      const [at, kind, , cost, id, other] = edges.slice(j, j + 6) as [number, number, number, number, number, number];
-      const [, , name] = edges.slice(j, j + 3) as [number, number, number];
-      if (at < 0 || at >= count || kind < 0 || kind > 2 || name < 0 || cost < 0 || id < 0 || other < 0 || other >= unpackStart) refuse("e");
-      // The unpack document of a vertex that owns edges is one of the file's
-      // (one that owns none may name any, as the writer's 0 past the last).
-      const unpack = (w as number) + (p as number[])[at * vw + 2]!;
-      if (unpack < unpackStart || unpack >= this.index.numDocs) refuse("p");
-    }
-    const ups = u as number[];
-    for (let j = 0; j < ups.length; j += 2) if (ups[j]! < 0 || ups[j]! >= count) refuse("u");
-    const offsets = (into: boolean) => {
-      const js: number[] = [];
-      for (let j = 0; j < edges.length; j += ew) if ((edges[j + 1] === 1) === into) js.push(j);
-      return Lists.of(count, js.length, (i) => edges[js[i]!]!, (i) => js[i]!);
-    };
-    // In typed arrays, and the payload without the profile's keys, as the
-    // network's cells are.
-    return {
-      k: Float64Array.from(k as number[]),
-      local: new Map((k as number[]).map((name, i) => [name, i])),
-      p: Float64Array.from(p as number[]),
-      w: w as number,
-      e: Float64Array.from(edges),
-      out: offsets(false),
-      into: offsets(true),
-      up: Lists.of(count, ups.length / 2, (j) => ups[j * 2]!, (j) => ups[j * 2 + 1]!),
-      payload,
-    };
-  }
 
   /** Reads the unpack documents not yet read among `docs`, in one round. */
   private async loadUnpack(docs: number[]): Promise<void> {
@@ -207,7 +231,7 @@ export class RoutingHierarchy {
   private vertexIn(cell: HierarchyCell, i: number, q: LonLat): Vertex {
     const vw = this.params.vertexWidth;
     const key = cell.k[i]!;
-    return { source: "hierarchy", key, keys: [key, ...(cell.up.get(i) ?? [])], level: this.graph.levelOf(Math.floor(key / this.graph.unit)), point: q, numbers: Array.from(cell.p.subarray(i * vw, (i + 1) * vw)), payload: cell.payload, place: i };
+    return { source: "hierarchy", key, keys: [key, ...(cell.up.get(i) ?? [])], level: this.graph.levelOf(Math.floor(key / this.graph.unit)), point: q, numbers: numbersOf(cell.p, i * vw, (i + 1) * vw), payload: cell.payload, place: i };
   }
 
   /** The point of the vertex named `name`, in one of the cells `docs` (read). */
@@ -229,18 +253,27 @@ export class RoutingHierarchy {
     const dLat = 180 / 2 ** Math.floor(bits / 2);
     const rLat = r / 111_000;
     const rLon = r / (111_000 * Math.max(Math.cos((lat * Math.PI) / 180), 0.01));
+    // Every cell the box overlaps, a cell wider each way, by the cells' own
+    // grid (each named by its centre): a point near another covers the same
+    // cells but where the box crosses into the next.
     const terms = new Set<string>();
-    for (let y = Math.max(-90, lat - rLat - dLat); y <= Math.min(90, lat + rLat + dLat); y += dLat) {
-      for (let x = lon - rLon - dLon; x <= lon + rLon + dLon; x += dLon) {
-        const wrapped = ((((x + 180) % 360) + 360) % 360) - 180;
+    const [y0, y1] = [Math.floor((Math.max(-90, lat - rLat - dLat) + 90) / dLat), Math.floor((Math.min(90, lat + rLat + dLat) + 90) / dLat)];
+    const [x0, x1] = [Math.floor((lon - rLon - dLon + 180) / dLon), Math.floor((lon + rLon + dLon + 180) / dLon)];
+    for (let iy = y0; iy <= y1; iy++) {
+      const y = Math.min(90, -90 + (iy + 0.5) * dLat);
+      for (let ix = x0; ix <= x1; ix++) {
+        const wrapped = ((((-180 + (ix + 0.5) * dLon + 180) % 360) + 360) % 360) - 180;
         terms.add(`c${geohash(y, wrapped, this.params.precision)}`);
       }
     }
     return [...terms];
   }
 
-  /** The documents of the hierarchy's cells within `r` metres of a point. */
-  private async cover(point: LonLat, r: number): Promise<number[]> {
+  /** The documents of the hierarchy's cells within `r` metres of a point,
+   * and a cell further: those a search through it reads about an end, for
+   * an application that reads them ahead. */
+  async cellsNear(point: LonLat, r: number): Promise<number[]> {
+    if (!Number.isFinite(r) || r < 0) throw new Error(`cellsNear takes a distance of 0 metres or more: ${r}`);
     const found = (await this.index.exactMany(this.termsAround(point, r))).filter((e) => e !== null);
     found.sort((a, b) => a.postingsOffset - b.postingsOffset);
     return [...new Set((await this.index.postingsSpan(found)).flatMap((p) => p.docs))];
@@ -297,7 +330,7 @@ export class RoutingHierarchy {
     let snapped: [Snap, Snap] | null = null;
     if (alone) {
       graph.check(from, to, options);
-      const [aroundFrom, aroundTo] = await Promise.all([this.cover(from, 0), this.cover(to, 0)]);
+      const [aroundFrom, aroundTo] = await Promise.all([this.cellsNear(from, 0), this.cellsNear(to, 0)]);
       await this.load([this.core, ...aroundFrom, ...aroundTo]);
       const sa = this.nearest(from, this.termsAround(from, 0), aroundFrom, options.snapTo);
       const sb = this.nearest(to, this.termsAround(to, 0), aroundTo, options.snapTo);
@@ -360,7 +393,7 @@ export class RoutingHierarchy {
     // down, found by climbing from them. The cells covering the ends come in
     // one round with the core, and hold the ends' own vertices.
     // With no levels below the hierarchy, the ends' own names are the seeds.
-    const covered = alone ? [] : [...new Set((await Promise.all(ends.map((q) => this.cover(q, reach)))).flat())];
+    const covered = alone ? [] : [...new Set((await Promise.all(ends.map((q) => this.cellsNear(q, reach)))).flat())];
     await this.load([this.core, ...covered]);
     const start = await stateOf(a.key);
     const goalKeys = keysOf(b.key);
@@ -436,7 +469,7 @@ export class RoutingHierarchy {
       const cell = this.cells.get(where.get(key)!)!;
       const i = place(key);
       const vw = this.params.vertexWidth;
-      return { source: "hierarchy", key, keys: [key, ...(cell.up.get(i) ?? [])], level: levelOfKey(key), point: hPoint(key), numbers: Array.from(cell.p.subarray(i * vw, (i + 1) * vw)), payload: cell.payload, place: i };
+      return { source: "hierarchy", key, keys: [key, ...(cell.up.get(i) ?? [])], level: levelOfKey(key), point: hPoint(key), numbers: numbersOf(cell.p, i * vw, (i + 1) * vw), payload: cell.payload, place: i };
     };
     const startState = rules?.start(vertexOf(start));
     const first = states.make(start, startState, rules ? rules.id(startState) : undefined);
@@ -502,7 +535,7 @@ export class RoutingHierarchy {
         let ns: number;
         if (rules) {
           from ??= vertexOf(state);
-          const numbers = m.e ? Array.from(m.e.subarray(m.index, m.index + m.width!)) : [];
+          const numbers = m.e ? numbersOf(m.e, m.index, m.index + m.width!) : [];
           const r = rules.step(states.state(s), { from, to: m.next, kind: m.kind, cost, numbers, index: m.index, cell: m.cell ?? from.payload });
           if (!r) continue;
           if (r.cost !== undefined) {
@@ -530,7 +563,10 @@ export class RoutingHierarchy {
           hDocs.push(where.get(m.next)!);
         } else baseDocs.push(Math.floor(m.next / unit));
       }
-      await Promise.all([this.load(hDocs), graph.load(baseDocs, !upper(state) && prefetches(prefetch, baseCell(state).level) ? baseCell(state).r : [])]);
+      // Most steps have nothing to read: they go on without waiting.
+      if (hDocs.some((d) => !this.cells.has(d)) || baseDocs.some((d) => !graph.cells.has(d))) {
+        await Promise.all([this.load(hDocs), graph.load(baseDocs, !upper(state) && prefetches(prefetch, baseCell(state).level) ? baseCell(state).r : [])]);
+      }
       if (tally().cellsRead - before > maxCells) {
         reason = `gave up after ${maxCells} cells`;
         break;
@@ -563,7 +599,8 @@ export class RoutingHierarchy {
       if (d >= 0) {
         const c = graph.cells.get(d)!;
         const j = states.prevIndex[x]!;
-        edge = { from: d * unit + c.e[j]!, to: key, level: c.level, cost: c.e[j + 2]!, extra: Array.from(c.e.subarray(j + 3, j + graph.params.edgeWidth)) };
+        const fromKey = d * unit + c.e[j]!;
+        edge = { from: fromKey, to: key, level: c.level, points: [graph.point(fromKey), graph.point(key)], cost: c.e[j + 2]!, extra: numbersOf(c.e, j + 3, j + graph.params.edgeWidth) };
       }
       const taken = states.takenUnpack[x]! >= 0 ? { id: states.takenId[x]!, unpack: states.takenUnpack[x]! } : undefined;
       steps.push({ state: key, ...(taken ? { taken } : {}), ...(edge ? { edge } : {}) });
@@ -606,7 +643,8 @@ export class RoutingHierarchy {
         return;
       }
       for (const x of ps as Original[]) {
-        edges.push({ from: x.from, to: x.to, level: x.level, extra: x.extra });
+        // Its start is where the route got to: the end of the step before.
+        edges.push({ from: x.from, to: x.to, level: x.level, points: [line[line.length - 1]!, x.point], extra: x.extra });
         if (keys[keys.length - 1] !== x.from) keys.push(x.from);
         visit(x.to, x.point);
       }

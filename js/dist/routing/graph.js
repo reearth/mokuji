@@ -4,7 +4,7 @@
 import { MokujiIndex } from "../mokuji.js";
 import { cellsAround } from "../query.js";
 import { RoutingError, metres, paramsOf } from "./profile.js";
-import { Lists, StateHeap, States } from "./states.js";
+import { Lists, StateHeap, States, numbersOf } from "./states.js";
 /** Whether a search prefetches around a cell of `level`, as `prefetch` says. @internal */
 export const prefetches = (prefetch, level) => (Array.isArray(prefetch) ? prefetch.includes(level) : prefetch);
 const isInts = (value) => Array.isArray(value) && value.every((x) => Number.isSafeInteger(x));
@@ -128,6 +128,13 @@ export class RoutingGraph {
             payload,
         };
     }
+    /** A vertex's keys, its own then those of the same place at the levels
+     * above, where its cell is read; null where it is not. For rules that
+     * know a vertex by one key and meet it by another. */
+    keysOf(key) {
+        const cell = this.cells.get(Math.floor(key / this.unit));
+        return cell ? [key, ...(cell.up.get(key % this.unit) ?? [])] : null;
+    }
     /** A vertex of a cell read, for the application's rules. @internal */
     vertex(key) {
         const cell = this.cells.get(Math.floor(key / this.unit));
@@ -139,7 +146,7 @@ export class RoutingGraph {
             keys: [key, ...(cell.up.get(place) ?? [])],
             level: cell.level,
             point: this.point(key),
-            numbers: Array.from(cell.n.subarray(place * w, (place + 1) * w)),
+            numbers: numbersOf(cell.n, place * w, (place + 1) * w),
             payload: cell.payload,
             place,
         };
@@ -263,7 +270,7 @@ export class RoutingGraph {
                 let ns;
                 if (rules) {
                     from ??= this.vertex(key);
-                    const numbers = m.index < 0 ? [] : Array.from(cell.e.subarray(m.index, m.index + ew));
+                    const numbers = m.index < 0 ? [] : numbersOf(cell.e, m.index, m.index + ew);
                     const r = rules.step(states.state(s), { from, to: m.next, kind: m.kind, cost, numbers, index: m.index, cell: cell.payload });
                     if (!r)
                         continue;
@@ -288,7 +295,10 @@ export class RoutingGraph {
             }
             if (!steps.length)
                 continue;
-            await this.load(steps.map((m) => Math.floor(m.next / this.unit)), prefetches(prefetch, cell.level) ? cell.r : []);
+            // Most steps have nothing to read: they go on without waiting.
+            if (steps.some((m) => !this.cells.has(Math.floor(m.next / this.unit)))) {
+                await this.load(steps.map((m) => Math.floor(m.next / this.unit)), prefetches(prefetch, cell.level) ? cell.r : []);
+            }
             if (this.cells.size - before > maxCells) {
                 reason = `gave up after ${maxCells} cells`;
                 break;
@@ -327,7 +337,8 @@ export class RoutingGraph {
             if (d >= 0) {
                 const c = this.cells.get(d);
                 const j = states.prevIndex[x];
-                edges.push({ from: d * this.unit + c.e[j], to: k, level: c.level, cost: c.e[j + 2], extra: Array.from(c.e.subarray(j + 3, j + ew)) });
+                const fromKey = d * this.unit + c.e[j];
+                edges.push({ from: fromKey, to: k, level: c.level, points: [this.point(fromKey), this.point(k)], cost: c.e[j + 2], extra: numbersOf(c.e, j + 3, j + ew) });
             }
             if (keys[keys.length - 1] !== k)
                 keys.push(k);

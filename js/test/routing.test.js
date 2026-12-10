@@ -616,6 +616,9 @@ test("over a hierarchy of the upper levels and the streets near the ends, rules 
     // Every edge, searched in the network or unpacked from the hierarchy, is the input's own.
     assert.equal(route.edges.reduce((sum, e) => sum + named[e.extra[0]].cost, 0), route.cost);
     for (const e of route.edges) assert.deepEqual([byKey.get(e.from), byKey.get(e.to)], [named[e.extra[0]].from, named[e.extra[0]].to]);
+    // Their points, end to end, as the network has them, from the route's first point to its last.
+    for (const e of route.edges) assert.deepEqual(e.points, [written(points[named[e.extra[0]].from]), written(points[named[e.extra[0]].to])]);
+    assert.deepEqual([route.edges[0].points[0], route.edges.at(-1).points[1]], [route.line[0], route.line.at(-1)]);
   }
   // A rule that refuses every step: no route.
   const none = { start: () => 0, id: () => 0, step: () => null };
@@ -705,4 +708,33 @@ test("prefetch may name the levels whose cells it reads around, and finds the sa
   assert.equal(new Set(runs.map((r) => r[0])).size, 1);
   // Around level 0's cells only, no more than around every level's, and no fewer than around none.
   assert.ok(runs[1][1] <= runs[0][1] && runs[1][1] >= runs[2][1]);
+});
+
+test("hierarchies over one file may share its core, read once, and route as one that reads it", async () => {
+  const { points, edges, at } = grid(10);
+  const input = { points, edges, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE };
+  const file = await writeGraph(input);
+  const ch = await writeHierarchy(input, file, { levels: 3, core: 8 });
+  const index = await MokujiIndex.open(new Blob([ch]), { residentDictionary: true });
+  const core = await RoutingHierarchy.readCore(index);
+  const own = await (await RoutingHierarchy.open(new Blob([ch]), await open(file))).route(points[at(1, 1)], points[at(8, 8)]);
+  for (let i = 0; i < 2; i++) {
+    const shared = new RoutingHierarchy(index, await open(file), core);
+    const route = await shared.route(points[at(1, 1)], points[at(8, 8)]);
+    assert.equal(route.cost, own.cost);
+    // The core is not read again: a round fewer, or as many where the cells around the ends came with it.
+    assert.ok(shared.rounds <= own.rounds);
+  }
+  const other = await MokujiIndex.open(new Blob([ch]), { residentDictionary: true });
+  const graph = await open(file);
+  new RoutingHierarchy(other, graph);
+  assert.throws(() => new RoutingHierarchy(other, graph, core), /another file/);
+  // The cells near a point, for an application reading ahead: a distance it can cover.
+  const h = new RoutingHierarchy(index, graph);
+  assert.ok((await h.cellsNear(points[at(1, 1)], 0)).length > 0);
+  await assert.rejects(h.cellsNear(points[at(1, 1)], Infinity), /0 metres or more/);
+  // A vertex's keys, where its cell is read.
+  const key = (await graph.route(points[at(1, 1)], points[at(2, 2)])).keys[0];
+  assert.equal(graph.keysOf(key)[0], key);
+  assert.equal((await open(file)).keysOf(key), null);
 });

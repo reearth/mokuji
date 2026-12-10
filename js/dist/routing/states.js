@@ -239,3 +239,12 @@ export class Lists {
         return this.items.subarray(this.first[place], this.first[place + 1]);
     }
 }
+/** `a`'s numbers from `start` to `end`, as an array: by a loop, which is
+ * several times as quick as Array.from over a view, and a search makes one
+ * for each step a rule is asked about. */
+export function numbersOf(a, start, end) {
+    const out = new Array(end - start);
+    for (let i = start; i < end; i++)
+        out[i - start] = a[i];
+    return out;
+}

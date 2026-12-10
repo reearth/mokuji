@@ -21,6 +21,14 @@ export interface HierarchyCell {
     /** The payload's keys but the profile's (`k`, `p`, `w`, `e`, `u`): the application's. */
     payload: Readonly<Record<string, unknown>>;
 }
+/** A hierarchy's core, read (RoutingHierarchy.readCore): the same for every
+ * search over its file, and changed by none, so that searches one after
+ * another may share it rather than each read it again. */
+export interface HierarchyCore {
+    readonly index: MokujiIndex;
+    /** @internal */
+    readonly cell: HierarchyCell;
+}
 /** Contraction hierarchies over a network's upper levels, in a graph-ch file
  * bound to the network's, and what of it has been read. */
 export declare class RoutingHierarchy {
@@ -36,13 +44,16 @@ export declare class RoutingHierarchy {
     static open(source: Parameters<typeof MokujiIndex.open>[0], graph: RoutingGraph, options?: OpenOptions): Promise<RoutingHierarchy>;
     /** A hierarchy over a file already open; a RoutingError if it does not
      * follow graph-ch, its parameters are not usable, or it is not bound to
-     * `graph`'s file, so that its keys may be another network's. */
-    constructor(index: MokujiIndex, graph: RoutingGraph);
+     * `graph`'s file, so that its keys may be another network's. `core`, read
+     * from this file by readCore, is not read again. */
+    constructor(index: MokujiIndex, graph: RoutingGraph, core?: HierarchyCore);
+    /** Reads a graph-ch file's core, in a round of its own, for hierarchies
+     * over the file to share (the constructor's `core`). */
+    static readCore(index: MokujiIndex): Promise<HierarchyCore>;
     /** The core's document. */
     get core(): number;
     /** Reads the cells not yet read among `docs`, in one round. */
     load(docs: number[]): Promise<void>;
-    private parse;
     /** Reads the unpack documents not yet read among `docs`, in one round. */
     private loadUnpack;
     /** The vertex nearest a point among those in the cells `terms`, by its
@@ -55,8 +66,10 @@ export declare class RoutingHierarchy {
     /** The terms of the hierarchy's cells within `r` metres of a point, read
      * or not: with `r` 0, the cell holding it and the eight around. */
     private termsAround;
-    /** The documents of the hierarchy's cells within `r` metres of a point. */
-    private cover;
+    /** The documents of the hierarchy's cells within `r` metres of a point,
+     * and a cell further: those a search through it reads about an end, for
+     * an application that reads them ahead. */
+    cellsNear(point: LonLat, r: number): Promise<number[]>;
     /** The document of the vertex named `name`, whose point is `point`: its
      * cell, or the core. */
     private docOf;

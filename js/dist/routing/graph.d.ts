@@ -77,6 +77,8 @@ export interface RouteEdge {
     from: number;
     to: number;
     level: number;
+    /** Its ends' points. */
+    points: [LonLat, LonLat];
     /** Its cost as the network has it, not as rules weighed it; for an edge
      * a hierarchy's was unpacked into, which `o` does not say, none. */
     cost?: number;
@@ -161,6 +163,10 @@ export declare class RoutingGraph {
      * with them, in one round. */
     load(docs: number[], extra?: number[]): Promise<void>;
     private parse;
+    /** A vertex's keys, its own then those of the same place at the levels
+     * above, where its cell is read; null where it is not. For rules that
+     * know a vertex by one key and meet it by another. */
+    keysOf(key: number): number[] | null;
     /** A vertex of a cell read, for the application's rules. @internal */
     vertex(key: number): Vertex;
     /** The vertex of the cells read among `docs` nearest a point, and how far
