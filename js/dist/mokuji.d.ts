@@ -176,8 +176,20 @@ export interface Ranking {
     /** Terms present but not read, because `probe` left them out. */
     skipped: number;
 }
+/** How payload comes with results: as text, as `payloadSpan` gives it, or as
+ * the bytes stored, as `payloadBytes` gives them, at the same reads. Bytes are
+ * refused for a file whose payload is integers. */
+export type PayloadAs = "text" | "bytes";
+/** The payload `PayloadAs` gives: a string for text, bytes for bytes. */
+export type PayloadOf<P extends PayloadAs> = P extends "bytes" ? Uint8Array : string;
+/** How payload comes with results; text unless asked. */
+export interface PayloadOptions<P extends PayloadAs = PayloadAs> {
+    payloadAs?: P;
+}
+/** @internal Refuses what is neither, before anything is read. */
+export declare function payloadAsOf(options: PayloadOptions | undefined): PayloadAs;
 /** What `search` found, and what deciding it took. */
-export interface SearchResult {
+export interface SearchResult<T = string> {
     /** The terms the query became. */
     terms: string[];
     /** The terms whose postings were read, with how many documents each names. */
@@ -192,7 +204,7 @@ export interface SearchResult {
     results: {
         doc: number;
         score: number | null;
-        payload: string;
+        payload: T;
     }[];
 }
 /** The completions section (SPEC.md §5.3.5), keyed by prefix bytes. */
@@ -224,6 +236,9 @@ export declare class MokujiIndex {
     onRequest: ((request: RequestInfo) => void) | null;
     /** The file's length, once a response has said. */
     fileLength: number | undefined;
+    /** @internal Bytes the opening read found, so at least the file's length
+     * where that length is not known. */
+    openedBytes: number;
     /** What fetches a URL; the global `fetch` unless `open` was given one. */
     private readonly fetchUrl;
     /** The whole term blocks section and where it starts, when it is held
@@ -394,6 +409,8 @@ export declare class MokujiIndex {
      * binary payload is not. Empty when the file has no payload; refused when
      * its payload is integers. */
     payloadBytes(docs: number[]): Promise<Uint8Array[]>;
+    /** @internal Payload for documents, as `as` asks. */
+    payloadsAs<P extends PayloadAs>(docs: number[], as: P): Promise<PayloadOf<P>[]>;
     /** Payload for documents, as text: opaque bytes decoded, or integers written
      * out against the scale the file declares. */
     payloadSpan(docs: number[]): Promise<string[]>;
@@ -406,9 +423,9 @@ export declare class MokujiIndex {
      *
      * One request per run of dictionary blocks the terms fall in, then one per
      * term whose postings are stored as a run, then the payload of the first
-     * `limit`.
+     * `limit`, as text unless `payloadAs` asks for bytes.
      */
-    search(query: string, options?: SearchOptions): Promise<SearchResult>;
+    search<P extends PayloadAs = "text">(query: string, options?: SearchOptions & PayloadOptions<P>): Promise<SearchResult<PayloadOf<P>>>;
     /** Every document `terms` match, best first, without reading any payload:
      * the half of `search` before it, for a caller that decides what to show
      * by something of its own. `terms` are already split by the file's
@@ -425,9 +442,10 @@ export declare class MokujiIndex {
      * From the completions section when the prefix has an entry that reaches
      * the limit — or lists fewer than it may, so lists them all — which costs no
      * request before the payload. Otherwise every term the prefix matches, whose
-     * runs are united and returned in document order.
+     * runs are united and returned in document order. The payload is text
+     * unless `payloadAs` asks for bytes.
      */
-    complete(typed: string, limit?: number): Promise<Completion>;
+    complete<P extends PayloadAs = "text">(typed: string, limit?: number, options?: PayloadOptions<P>): Promise<Completion<PayloadOf<P>>>;
     /** `complete` for a prefix already normalized, without the payload. */
     completeDocs(normalized: string, limit: number): Promise<{
         docs: number[];
@@ -436,24 +454,25 @@ export declare class MokujiIndex {
     /** Complete a prefix, returning every matching document with its payload.
      *
      * The query goes through the index's own tokenizer first. Without that, an
-     * index built from `一丁目` is unreachable by anyone typing `一丁目`.
+     * index built from `一丁目` is unreachable by anyone typing `一丁目`. The
+     * payload is text unless `payloadAs` asks for bytes.
      */
-    lookup(prefixText: string, limit?: number): Promise<{
+    lookup<P extends PayloadAs = "text">(prefixText: string, limit?: number, options?: PayloadOptions<P>): Promise<{
         normalized: string;
         results: {
             term: string;
             doc: number;
-            payload: string;
+            payload: PayloadOf<P>;
         }[];
     }>;
 }
 /** What `MokujiIndex.complete` found, and how. */
-export interface Completion {
+export interface Completion<T = string> {
     normalized: string;
     /** Whether the completions section answered, at no read before the payload. */
     fromTable: boolean;
     docs: number[];
-    payloads: string[];
+    payloads: T[];
     requestsBeforePayload: number;
 }
 /** One document of a collection: its segment, and its ID there. */
@@ -462,24 +481,24 @@ export interface Hit {
     doc: number;
 }
 /** What a collection's search found: in collection order, unranked. */
-export interface CollectionSearch {
+export interface CollectionSearch<T = string> {
     /** The terms the query became. */
     terms: string[];
     /** Every live document holding all of them. */
     matched: number;
     /** The first `limit`, segment by segment, each in document order. */
     hits: Hit[];
-    payloads: string[];
+    payloads: T[];
 }
 /** What a collection's completion found, and how. */
-export interface CollectionCompletion {
+export interface CollectionCompletion<T = string> {
     normalized: string;
     hits: Hit[];
     consulted: {
         segment: number;
         fromTable: boolean;
     }[];
-    payloads: string[];
+    payloads: T[];
     requestsBeforePayload: number;
 }
 /**
@@ -528,24 +547,28 @@ export declare class MokujiCollection {
         live: number[];
         fromTable: boolean;
     }>;
-    /** The first `limit` live documents, in collection order. */
-    complete(typed: string, limit?: number): Promise<CollectionCompletion>;
+    /** The first `limit` live documents, in collection order, with their
+     * payload as text unless `payloadAs` asks for bytes. */
+    complete<P extends PayloadAs = "text">(typed: string, limit?: number, options?: PayloadOptions<P>): Promise<CollectionCompletion<PayloadOf<P>>>;
     /** Every segment's own first `limit`, asked at once, for a caller that
-     * ranks across segments by a score of its own (MANIFEST.md §3.3). */
-    candidates(typed: string, limit?: number): Promise<CollectionCompletion>;
+     * ranks across segments by a score of its own (MANIFEST.md §3.3). The
+     * payload is text unless `payloadAs` asks for bytes. */
+    candidates<P extends PayloadAs = "text">(typed: string, limit?: number, options?: PayloadOptions<P>): Promise<CollectionCompletion<PayloadOf<P>>>;
     /**
      * The live documents holding every term the query becomes, in collection
      * order, and the payload of the first `limit`. Unranked: scores are not
      * comparable across segments (MANIFEST.md §3.3), so order is the
      * collection's. Each segment is asked on its own, at what a search of it
-     * alone costs, and the segments at once.
+     * alone costs, and the segments at once. The payload is text unless
+     * `payloadAs` asks for bytes.
      */
-    search(query: string, limit?: number): Promise<CollectionSearch>;
+    search<P extends PayloadAs = "text">(query: string, limit?: number, options?: PayloadOptions<P>): Promise<CollectionSearch<PayloadOf<P>>>;
     /** Refuses a segment the collection does not have, rather than reading
      * past its list or answering nothing for it. */
     private segmentAt;
-    /** Payload for hits, one span per segment, in the hits' order. */
-    payloads(hits: Hit[]): Promise<string[]>;
+    /** Payload for hits, one span per segment, in the hits' order: text unless
+     * `payloadAs` asks for bytes. */
+    payloads<P extends PayloadAs = "text">(hits: Hit[], options?: PayloadOptions<P>): Promise<PayloadOf<P>[]>;
     /** Each segment's credit, once each, for a page that shows results. */
     get attributions(): string[];
 }

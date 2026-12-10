@@ -162,8 +162,14 @@ where `m' <= m`, since documents that are adjacent in document ID order share a
 payload block. A term whose postings are implied or inline (§5.3.4) costs no
 postings read, since its term block already holds them.
 
-**The stated upper bound is `2k + m` range reads, plus one additional read on a
-cold start to populate the resident set.**
+**The stated upper bound is `2k + m` range reads, plus the reads of a cold
+start that populate the resident set: one when the reader's first read reaches
+past the section table and the resident set, and one more for each of the two
+that it does not reach, so at most three.** A reader cannot know where the
+resident set ends before it has read the header and the section table, so how
+far its first read goes is its own choice, between bytes it may not need and a
+read more. In the layout recommended below the table and the resident set lie
+together at the head, and a cold start takes one read or two.
 
 A reader MAY coalesce range requests for adjacent or nearby regions, which
 reduces the count further but never increases it. A conformant reader MUST NOT

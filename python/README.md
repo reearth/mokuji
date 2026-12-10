@@ -62,7 +62,9 @@ tiny.rank(["tokyo", "chuo"]).ranked     # [Scored(doc=1, score=1.04…)]
 `payload_span(docs)` is those documents' payload as text, the way a result
 carries it. `payload_bytes(docs)` is opaque payload as stored, for a file whose
 payload is binary, which text would mangle; a file of integer payload refuses
-it.
+it. `search`, `complete`, `lookup`, `lookup_prefix` and a collection's
+`search`, `complete`, `candidates` and `payloads` take `payload_as="bytes"` to
+give their payloads so, at the reads text costs.
 
 An attribute column the file does not carry raises `NoColumnError`, a
 `MokujiError` and, as before, a `ValueError`.
@@ -226,7 +228,10 @@ its length is known, and for 256 KiB where it is not, as for a URL before it
 answers. `expected_length` says how long the caller expects the file to be, as
 a manifest does, and sizes that first read to it; nothing else trusts it.
 `MokujiCollection.open` passes each segment's for a URL, which says its length
-in its first answer, so the manifest's length is checked all the same.
+in its first answer, so the manifest's length is checked all the same. A
+server that answers without the total (`bytes 0-99/*`) leaves only a short
+read to say it: a segment up to 16 KiB is asked for whole and a byte more, so
+a longer file is still caught, and a larger one is taken on trust.
 
 ### Reading from something else
 

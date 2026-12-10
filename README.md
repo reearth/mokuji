@@ -37,8 +37,9 @@ written down; without that, cost and latency are unpredictable in a way that
 no amount of implementation quality fixes.
 
 For a query of `k` terms returning `m` documents, Mokuji bounds a query at
-`2k + m` range reads, plus one read on a cold start. That bound is in the
-specification, and the conformance suite asserts it.
+`2k + m` range reads, plus one read on a cold start, or two where the resident
+set runs past the first. That bound is in the specification, and the
+conformance suite asserts it.
 
 Two consequences fall out of the design rather than being added to it: the
 term index is order-preserving, so prefix and range queries work structurally,

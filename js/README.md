@@ -65,7 +65,15 @@ const { ranked } = await index.rank(["tokyo", "chuo"]); // [{ doc, score }, …]
 `payloadSpan(docs)` is those documents' payload as text, the way a result
 carries it. `payloadBytes(docs)` is opaque payload as stored, for a file whose
 payload is binary, which text would mangle; a file of integer payload refuses
-it.
+it. Whatever returns payload with its results (`search`, `complete`, `lookup`,
+`lookupPrefix`, and a collection's `search`, `complete`, `candidates` and
+`payloads`) takes `{ payloadAs: "bytes" }` for the same, at the reads text
+costs:
+
+```ts
+const { results } = await index.search("tokyo", { payloadAs: "bytes" }); // payload: Uint8Array
+await index.complete("tok", 10, { payloadAs: "bytes" });
+```
 
 The scores agree with `mokuji search`'s and the Python reader's to about
 1e-12, not to the last bit. JavaScript's `Math.log` is not correctly rounded
@@ -223,7 +231,10 @@ where it is not, as for a URL before it answers. `expectedLength` says how long
 the caller expects the file to be, as a manifest does, and sizes that first
 read to it; nothing else trusts it. `MokujiCollection.open` passes each
 segment's for a URL, which says its length in its first answer, so the
-manifest's length is checked all the same.
+manifest's length is checked all the same. A server that answers without the
+total (`bytes 0-99/*`) leaves only a short read to say it: a segment up to 16
+KiB is asked for whole and a byte more, so a longer file is still caught, and
+a larger one is taken on trust.
 
 ```ts
 const index = await MokujiIndex.open(url, {

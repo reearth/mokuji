@@ -48,7 +48,8 @@ function it calls does, unless only building from a corpus needs it.
   for one document. The other languages have one layer, where `rank` and
   `payloadSpan` do the same work. Rust's payload is `Payload::Opaque` bytes
   or integers, which the others return as text from `payloadSpan`, and as
-  bytes, for opaque payload only, from `payloadBytes`.
+  bytes, for opaque payload only, from `payloadBytes`, or with results when
+  asked (`payloadAs: "bytes"`, `payload_as="bytes"`, `AsBytes()`).
 - **Rust checks the metadata into types.** `mokuji::meta::Meta` parses
   `ContentHash` and RFC 3339 dates. The other languages expose the decoded
   metadata and the fields a reader acts on: sources, generator, tokenizer,

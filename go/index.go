@@ -195,6 +195,9 @@ type Index struct {
 	// The file's length when the opening read came back short, which says
 	// it; -1 otherwise.
 	shortLength int64
+	// Bytes the opening read found, so at least the file's length where
+	// that length is not known.
+	openedBytes int64
 	// What opening read, from the start of the file, until OpenWith is done.
 	opening []byte
 	// Header fields (SPEC.md §5.1).
@@ -543,14 +546,21 @@ func (ix *Index) open(ctx context.Context, expectedLength int64) error {
 	// One request for the resident set, optimistically. SPEC.md §5 recommends
 	// a layout that puts all of it at the head of the file for exactly this.
 	length, known := ix.FileLength()
-	if !known && expectedLength >= headerLen {
+	hinted := !known && expectedLength >= headerLen
+	if hinted {
 		length, known = expectedLength, true
 	}
 	asked := openPrefixLength(length, known)
+	// Where the expected length would be read whole, one byte more shows a
+	// longer file, whose read is then not short, as the length it is not.
+	if hinted && asked == uint64(length) {
+		asked++
+	}
 	prefix, err := ix.read(ctx, 0, asked)
 	if err != nil {
 		return err
 	}
+	ix.openedBytes = int64(len(prefix))
 	// Fewer bytes than asked for is the whole file.
 	if uint64(len(prefix)) < asked {
 		ix.shortLength = int64(len(prefix))
@@ -1988,6 +1998,10 @@ func (ix *Index) PayloadSpan(ctx context.Context, docs []int) ([]string, error) 
 func (ix *Index) PayloadBytes(ctx context.Context, docs []int) ([][]byte, error) {
 	out := make([][]byte, len(docs))
 	if ix.payloadOffsets == nil {
+		// Empty, not nil, so that a result asked for bytes says so.
+		for i := range out {
+			out[i] = []byte{}
+		}
 		return out, nil
 	}
 	if ix.payloadCodec != payloadOpaque {
@@ -2026,6 +2040,17 @@ func (ix *Index) PayloadBytes(ctx context.Context, docs []int) ([][]byte, error)
 		}
 	}
 	return out, nil
+}
+
+// payloadsAs is the payload of each of docs as text, or as the bytes stored
+// when asBytes: the other of the two is nil.
+func (ix *Index) payloadsAs(ctx context.Context, docs []int, asBytes bool) ([]string, [][]byte, error) {
+	if asBytes {
+		bytes, err := ix.PayloadBytes(ctx, docs)
+		return nil, bytes, err
+	}
+	texts, err := ix.PayloadSpan(ctx, docs)
+	return texts, nil, err
 }
 
 // readPayloadBlocks is every payload block docs fall in, read once each and

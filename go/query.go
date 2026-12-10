@@ -12,6 +12,9 @@ type LookupResult struct {
 	Term    string
 	Doc     int
 	Payload string
+	// The payload as the bytes stored, in place of Payload, when AsBytes was
+	// asked; nil otherwise.
+	PayloadBytes []byte
 }
 
 // Lookup is what Index.Lookup found: the query as normalized, and every
@@ -29,6 +32,9 @@ type Completion struct {
 	FromTable bool
 	Docs      []int
 	Payloads  []string
+	// The payloads as the bytes stored, in place of Payloads, when AsBytes
+	// was asked; nil otherwise.
+	PayloadBytes [][]byte
 	// The requests this completion made before it read the payload.
 	RequestsBeforePayload int
 }
@@ -46,6 +52,9 @@ type Ranked struct {
 	// The BM25 score, when SearchResult.Scored.
 	Score   float64
 	Payload string
+	// The payload as the bytes stored, in place of Payload, when AsBytes was
+	// asked; nil otherwise.
+	PayloadBytes []byte
 }
 
 // SearchResult is what Search found, and what deciding it took.
@@ -73,29 +82,69 @@ type searchOptions struct {
 	boost      string
 	filter     func(doc int) bool
 	phrase     bool
+	bytes      bool
 }
 
-// SearchOption changes how Search matches and ranks.
-type SearchOption func(*searchOptions)
+// SearchOption changes how Search matches and ranks, or how its payload
+// comes back.
+type SearchOption interface{ searchOption(*searchOptions) }
+
+type searchOptionFunc func(*searchOptions)
+
+func (f searchOptionFunc) searchOption(o *searchOptions) { f(o) }
+
+// PayloadOption changes how payload comes back with the results of
+// Index.Complete, Index.Lookup, LookupPrefix, and a Collection's Complete,
+// Candidates and Search.
+type PayloadOption interface{ payloadOption(*payloadOptions) }
+
+type payloadOptions struct{ bytes bool }
+
+func payloadDefaults(options []PayloadOption) payloadOptions {
+	var o payloadOptions
+	for _, option := range options {
+		option.payloadOption(&o)
+	}
+	return o
+}
+
+// AsBytesOption is what AsBytes returns: a SearchOption and a PayloadOption
+// both, so that one option asks every query for bytes.
+type AsBytesOption struct{}
+
+// AsBytes asks for payload as the bytes stored, in each result's
+// PayloadBytes, rather than decoded as text in Payload, for a file whose
+// payload is binary. It reads what text would, the same blocks in the same
+// requests, where a query and then Index.PayloadBytes would read them twice.
+// As Index.PayloadBytes is, it is refused for a file whose payload is
+// integers.
+func AsBytes() AsBytesOption { return AsBytesOption{} }
+
+func (AsBytesOption) searchOption(o *searchOptions)   { o.bytes = true }
+func (AsBytesOption) payloadOption(o *payloadOptions) { o.bytes = true }
 
 // Limit returns at most n results; ten without it.
-func Limit(n int) SearchOption { return func(o *searchOptions) { o.limit = n } }
+func Limit(n int) SearchOption { return searchOptionFunc(func(o *searchOptions) { o.limit = n }) }
 
 // Any takes the union of the terms rather than their intersection: what an
 // n-gram query wants, since a misspelling shares every gram but two.
-func Any() SearchOption { return func(o *searchOptions) { o.any = true } }
+func Any() SearchOption { return searchOptionFunc(func(o *searchOptions) { o.any = true }) }
 
 // Probe fetches postings for only n of the terms, n zero or more: the
 // rarest, which the dictionary says without reading any postings.
-func Probe(n int) SearchOption { return func(o *searchOptions) { o.probe = n } }
+func Probe(n int) SearchOption { return searchOptionFunc(func(o *searchOptions) { o.probe = n }) }
 
 // LengthNorm sets BM25's b, how much a long document is discounted; 0.75
 // without it.
-func LengthNorm(b float64) SearchOption { return func(o *searchOptions) { o.lengthNorm = b } }
+func LengthNorm(b float64) SearchOption {
+	return searchOptionFunc(func(o *searchOptions) { o.lengthNorm = b })
+}
 
 // Boost names an attribute column added to each score as ln(1 + value), a
 // static prior.
-func Boost(column string) SearchOption { return func(o *searchOptions) { o.boost = column } }
+func Boost(column string) SearchOption {
+	return searchOptionFunc(func(o *searchOptions) { o.boost = column })
+}
 
 // Filter keeps only the documents keep accepts, before they are ranked and
 // before any payload is read. Matched then counts what it kept.
@@ -106,7 +155,7 @@ func Boost(column string) SearchOption { return func(o *searchOptions) { o.boost
 // resident about a document — an ID range, when the corpus was numbered by
 // kind, or an attribute column.
 func Filter(keep func(doc int) bool) SearchOption {
-	return func(o *searchOptions) { o.filter = keep }
+	return searchOptionFunc(func(o *searchOptions) { o.filter = keep })
 }
 
 // Phrase requires the terms at consecutive positions, in the order they were
@@ -117,12 +166,12 @@ func Filter(keep func(doc int) bool) SearchOption {
 // places in the query. A document lacking a term read fails, with Any too.
 // Each term's positions are read whole, one request per term, once any
 // document survives the match and the filter; when none does, nothing is.
-func Phrase() SearchOption { return func(o *searchOptions) { o.phrase = true } }
+func Phrase() SearchOption { return searchOptionFunc(func(o *searchOptions) { o.phrase = true }) }
 
 func searchDefaults(options []SearchOption) searchOptions {
 	o := searchOptions{limit: 10, probe: -1, lengthNorm: 0.75}
 	for _, option := range options {
-		option(&o)
+		option.searchOption(&o)
 	}
 	return o
 }
@@ -179,16 +228,22 @@ func (ix *Index) Search(ctx context.Context, query string, options ...SearchOpti
 		wanted[i] = r.Doc
 	}
 	slices.Sort(wanted)
-	payloads, err := ix.PayloadSpan(ctx, wanted)
+	texts, bytes, err := ix.payloadsAs(ctx, wanted, o.bytes)
 	if err != nil {
 		return nil, err
 	}
-	byDoc := make(map[int]string, len(wanted))
+	at := make(map[int]int, len(wanted))
 	for i, doc := range wanted {
-		byDoc[doc] = payloads[i]
+		at[doc] = i
 	}
 	for _, r := range shown {
-		result.Results = append(result.Results, Ranked{Doc: r.Doc, Score: r.Score, Payload: byDoc[r.Doc]})
+		ranked := Ranked{Doc: r.Doc, Score: r.Score}
+		if bytes != nil {
+			ranked.PayloadBytes = bytes[at[r.Doc]]
+		} else {
+			ranked.Payload = texts[at[r.Doc]]
+		}
+		result.Results = append(result.Results, ranked)
 	}
 	return result, nil
 }
@@ -413,8 +468,9 @@ func (ix *Index) rank(ctx context.Context, terms []string, o searchOptions) (*Ra
 // From the completions section when the prefix has an entry that reaches the
 // limit, or lists fewer than it may and so lists them all, which costs no
 // request before the payload. Otherwise every term the prefix matches, whose
-// runs are united and returned in document order.
-func (ix *Index) Complete(ctx context.Context, typed string, limit int) (*Completion, error) {
+// runs are united and returned in document order. AsBytes gives the payload
+// as bytes.
+func (ix *Index) Complete(ctx context.Context, typed string, limit int, options ...PayloadOption) (*Completion, error) {
 	ctx, tally := withTally(ctx)
 	normalized := ix.Normalize(typed)
 	docs, fromTable, err := ix.CompleteDocs(ctx, normalized, limit)
@@ -422,11 +478,18 @@ func (ix *Index) Complete(ctx context.Context, typed string, limit int) (*Comple
 		return nil, err
 	}
 	before := int(tally.Load())
-	payloads, err := ix.PayloadSpan(ctx, docs)
+	texts, bytes, err := ix.payloadsAs(ctx, docs, payloadDefaults(options).bytes)
 	if err != nil {
 		return nil, err
 	}
-	return &Completion{normalized, fromTable, docs, payloads, before}, nil
+	return &Completion{
+		Normalized:            normalized,
+		FromTable:             fromTable,
+		Docs:                  docs,
+		Payloads:              texts,
+		PayloadBytes:          bytes,
+		RequestsBeforePayload: before,
+	}, nil
 }
 
 // CompleteDocs is Complete for a prefix already normalized, without the
@@ -467,7 +530,8 @@ func unionOf(postings []Postings) []int {
 //
 // The query goes through the index's own tokenizer first. Without that, an
 // index built from `一丁目` is unreachable by anyone typing `一丁目`.
-func (ix *Index) Lookup(ctx context.Context, prefix string, limit int) (*Lookup, error) {
+// AsBytes gives the payload as bytes.
+func (ix *Index) Lookup(ctx context.Context, prefix string, limit int, options ...PayloadOption) (*Lookup, error) {
 	normalized := ix.Normalize(prefix)
 	entries, err := ix.Prefix(ctx, normalized, limit)
 	if err != nil {
@@ -482,19 +546,25 @@ func (ix *Index) Lookup(ctx context.Context, prefix string, limit int) (*Lookup,
 	// Documents are fetched in ascending order so that the payload reads
 	// share blocks.
 	wanted := unionOf(postings)
-	payloads, err := ix.PayloadSpan(ctx, wanted)
+	texts, bytes, err := ix.payloadsAs(ctx, wanted, payloadDefaults(options).bytes)
 	if err != nil {
 		return nil, err
 	}
-	byDoc := make(map[int]string, len(wanted))
+	at := make(map[int]int, len(wanted))
 	for i, doc := range wanted {
-		byDoc[doc] = payloads[i]
+		at[doc] = i
 	}
 	results := []LookupResult{}
 	for i, entry := range entries {
 		term := lossy(entry.Term)
 		for _, doc := range postings[i].Docs {
-			results = append(results, LookupResult{term, doc, byDoc[doc]})
+			result := LookupResult{Term: term, Doc: doc}
+			if bytes != nil {
+				result.PayloadBytes = bytes[at[doc]]
+			} else {
+				result.Payload = texts[at[doc]]
+			}
+			results = append(results, result)
 		}
 	}
 	return &Lookup{normalized, results}, nil

@@ -18,11 +18,12 @@ class PrefixHit:
 
     term: str
     doc: int
-    payload: str
+    # Bytes when `payload_as="bytes"` was asked.
+    payload: str | bytes
     match: str
 
 
-def lookup_prefix(index, normalized, limit=20, readings=()):
+def lookup_prefix(index, normalized, limit=20, readings=(), *, payload_as="text"):
     """The terms that begin with `normalized`, as many as `limit` documents,
     or, when none does, the longest term that one of `readings` begins with.
 
@@ -32,7 +33,10 @@ def lookup_prefix(index, normalized, limit=20, readings=()):
     reading, is looked up at once; prefixes of one string fall in one or two
     dictionary blocks, read together. `normalized` and `readings` are already
     normalized, as the file's tokenizer does (`index.normalize`).
+    `payload_as="bytes"` gives the payloads as the bytes stored.
     """
+    if payload_as not in ("text", "bytes"):
+        raise ValueError('payload_as is "text" or "bytes"')
     if limit == 0:
         # Nothing can be shown, so nothing is worth a read.
         return []
@@ -55,7 +59,8 @@ def lookup_prefix(index, normalized, limit=20, readings=()):
         match = "within" if within else "exact" if term == normalized else "prefix"
         hits.extend((term, doc, match) for doc in run.docs)
     shown = hits[:limit]
-    payloads = index.payload_span([doc for _, doc, _ in shown])
+    docs = [doc for _, doc, _ in shown]
+    payloads = index.payload_bytes(docs) if payload_as == "bytes" else index.payload_span(docs)
     return [PrefixHit(term, doc, payload, match) for (term, doc, match), payload in zip(shown, payloads)]
 
 

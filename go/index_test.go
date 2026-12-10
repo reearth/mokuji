@@ -222,6 +222,39 @@ func TestACollectionSizesAURLSegmentsOpeningReadToTheLengthItsManifestSays(t *te
 	}
 }
 
+func TestACollectionChecksAURLThatDoesNotSayItsLengthAgainstItsManifest(t *testing.T) {
+	// A file the opening read would take whole is asked for one byte more,
+	// so that one longer than the manifest says shows it.
+	ctx := context.Background()
+	data := oneDocumentABlock(t, 50)
+	if len(data) >= 16*1024 {
+		t.Fatalf("%d bytes", len(data))
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var first, last int
+		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &first, &last); err != nil {
+			t.Errorf("range %q", r.Header.Get("Range"))
+			return
+		}
+		end := min(last+1, len(data))
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/*", first, end-1))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(data[first:end])
+	}))
+	defer server.Close()
+	right := oneSegment(data, int64(len(data)))
+	collection := must(NewCollection(ctx, &right, server.URL+"/collection.json", nil))
+	defer func() { _ = collection.Close() }()
+	if n, known := collection.Segments[0].FileLength(); !known || n != int64(len(data)) {
+		t.Fatalf("length %d %v", n, known)
+	}
+	wrong := oneSegment(data, int64(len(data))-1)
+	want := fmt.Sprintf("more than the %d bytes", len(data)-1)
+	if _, err := NewCollection(ctx, &wrong, server.URL+"/collection.json", nil); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestACollectionChecksASourceThatCannotSayItsLengthAgainstItsManifest(t *testing.T) {
 	// Read whole, as without a manifest, so that a file longer than the
 	// manifest says reads short of what was asked and says its length.
@@ -316,6 +349,138 @@ func TestPayloadBytesIsOpaquePayloadAsStoredWherePayloadSpanDecodesItAsText(t *t
 	if _, err := numbers.PayloadBytes(ctx, []int{0}); err == nil || !strings.Contains(err.Error(), "not opaque bytes") {
 		t.Fatalf("integers read as bytes: %v", err)
 	}
+}
+
+func TestAsBytesGivesEveryQuerysPayloadAsStoredAtTheReadsTextCosts(t *testing.T) {
+	ctx := context.Background()
+	// Each query twice, on a file opened afresh each time, as text and as
+	// bytes: the bytes are the text's, and the requests the same.
+	asText := func(texts []string) [][]byte {
+		out := make([][]byte, len(texts))
+		for i, text := range texts {
+			out[i] = []byte(text)
+		}
+		return out
+	}
+	check := func(name string, ask func(*Index, ...PayloadOption) ([]string, [][]byte)) {
+		t.Helper()
+		plain := openFixture(t, "names")
+		texts, none := ask(plain)
+		binary := openFixture(t, "names")
+		empty, bytes := ask(binary, AsBytes())
+		if len(texts) == 0 || none != nil || !reflect.DeepEqual(bytes, asText(texts)) || slices.ContainsFunc(empty, func(s string) bool { return s != "" }) {
+			t.Errorf("%s: text %q, bytes %q", name, texts, bytes)
+		}
+		if plain.Stats().Requests != binary.Stats().Requests {
+			t.Errorf("%s: %d requests as text, %d as bytes", name, plain.Stats().Requests, binary.Stats().Requests)
+		}
+	}
+	check("Search", func(ix *Index, options ...PayloadOption) ([]string, [][]byte) {
+		search := []SearchOption{Any()}
+		if len(options) > 0 {
+			search = append(search, AsBytes())
+		}
+		r := must(ix.Search(ctx, "Black Sea", search...))
+		var texts []string
+		var bytes [][]byte
+		for _, ranked := range r.Results {
+			texts = append(texts, ranked.Payload)
+			if ranked.PayloadBytes != nil {
+				bytes = append(bytes, ranked.PayloadBytes)
+			}
+		}
+		return texts, bytes
+	})
+	check("Complete", func(ix *Index, options ...PayloadOption) ([]string, [][]byte) {
+		c := must(ix.Complete(ctx, "bl", 10, options...))
+		return c.Payloads, c.PayloadBytes
+	})
+	check("Lookup", func(ix *Index, options ...PayloadOption) ([]string, [][]byte) {
+		l := must(ix.Lookup(ctx, "bl", 10, options...))
+		var texts []string
+		var bytes [][]byte
+		for _, r := range l.Results {
+			texts = append(texts, r.Payload)
+			if r.PayloadBytes != nil {
+				bytes = append(bytes, r.PayloadBytes)
+			}
+		}
+		return texts, bytes
+	})
+	check("LookupPrefix", func(ix *Index, options ...PayloadOption) ([]string, [][]byte) {
+		hits := must(LookupPrefix(ctx, ix, ix.Normalize("bl"), 10, nil, options...))
+		var texts []string
+		var bytes [][]byte
+		for _, h := range hits {
+			texts = append(texts, h.Payload)
+			if h.PayloadBytes != nil {
+				bytes = append(bytes, h.PayloadBytes)
+			}
+		}
+		return texts, bytes
+	})
+
+	// A collection's, the same, and the hits' payload asked by itself.
+	collectionCheck := func(name string, ask func(*Collection, ...PayloadOption) ([]string, [][]byte)) {
+		t.Helper()
+		plain := openCollectionFixture(t)
+		texts, none := ask(plain)
+		binary := openCollectionFixture(t)
+		empty, bytes := ask(binary, AsBytes())
+		if len(texts) == 0 || none != nil || empty != nil || !reflect.DeepEqual(bytes, asText(texts)) {
+			t.Errorf("%s: text %q, bytes %q", name, texts, bytes)
+		}
+		if plain.Stats().Requests != binary.Stats().Requests {
+			t.Errorf("%s: %d requests as text, %d as bytes", name, plain.Stats().Requests, binary.Stats().Requests)
+		}
+	}
+	collectionCheck("Collection.Complete", func(c *Collection, options ...PayloadOption) ([]string, [][]byte) {
+		r := must(c.Complete(ctx, "black", 10, options...))
+		return r.Payloads, r.PayloadBytes
+	})
+	collectionCheck("Collection.Candidates", func(c *Collection, options ...PayloadOption) ([]string, [][]byte) {
+		r := must(c.Candidates(ctx, "black", 10, options...))
+		return r.Payloads, r.PayloadBytes
+	})
+	collectionCheck("Collection.Search", func(c *Collection, options ...PayloadOption) ([]string, [][]byte) {
+		r := must(c.Search(ctx, "Tokyo", 10, options...))
+		return r.Payloads, r.PayloadBytes
+	})
+	collectionCheck("Collection.PayloadBytes", func(c *Collection, options ...PayloadOption) ([]string, [][]byte) {
+		hits := []Hit{{1, 1}, {0, 4}}
+		if len(options) > 0 {
+			return nil, must(c.PayloadBytes(ctx, hits))
+		}
+		return must(c.Payloads(ctx, hits)), nil
+	})
+
+	// Integers are not bytes, and are refused as Index.PayloadBytes refuses
+	// them.
+	dict := openFixture(t, "dict")
+	refused := func(name string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "not opaque bytes") {
+			t.Errorf("%s: integers read as bytes: %v", name, err)
+		}
+	}
+	marunouchi := dict.Normalize("東京都千代田区丸の内")
+	_, err := dict.Search(ctx, "東京都千代田区丸の内1丁目1番1号", AsBytes())
+	refused("Search", err)
+	_, err = dict.Complete(ctx, marunouchi, 3, AsBytes())
+	refused("Complete", err)
+	_, err = dict.Lookup(ctx, marunouchi, 3, AsBytes())
+	refused("Lookup", err)
+	_, err = LookupPrefix(ctx, dict, marunouchi, 3, nil, AsBytes())
+	refused("LookupPrefix", err)
+	data := fixtureBytes(t, "dict")
+	manifest := oneSegment(data, int64(len(data)))
+	numbers := must(NewCollection(ctx, &manifest, "collection.json", &CollectionOptions{
+		SourceFor: func(context.Context, string) (Source, error) { return BytesSource(data), nil },
+	}))
+	_, err = numbers.Complete(ctx, marunouchi, 3, AsBytes())
+	refused("Collection.Complete", err)
+	_, err = numbers.PayloadBytes(ctx, []Hit{{0, 0}})
+	refused("Collection.PayloadBytes", err)
 }
 
 func TestAResidentSetOfMegabytesCostsOneReadMore(t *testing.T) {

@@ -1,10 +1,10 @@
-import type { MokujiIndex } from "./mokuji.js";
+import type { MokujiIndex, PayloadAs, PayloadOf, PayloadOptions } from "./mokuji.js";
 /** How a hit of `lookupPrefix` relates to what was asked. */
 export type PrefixMatch = "exact" | "prefix" | "within";
-export interface PrefixHit {
+export interface PrefixHit<T = string> {
     term: string;
     doc: number;
-    payload: string;
+    payload: T;
     /** `exact` for the term asked for, `prefix` for one that begins with it,
      * `within` for the longest term a reading begins with: what was asked lies
      * within it. */
@@ -19,9 +19,10 @@ export interface PrefixHit {
  * town. Every prefix of every reading, from two characters to one fewer than
  * the reading, is looked up at once; prefixes of one string fall in one or
  * two dictionary blocks, read together. `normalized` and `readings` are
- * already normalized, as the file's tokenizer does (`index.normalize`).
+ * already normalized, as the file's tokenizer does (`index.normalize`). The
+ * payload is text unless `payloadAs` asks for bytes.
  */
-export declare function lookupPrefix(index: MokujiIndex, normalized: string, limit?: number, readings?: string[]): Promise<PrefixHit[]>;
+export declare function lookupPrefix<P extends PayloadAs = "text">(index: MokujiIndex, normalized: string, limit?: number, readings?: string[], options?: PayloadOptions<P>): Promise<PrefixHit<PayloadOf<P>>[]>;
 /** The geohash cell of `precision` characters holding (lat, lon). */
 export declare function geohash(lat: number, lon: number, precision: number): string;
 /**

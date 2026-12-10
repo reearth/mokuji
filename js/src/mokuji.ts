@@ -249,8 +249,28 @@ export interface Ranking {
   skipped: number;
 }
 
+/** How payload comes with results: as text, as `payloadSpan` gives it, or as
+ * the bytes stored, as `payloadBytes` gives them, at the same reads. Bytes are
+ * refused for a file whose payload is integers. */
+export type PayloadAs = "text" | "bytes";
+
+/** The payload `PayloadAs` gives: a string for text, bytes for bytes. */
+export type PayloadOf<P extends PayloadAs> = P extends "bytes" ? Uint8Array : string;
+
+/** How payload comes with results; text unless asked. */
+export interface PayloadOptions<P extends PayloadAs = PayloadAs> {
+  payloadAs?: P;
+}
+
+/** @internal Refuses what is neither, before anything is read. */
+export function payloadAsOf(options: PayloadOptions | undefined): PayloadAs {
+  const as = options?.payloadAs ?? "text";
+  if (as !== "text" && as !== "bytes") throw new TypeError('payloadAs is "text" or "bytes"');
+  return as;
+}
+
 /** What `search` found, and what deciding it took. */
-export interface SearchResult {
+export interface SearchResult<T = string> {
   /** The terms the query became. */
   terms: string[];
   /** The terms whose postings were read, with how many documents each names. */
@@ -259,7 +279,7 @@ export interface SearchResult {
   skipped: number;
   /** Every document matched, best first. */
   matched: number;
-  results: { doc: number; score: number | null; payload: string }[];
+  results: { doc: number; score: number | null; payload: T }[];
 }
 
 /** The completions section (SPEC.md §5.3.5), keyed by prefix bytes. */
@@ -702,6 +722,9 @@ export class MokujiIndex {
   onRequest: ((request: RequestInfo) => void) | null = null;
   /** The file's length, once a response has said. */
   fileLength: number | undefined;
+  /** @internal Bytes the opening read found, so at least the file's length
+   * where that length is not known. */
+  openedBytes = 0;
   /** What fetches a URL; the global `fetch` unless `open` was given one. */
   private readonly fetchUrl: typeof fetch | undefined;
   /** The whole term blocks section and where it starts, when it is held
@@ -851,8 +874,12 @@ export class MokujiIndex {
     // a layout that puts all of it at the head of the file for exactly this.
     const expected = options.expectedLength;
     const hint = Number.isSafeInteger(expected) && expected! >= HEADER_LEN ? expected : undefined;
-    const asked = openPrefixLength(index.fileLength ?? hint);
+    let asked = openPrefixLength(index.fileLength ?? hint);
+    // Where the expected length would be read whole, one byte more shows a
+    // longer file, whose read is then not short, as the length it is not.
+    if (index.fileLength === undefined && asked === hint) asked += 1;
     const prefix = await index.read(0, asked, true);
+    index.openedBytes = prefix.length;
     // Fewer bytes than asked for is the whole file.
     if (prefix.length < asked) index.fileLength ??= prefix.length;
     if (prefix.length < HEADER_LEN) throw new MokujiError("not a Mokuji file");
@@ -1556,6 +1583,11 @@ export class MokujiIndex {
     });
   }
 
+  /** @internal Payload for documents, as `as` asks. */
+  async payloadsAs<P extends PayloadAs>(docs: number[], as: P): Promise<PayloadOf<P>[]> {
+    return (as === "bytes" ? await this.payloadBytes(docs) : await this.payloadSpan(docs)) as PayloadOf<P>[];
+  }
+
   /** Payload for documents, as text: opaque bytes decoded, or integers written
    * out against the scale the file declares. */
   async payloadSpan(docs: number[]): Promise<string[]> {
@@ -1617,16 +1649,20 @@ export class MokujiIndex {
    *
    * One request per run of dictionary blocks the terms fall in, then one per
    * term whose postings are stored as a run, then the payload of the first
-   * `limit`.
+   * `limit`, as text unless `payloadAs` asks for bytes.
    */
-  async search(query: string, options: SearchOptions = {}): Promise<SearchResult> {
+  async search<P extends PayloadAs = "text">(
+    query: string,
+    options: SearchOptions & PayloadOptions<P> = {},
+  ): Promise<SearchResult<PayloadOf<P>>> {
+    const as = payloadAsOf(options) as P;
     const split = SPLITTERS[this.tokenizerId] ?? ((q: string) => [q]);
     const terms = split(query);
     const { ranked, probed, skipped } = await this.rank(terms, options);
     const shown = ranked.slice(0, options.limit ?? 10);
     const ascending = shown.map((r) => r.doc).sort((a, b) => a - b);
-    const payloads = await this.payloadSpan(ascending);
-    const byDoc = new Map(ascending.map((doc, i) => [doc, payloads[i]!]));
+    const payloads = await this.payloadsAs(ascending, as);
+    const byDoc = new Map<number, PayloadOf<P>>(ascending.map((doc, i) => [doc, payloads[i]!]));
     return {
       terms,
       probed,
@@ -1755,13 +1791,19 @@ export class MokujiIndex {
    * From the completions section when the prefix has an entry that reaches
    * the limit — or lists fewer than it may, so lists them all — which costs no
    * request before the payload. Otherwise every term the prefix matches, whose
-   * runs are united and returned in document order.
+   * runs are united and returned in document order. The payload is text
+   * unless `payloadAs` asks for bytes.
    */
-  async complete(typed: string, limit = 10): Promise<Completion> {
+  async complete<P extends PayloadAs = "text">(
+    typed: string,
+    limit = 10,
+    options: PayloadOptions<P> = {},
+  ): Promise<Completion<PayloadOf<P>>> {
+    const as = payloadAsOf(options) as P;
     const normalized = this.normalize(typed);
     const { docs, fromTable } = await this.completeDocs(normalized, limit);
     const requestsBeforePayload = this.stats.requests;
-    const payloads = await this.payloadSpan(docs);
+    const payloads = await this.payloadsAs(docs, as);
     return { normalized, fromTable, docs, payloads, requestsBeforePayload };
   }
 
@@ -1780,12 +1822,15 @@ export class MokujiIndex {
   /** Complete a prefix, returning every matching document with its payload.
    *
    * The query goes through the index's own tokenizer first. Without that, an
-   * index built from `一丁目` is unreachable by anyone typing `一丁目`.
+   * index built from `一丁目` is unreachable by anyone typing `一丁目`. The
+   * payload is text unless `payloadAs` asks for bytes.
    */
-  async lookup(
+  async lookup<P extends PayloadAs = "text">(
     prefixText: string,
     limit = 20,
-  ): Promise<{ normalized: string; results: { term: string; doc: number; payload: string }[] }> {
+    options: PayloadOptions<P> = {},
+  ): Promise<{ normalized: string; results: { term: string; doc: number; payload: PayloadOf<P> }[] }> {
+    const as = payloadAsOf(options) as P;
     const normalized = this.normalize(prefixText);
     const entries = await this.prefix(normalized, limit);
     const postings = await this.postingsSpan(entries);
@@ -1795,11 +1840,11 @@ export class MokujiIndex {
     // results silently. Documents are collected in ascending order so that the
     // payload reads share blocks.
     const wanted = [...new Set(postings.flatMap((p) => p.docs))].sort((a, b) => a - b);
-    const payloads = new Map<number, string>();
-    const fetched = await this.payloadSpan(wanted);
+    const payloads = new Map<number, PayloadOf<P>>();
+    const fetched = await this.payloadsAs(wanted, as);
     wanted.forEach((doc, i) => payloads.set(doc, fetched[i]!));
 
-    const results: { term: string; doc: number; payload: string }[] = [];
+    const results: { term: string; doc: number; payload: PayloadOf<P> }[] = [];
     entries.forEach((entry, i) => {
       for (const doc of postings[i]!.docs) {
         results.push({ term: utf8.decode(entry.term), doc, payload: payloads.get(doc)! });
@@ -1810,12 +1855,12 @@ export class MokujiIndex {
 }
 
 /** What `MokujiIndex.complete` found, and how. */
-export interface Completion {
+export interface Completion<T = string> {
   normalized: string;
   /** Whether the completions section answered, at no read before the payload. */
   fromTable: boolean;
   docs: number[];
-  payloads: string[];
+  payloads: T[];
   requestsBeforePayload: number;
 }
 
@@ -1828,31 +1873,35 @@ export interface Hit {
 }
 
 /** What a collection's search found: in collection order, unranked. */
-export interface CollectionSearch {
+export interface CollectionSearch<T = string> {
   /** The terms the query became. */
   terms: string[];
   /** Every live document holding all of them. */
   matched: number;
   /** The first `limit`, segment by segment, each in document order. */
   hits: Hit[];
-  payloads: string[];
+  payloads: T[];
 }
 
 /** What a collection's completion found, and how. */
-export interface CollectionCompletion {
+export interface CollectionCompletion<T = string> {
   normalized: string;
   hits: Hit[];
   consulted: { segment: number; fromTable: boolean }[];
-  payloads: string[];
+  payloads: T[];
   requestsBeforePayload: number;
 }
 
 /** What a manifest says of one segment, against the file opened for it. */
 function checkSegment(s: Manifest["segments"][number], index: MokujiIndex): void {
-  // A reader MUST reject a segment whose length differs from the manifest's;
-  // one that cannot say its length is taken on trust.
+  // A reader MUST reject a segment whose length differs from the manifest's.
+  // One that cannot say its length is refused only when opening read more of
+  // it than the manifest says, and is otherwise taken on trust.
   if (index.fileLength !== undefined && index.fileLength !== s.length) {
     throw new MokujiError(`${s.path} is ${index.fileLength} bytes, not the ${s.length} the manifest says`);
+  }
+  if (index.fileLength === undefined && index.openedBytes > s.length) {
+    throw new MokujiError(`${s.path} is more than the ${s.length} bytes the manifest says`);
   }
   const deletes = s.deletes ?? [];
   if (deletes.some((d, j) => d >= index.numDocs || (j > 0 && d <= deletes[j - 1]!))) {
@@ -1988,8 +2037,14 @@ export class MokujiCollection {
     return { live: live.slice(0, need), fromTable };
   }
 
-  /** The first `limit` live documents, in collection order. */
-  async complete(typed: string, limit = 10): Promise<CollectionCompletion> {
+  /** The first `limit` live documents, in collection order, with their
+   * payload as text unless `payloadAs` asks for bytes. */
+  async complete<P extends PayloadAs = "text">(
+    typed: string,
+    limit = 10,
+    options: PayloadOptions<P> = {},
+  ): Promise<CollectionCompletion<PayloadOf<P>>> {
+    const as = payloadAsOf(options) as P;
     const normalized = this.normalize(typed);
     const hits: Hit[] = [];
     const consulted: { segment: number; fromTable: boolean }[] = [];
@@ -1999,12 +2054,18 @@ export class MokujiCollection {
       for (const doc of live) hits.push({ segment: at, doc });
     }
     const requestsBeforePayload = this.stats.requests;
-    return { normalized, hits, consulted, payloads: await this.payloads(hits), requestsBeforePayload };
+    return { normalized, hits, consulted, payloads: await this.payloads(hits, { payloadAs: as }), requestsBeforePayload };
   }
 
   /** Every segment's own first `limit`, asked at once, for a caller that
-   * ranks across segments by a score of its own (MANIFEST.md §3.3). */
-  async candidates(typed: string, limit = 10): Promise<CollectionCompletion> {
+   * ranks across segments by a score of its own (MANIFEST.md §3.3). The
+   * payload is text unless `payloadAs` asks for bytes. */
+  async candidates<P extends PayloadAs = "text">(
+    typed: string,
+    limit = 10,
+    options: PayloadOptions<P> = {},
+  ): Promise<CollectionCompletion<PayloadOf<P>>> {
+    const as = payloadAsOf(options) as P;
     const normalized = this.normalize(typed);
     const lists = await Promise.all(this.segments.map((_, at) => this.liveIn(at, normalized, limit)));
     const hits = lists.flatMap(({ live }, segment) => live.map((doc) => ({ segment, doc })));
@@ -2013,7 +2074,7 @@ export class MokujiCollection {
       normalized,
       hits,
       consulted: lists.map(({ fromTable }, segment) => ({ segment, fromTable })),
-      payloads: await this.payloads(hits),
+      payloads: await this.payloads(hits, { payloadAs: as }),
       requestsBeforePayload,
     };
   }
@@ -2023,9 +2084,15 @@ export class MokujiCollection {
    * order, and the payload of the first `limit`. Unranked: scores are not
    * comparable across segments (MANIFEST.md §3.3), so order is the
    * collection's. Each segment is asked on its own, at what a search of it
-   * alone costs, and the segments at once.
+   * alone costs, and the segments at once. The payload is text unless
+   * `payloadAs` asks for bytes.
    */
-  async search(query: string, limit = 10): Promise<CollectionSearch> {
+  async search<P extends PayloadAs = "text">(
+    query: string,
+    limit = 10,
+    options: PayloadOptions<P> = {},
+  ): Promise<CollectionSearch<PayloadOf<P>>> {
+    const as = payloadAsOf(options) as P;
     const first = this.segments[0];
     // With no segment there is no tokenizer to ask, and the query is one term.
     const split = (first && SPLITTERS[first.tokenizerId]) ?? ((q: string) => [q]);
@@ -2049,7 +2116,7 @@ export class MokujiCollection {
     );
     const all = lists.flat();
     const hits = all.slice(0, limit);
-    return { terms, matched: all.length, hits, payloads: await this.payloads(hits) };
+    return { terms, matched: all.length, hits, payloads: await this.payloads(hits, { payloadAs: as }) };
   }
 
   /** Refuses a segment the collection does not have, rather than reading
@@ -2060,16 +2127,20 @@ export class MokujiCollection {
     }
   }
 
-  /** Payload for hits, one span per segment, in the hits' order. */
-  async payloads(hits: Hit[]): Promise<string[]> {
+  /** Payload for hits, one span per segment, in the hits' order: text unless
+   * `payloadAs` asks for bytes. */
+  async payloads<P extends PayloadAs = "text">(hits: Hit[], options: PayloadOptions<P> = {}): Promise<PayloadOf<P>[]> {
+    const as = payloadAsOf(options) as P;
+    // A segment with no hit is not asked, so with no hits integer payload is
+    // not refused for bytes, as an index asked for none refuses it.
     for (const hit of hits) this.segmentAt(hit.segment);
-    const out = new Array<string>(hits.length);
+    const out = new Array<PayloadOf<P>>(hits.length);
     await Promise.all(
       this.segments.map(async (index, at) => {
         const mine = hits.map((h, i): [Hit, number] => [h, i]).filter(([h]) => h.segment === at);
         if (mine.length === 0) return;
         mine.sort(([a], [b]) => a.doc - b.doc);
-        const payloads = await index.payloadSpan(mine.map(([h]) => h.doc));
+        const payloads = await index.payloadsAs(mine.map(([h]) => h.doc), as);
         mine.forEach(([, i], j) => (out[i] = payloads[j]!));
       }),
     );

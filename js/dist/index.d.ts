@@ -2,7 +2,7 @@ export { MokujiIndex, MokujiCollection, SECTION_COMPLETIONS, SECTION_DIGEST, SEC
 export { BuildError, MokujiError, NoColumnError } from "./errors.js";
 export { MANIFEST_VERSION, checkManifest, manifestToJson, parseManifest, within } from "./manifest.js";
 export type { Manifest, ManifestCompanion, ManifestSegment } from "./manifest.js";
-export type { CborValue, CollectionCompletion, CollectionSearch, Column, Completion, Completions, Generator, Hit, OpenOptions, Postings, Profile, Provenance, Ranking, RequestInfo, SearchOptions, SearchResult, Source, Stats, TermEntry, } from "./mokuji.js";
+export type { CborValue, CollectionCompletion, CollectionSearch, Column, Completion, Completions, Generator, Hit, OpenOptions, PayloadAs, PayloadOf, PayloadOptions, Postings, Profile, Provenance, Ranking, RequestInfo, SearchOptions, SearchResult, Source, Stats, TermEntry, } from "./mokuji.js";
 export { cellsAround, contains, decodeRings, fieldsOf, geohash, locate, lookupPrefix, precisionsOf, scaleOf, } from "./query.js";
 export type { Located, Polygon, PrefixHit, PrefixMatch, Rings } from "./query.js";
 export { SPLITTERS, TOKENIZERS, bigram, jaAddress, nameList } from "./tokenizers.js";
