@@ -61,3 +61,28 @@ function it calls does, unless only building from a corpus needs it.
   `Tokenizer::is_key`, which decides whether two lines with the same key are
   a duplicate, are Rust's. The writers in the other languages take terms
   already split.
+
+## Engines
+
+An engine answers one kind of question over files that follow one profile
+(`PROFILES.md`): a route through a road graph, the nearest vectors to a
+query. It is a package of its own under `engines/`, built on the libraries
+above, and it holds both halves of its profile: the builder that turns data
+into a corpus `mokuji build` takes, and the search that reads the file.
+
+- **An engine names its languages.** Its README says which languages it is
+  written in. It starts in the one its first user needs, and another is
+  added when someone needs it there. A language an engine lacks is not a gap
+  in the sense above, and is not listed under "Where it differs".
+- **Within its languages, an engine is one engine.** Written in more than
+  one, it gives the same answer and costs the same reads in each, and its
+  tests ask the same questions, as the libraries' do.
+- **An engine uses only what the libraries make public.** When it needs
+  something they do not offer, such as a way to read a file, that goes into
+  the libraries under the rules above, in all four languages, and not into
+  the engine.
+- **The profile is written down before the engine depends on it.** Its
+  entry in `PROFILES.md` defines the terms, the payload and the parameters
+  precisely enough that the engine could be written again from it, in a
+  language it does not have yet. The engine's code is one reading of that
+  entry, not the definition.
