@@ -92,8 +92,22 @@ const RAD = Math.PI / 180;
 /** Metres between two points along a sphere of radius 6,371 km, the distance
  * `cost-per-km` bounds edges over (PROFILES.md). */
 export function metres([lon1, lat1]: LonLat, [lon2, lat2]: LonLat): number {
+  return metresBetween(lon1, lat1, lon2, lat2);
+}
+
+/** metres(), from the four numbers: for a search, without an array a point. */
+export function metresBetween(lon1: number, lat1: number, lon2: number, lat2: number): number {
   const a = Math.sin(((lat2 - lat1) * RAD) / 2) ** 2 + Math.cos(lat1 * RAD) * Math.cos(lat2 * RAD) * Math.sin(((lon2 - lon1) * RAD) / 2) ** 2;
   return 2 * RADIUS * Math.asin(Math.sqrt(Math.min(1, a)));
+}
+
+/** Whether two points are within `r` metres by metres(): the distance along
+ * the sphere is never less than the difference in latitude, so points
+ * further apart than that by latitude alone are not, without the
+ * trigonometry (a search asks for each vertex it expands). */
+export function within(p: LonLat, q: LonLat, r: number): boolean {
+  if (Math.abs(q[1] - p[1]) * RAD * RADIUS > r * (1 + 1e-9) + 1e-6) return false;
+  return metres(p, q) <= r;
 }
 
 /** The hierarchy profile's identifier in the registry. */

@@ -5,10 +5,10 @@
 import { MokujiIndex } from "../mokuji.js";
 import type { OpenOptions } from "../mokuji.js";
 import { geohash } from "../query.js";
-import { Lists, StateHeap, States, numbersOf } from "./states.js";
+import { Lists, StateHeap, States, TermDocs, numbersOf } from "./states.js";
 import { prefetches } from "./graph.js";
 import type { Route, RouteEdge, RouteOptions, RoutingGraph, Step, Vertex } from "./graph.js";
-import { RoutingError, hierarchyParamsOf, metres } from "./profile.js";
+import { RoutingError, hierarchyParamsOf, metres, metresBetween, within } from "./profile.js";
 import type { HierarchyParams, LonLat } from "./profile.js";
 
 /** One cell of the hierarchy, or its core, as read. @internal */
@@ -120,6 +120,8 @@ export class RoutingHierarchy {
   readonly graph: RoutingGraph;
   /** The cells read so far, by document. @internal */
   readonly cells = new Map<number, HierarchyCell>();
+  /** The cells' documents by term, as looked up. */
+  private readonly termDocs: TermDocs;
   private readonly unpacks = new Map<number, Unpack>();
   /** Rounds of payload reads of this file so far. */
   rounds = 0;
@@ -139,6 +141,7 @@ export class RoutingHierarchy {
     if (this.params.levels > graph.params.precisions.length) throw new RoutingError("the hierarchy is over more levels than the network has");
     if (this.params.unpackStart > index.numDocs) throw new RoutingError("the hierarchy's unpack-start is past its last document");
     this.index = index;
+    this.termDocs = new TermDocs(index);
     this.graph = graph;
     if (core) {
       if (core.index !== index) throw new RoutingError("a core read from another file");
@@ -278,18 +281,14 @@ export class RoutingHierarchy {
    * an application that reads them ahead. */
   async cellsNear(point: LonLat, r: number): Promise<number[]> {
     if (!Number.isFinite(r) || r < 0) throw new Error(`cellsNear takes a distance of 0 metres or more: ${r}`);
-    const found = (await this.index.exactMany(this.termsAround(point, r))).filter((e) => e !== null);
-    found.sort((a, b) => a.postingsOffset - b.postingsOffset);
-    return [...new Set((await this.index.postingsSpan(found)).flatMap((p) => p.docs))];
+    return this.termDocs.of(this.termsAround(point, r));
   }
 
   /** The document of the vertex named `name`, whose point is `point`: its
    * cell, or the core. */
   private async docOf(name: number, point: LonLat): Promise<number> {
-    const [entry] = await this.index.exactMany([`c${geohash(point[1], point[0], this.params.precision)}`]);
-    if (entry) {
-      const [postings] = await this.index.postingsSpan([entry]);
-      const doc = postings!.docs[0]!;
+    const [doc] = await this.termDocs.of([`c${geohash(point[1], point[0], this.params.precision)}`]);
+    if (doc !== undefined) {
       await this.load([doc]);
       if (this.cells.get(doc)!.local.has(name)) return doc;
     }
@@ -395,7 +394,7 @@ export class RoutingHierarchy {
     const ends: LonLat[] = [from, endA, to, endB];
     const near = (p: LonLat, level: number) => {
       const r = level === 0 ? Infinity : (radius[level] ?? Infinity);
-      return r === Infinity || ends.some((q) => metres(p, q) <= r);
+      return r === Infinity || ends.some((q) => within(p, q, r));
     };
 
     // The vertices a search may come down into: those within reach of an end,
@@ -452,25 +451,71 @@ export class RoutingHierarchy {
     const before = tally().cellsRead;
     const perMetre = (graph.params.costPerKm ?? 0) / 1000;
     const bound = (p: LonLat) => metres(p, endB) * perMetre;
+    // The bound from a key or name, in a cell read, without its point as an array.
+    const vwH = this.params.vertexWidth;
+    const vwG = graph.params.vertexWidth;
+    const boundOf = (state: number) => {
+      let lon: number, lat: number;
+      if (upper(state)) {
+        const c = this.cells.get(where.get(state)!)!;
+        const i = c.local.get(state)! * vwH;
+        lon = c.p[i]! / 1e6;
+        lat = c.p[i + 1]! / 1e6;
+      } else {
+        const c = graph.cells.get(Math.floor(state / unit))!;
+        const i = (state % unit) * vwG;
+        lon = c.n[i]! / 1e6;
+        lat = c.n[i + 1]! / 1e6;
+      }
+      return metresBetween(lon, lat, endB[0], endB[1]) * perMetre;
+    };
     // A move: where to, its cost and kind, and its edge's numbers as where
     // they are (`e`, from `index`, of `width`; none for a change of level),
     // sliced only for a rule; for a hierarchy's edge, what unpacks it, and the
     // document of the vertex it goes to; for the network's, its cell's document.
+    // Kept in a pool and filled in for each state expanded, every field set
+    // (-1 or null for none), so that a long search makes none per step.
     type Move = {
       next: number;
       cost: number;
       kind: Step["kind"];
-      e?: Float64Array;
+      e: Float64Array | null;
       index: number;
-      width?: number;
-      cell?: Readonly<Record<string, unknown>>;
-      taken?: Taken;
-      doc?: number;
-      baseDoc?: number;
+      width: number;
+      cell: Readonly<Record<string, unknown>> | null;
+      takenId: number;
+      takenUnpack: number;
+      doc: number;
+      baseDoc: number;
+      ns: number;
     };
+    const pool: Move[] = [];
+    let count = 0;
+    const move = (next: number, cost: number, kind: Step["kind"], e: Float64Array | null, index: number, width: number, cell: Readonly<Record<string, unknown>> | null, takenId: number, takenUnpack: number, doc: number, baseDoc: number) => {
+      let m = pool[count];
+      if (!m) pool.push((m = { next, cost, kind, e, index, width, cell, takenId, takenUnpack, doc, baseDoc, ns: -1 }));
+      else {
+        m.next = next;
+        m.cost = cost;
+        m.kind = kind;
+        m.e = e;
+        m.index = index;
+        m.width = width;
+        m.cell = cell;
+        m.takenId = takenId;
+        m.takenUnpack = takenUnpack;
+        m.doc = doc;
+        m.baseDoc = baseDoc;
+        m.ns = -1;
+      }
+      count++;
+    };
+    const better: Move[] = [];
     // A state is a key or a name, or with rules that and the application's
     // state, by an id: the key or name itself without rules.
     const rules = options.rules;
+    // The step a rule is asked about, changed for each (Step).
+    const step: Step = { from: undefined as unknown as Vertex, to: 0, kind: "edge", cost: 0, numbers: [], index: -1, cell: {} };
     // States as the network's search keeps them (states.ts): a key or name,
     // and with rules the application's state.
     const states = new States(!!rules);
@@ -498,55 +543,65 @@ export class RoutingHierarchy {
         break;
       }
       const p = pointOf(state);
-      const moves: Move[] = [];
+      count = 0;
       if (upper(state)) {
         const cell = this.cells.get(where.get(state)!)!;
         const i = place(state);
-        for (const j of cell.out.get(i) ?? []) {
-          moves.push({
-            next: cell.e[j + 2]!,
-            cost: cell.e[j + 3]!,
-            kind: cell.e[j + 1] === 2 ? "core" : "up",
-            e: cell.e,
-            index: j,
-            width: ew,
-            cell: cell.payload,
-            taken: { id: cell.e[j + 4]!, unpack: unpackOf(state) },
-            doc: cell.e[j + 5]!,
-          });
+        for (let x = cell.out.start(i), xe = cell.out.end(i); x < xe; x++) {
+          const j = cell.out.at(x);
+          move(cell.e[j + 2]!, cell.e[j + 3]!, cell.e[j + 1] === 2 ? "core" : "up", cell.e, j, ew, cell.payload, cell.e[j + 4]!, unpackOf(state), cell.e[j + 5]!, -1);
         }
-        for (const m of down.get(state) ?? []) moves.push({ ...m, kind: "down", width: ew, doc: where.get(m.next)! });
+        for (const m of down.get(state) ?? []) move(m.next, m.cost, "down", m.e, m.index, ew, m.cell, m.taken.id, m.taken.unpack, where.get(m.next)!, -1);
         // Off the upper levels, near an end.
-        for (const k of cell.up.get(i) ?? []) if (!upper(k) && near(p, levelOfKey(k))) moves.push({ next: k, cost: 0, kind: "level", index: -1 });
+        for (let x = cell.up.start(i), xe = cell.up.end(i); x < xe; x++) {
+          const k = cell.up.at(x);
+          if (!upper(k) && near(p, levelOfKey(k))) move(k, 0, "level", null, -1, 0, null, -1, -1, -1, -1);
+        }
       } else {
         const cell = baseCell(state);
         const i = state % unit;
         const level = cell.level;
-        for (const k of cell.up.get(i) ?? []) {
-          if (upper(k)) continue; // onto the upper levels below, by the vertex's name
+        // Onto the upper levels by the vertex's name: its key at the first
+        // upper level it is at (nameOf, without the arrays).
+        let name = -1;
+        let nameLevel = Infinity;
+        for (let x = cell.up.start(i), xe = cell.up.end(i); x < xe; x++) {
+          const k = cell.up.at(x);
           const l = levelOfKey(k);
-          if (l < level || near(p, l)) moves.push({ next: k, cost: 0, kind: "level", index: -1 });
+          if (upper(k)) {
+            if (l < nameLevel) [name, nameLevel] = [k, l];
+            continue;
+          }
+          if (l < level || near(p, l)) move(k, 0, "level", null, -1, 0, null, -1, -1, -1, -1);
         }
-        const name = nameOf(keysOf(state));
-        if (name !== null) moves.push({ next: await enter(name, p), cost: 0, kind: "level", index: -1 });
+        if (name >= 0) move(where.has(name) ? name : await enter(name, p), 0, "level", null, -1, 0, null, -1, -1, -1, -1);
         if (near(p, level)) {
           const gw = graph.params.edgeWidth;
           const baseDoc = Math.floor(state / unit);
-          for (const j of cell.out.get(i) ?? []) {
-            moves.push({ next: cell.e[j + 1]!, cost: cell.e[j + 2]!, kind: "edge", e: cell.e, index: j, width: gw, cell: cell.payload, baseDoc });
+          for (let x = cell.out.start(i), xe = cell.out.end(i); x < xe; x++) {
+            const j = cell.out.at(x);
+            move(cell.e[j + 1]!, cell.e[j + 2]!, "edge", cell.e, j, gw, cell.payload, -1, -1, -1, baseDoc);
           }
         }
       }
       // Each move as a state, past the application's rules.
       let from: Vertex | undefined;
-      const better: (Move & { ns: number })[] = [];
-      for (const m of moves) {
+      better.length = 0;
+      for (let x = 0; x < count; x++) {
+        const m = pool[x]!;
         let cost = m.cost;
         let ns: number;
         if (rules) {
           from ??= vertexOf(state);
-          const numbers = m.e ? numbersOf(m.e, m.index, m.index + m.width!) : [];
-          const r = rules.step(states.state(s), { from, to: m.next, kind: m.kind, cost, numbers, index: m.index, cell: m.cell ?? from.payload });
+          const numbers = m.e ? numbersOf(m.e, m.index, m.index + m.width) : [];
+          step.from = from;
+          step.to = m.next;
+          step.kind = m.kind;
+          step.cost = cost;
+          step.numbers = numbers;
+          step.index = m.index;
+          step.cell = m.cell ?? from.payload;
+          const r = rules.step(states.state(s), step);
           if (!r) continue;
           if (r.cost !== undefined) {
             if (!(r.cost >= cost)) throw new RangeError(`a rule made a step cost ${r.cost}, less than its ${cost}`);
@@ -562,14 +617,15 @@ export class RoutingHierarchy {
           ns = known >= 0 ? known : states.add(m.next);
         }
         m.cost = cost;
-        better.push(Object.assign(m, { ns }));
+        m.ns = ns;
+        better.push(m);
       }
       if (!better.length) continue;
       const hDocs: number[] = [];
       const baseDocs: number[] = [];
       for (const m of better) {
         if (upper(m.next)) {
-          if (m.doc !== undefined && !where.has(m.next)) where.set(m.next, m.doc);
+          if (m.doc >= 0 && !where.has(m.next)) where.set(m.next, m.doc);
           hDocs.push(where.get(m.next)!);
         } else baseDocs.push(Math.floor(m.next / unit));
       }
@@ -591,11 +647,11 @@ export class RoutingHierarchy {
         }
         states.best[m.ns] = ng;
         states.prev[m.ns] = s;
-        states.prevDoc[m.ns] = m.baseDoc ?? -1;
-        states.prevIndex[m.ns] = m.baseDoc !== undefined ? m.index : -1;
-        states.takenId[m.ns] = m.taken ? m.taken.id : -1;
-        states.takenUnpack[m.ns] = m.taken ? m.taken.unpack : -1;
-        heap.push(ng + bound(pointOf(m.next)), ng, m.ns);
+        states.prevDoc[m.ns] = m.baseDoc;
+        states.prevIndex[m.ns] = m.baseDoc >= 0 ? m.index : -1;
+        states.takenId[m.ns] = m.takenId;
+        states.takenUnpack[m.ns] = m.takenUnpack;
+        heap.push(ng + boundOf(m.next), ng, m.ns);
       }
     }
     if (found < 0) return { found: false, reason, snapped: [a.m, b.m], ...tally() };

@@ -3,8 +3,8 @@
 // reaches it, so that a route reads the part of the network it spreads over.
 import { MokujiIndex } from "../mokuji.js";
 import { cellsAround } from "../query.js";
-import { RoutingError, metres, paramsOf } from "./profile.js";
-import { Lists, StateHeap, States, numbersOf } from "./states.js";
+import { RoutingError, metres, metresBetween, paramsOf, within } from "./profile.js";
+import { Lists, StateHeap, States, TermDocs, numbersOf } from "./states.js";
 /** Whether a search prefetches around a cell of `level`, as `prefetch` says. @internal */
 export const prefetches = (prefetch, level) => (Array.isArray(prefetch) ? prefetch.includes(level) : prefetch);
 const isInts = (value) => Array.isArray(value) && value.every((x) => Number.isSafeInteger(x));
@@ -16,6 +16,8 @@ export class RoutingGraph {
     unit;
     /** The cells read so far, by document. @internal */
     cells = new Map();
+    /** The cells' documents by term, as looked up. */
+    termDocs;
     /** Rounds of payload reads so far. */
     rounds = 0;
     /** Opens a graph-cells file. The dictionary is held, so that looking up the
@@ -28,6 +30,7 @@ export class RoutingGraph {
     constructor(index) {
         this.params = paramsOf(index);
         this.index = index;
+        this.termDocs = new TermDocs(index);
         this.unit = 2 ** this.params.localBits;
     }
     /** The level a document's cell is at. */
@@ -47,13 +50,7 @@ export class RoutingGraph {
     /** The documents of the cells of a level around a point (3 × 3), those the
      * file has. */
     async cellsAround([lon, lat], level) {
-        const terms = cellsAround(lat, lon, this.params.precisions[level]).map((g) => `${level}${g}`);
-        // A writer may store a cell's postings rather than imply them (SPEC.md
-        // §5.3.4), so they are read as postings, in one read where any are stored.
-        const found = (await this.index.exactMany(terms)).filter((e) => e !== null);
-        found.sort((x, y) => x.postingsOffset - y.postingsOffset);
-        const postings = await this.index.postingsSpan(found);
-        return [...new Set(postings.flatMap((p) => p.docs))];
+        return this.termDocs.of(cellsAround(lat, lon, this.params.precisions[level]).map((g) => `${level}${g}`));
     }
     /** Reads the cells not yet read among `docs`, and those among `extra`
      * with them, in one round. */
@@ -212,6 +209,12 @@ export class RoutingGraph {
         const goal = this.point(b.key);
         const perMetre = (this.params.costPerKm ?? 0) / 1000;
         const bound = (p) => metres(p, goal) * perMetre;
+        // The bound from a key, in a cell read, without its point as an array.
+        const boundOf = (key) => {
+            const c = this.cells.get(Math.floor(key / this.unit));
+            const i = (key % this.unit) * this.params.vertexWidth;
+            return metresBetween(c.n[i] / 1e6, c.n[i + 1] / 1e6, goal[0], goal[1]) * perMetre;
+        };
         // Measured from the points asked for, and from the vertices they were
         // snapped to, so that an end further than a radius from its road still
         // starts on it, and cells chosen by a radius about the points (as an
@@ -219,7 +222,7 @@ export class RoutingGraph {
         const ends = [from, this.point(a.key), to, goal];
         const near = (p, level) => {
             const r = level === 0 ? Infinity : (radius[level] ?? Infinity);
-            return r === Infinity || ends.some((q) => metres(p, q) <= r);
+            return r === Infinity || ends.some((q) => within(p, q, r));
         };
         // The goal is reached at any of its keys.
         const goalCell = this.cells.get(Math.floor(b.key / this.unit));
@@ -228,6 +231,8 @@ export class RoutingGraph {
         // numbered as met; what is kept of each is in typed arrays (states.ts),
         // so that a long route fits in a Worker's memory.
         const rules = options.rules;
+        // The step a rule is asked about, changed for each (Step).
+        const step = { from: undefined, to: 0, kind: "edge", cost: 0, numbers: [], index: -1, cell: {} };
         const states = new States(!!rules);
         const startState = rules?.start(this.vertex(a.key));
         const start = states.make(a.key, startState, rules ? rules.id(startState) : undefined);
@@ -236,6 +241,22 @@ export class RoutingGraph {
         heap.push(bound(this.point(a.key)), 0, start);
         let found = -1;
         let reason = "not connected";
+        const pool = [];
+        let count = 0;
+        const move = (next, cost, kind, index) => {
+            let m = pool[count];
+            if (!m)
+                pool.push((m = { next, cost, kind, index, ns: -1 }));
+            else {
+                m.next = next;
+                m.cost = cost;
+                m.kind = kind;
+                m.index = index;
+                m.ns = -1;
+            }
+            count++;
+        };
+        const steps = [];
         const ew = this.params.edgeWidth;
         while (heap.size) {
             const [g, s] = heap.pop();
@@ -252,26 +273,37 @@ export class RoutingGraph {
             const p = this.point(key);
             // Down to a finer level only where that level is followed; the level is
             // the key's document's, known without reading its cell.
-            const moves = [];
-            for (const next of cell.up.get(i) ?? []) {
+            count = 0;
+            for (let x = cell.up.start(i), xe = cell.up.end(i); x < xe; x++) {
+                const next = cell.up.at(x);
                 const level = this.levelOf(Math.floor(next / this.unit));
                 if (level < cell.level || near(p, level))
-                    moves.push({ next, cost: 0, kind: "level", index: -1 });
+                    move(next, 0, "level", -1);
             }
             if (near(p, cell.level)) {
-                for (const j of cell.out.get(i) ?? [])
-                    moves.push({ next: cell.e[j + 1], cost: cell.e[j + 2], kind: "edge", index: j });
+                for (let x = cell.out.start(i), xe = cell.out.end(i); x < xe; x++) {
+                    const j = cell.out.at(x);
+                    move(cell.e[j + 1], cell.e[j + 2], "edge", j);
+                }
             }
             // Each move as a state, past the application's rules.
             let from;
-            const steps = [];
-            for (const m of moves) {
+            steps.length = 0;
+            for (let x = 0; x < count; x++) {
+                const m = pool[x];
                 let cost = m.cost;
                 let ns;
                 if (rules) {
                     from ??= this.vertex(key);
                     const numbers = m.index < 0 ? [] : numbersOf(cell.e, m.index, m.index + ew);
-                    const r = rules.step(states.state(s), { from, to: m.next, kind: m.kind, cost, numbers, index: m.index, cell: cell.payload });
+                    step.from = from;
+                    step.to = m.next;
+                    step.kind = m.kind;
+                    step.cost = cost;
+                    step.numbers = numbers;
+                    step.index = m.index;
+                    step.cell = cell.payload;
+                    const r = rules.step(states.state(s), step);
                     if (!r)
                         continue;
                     if (r.cost !== undefined) {
@@ -291,7 +323,9 @@ export class RoutingGraph {
                         continue;
                     ns = known >= 0 ? known : states.add(m.next);
                 }
-                steps.push({ next: m.next, cost, ns, index: m.index });
+                m.cost = cost;
+                m.ns = ns;
+                steps.push(m);
             }
             if (!steps.length)
                 continue;
@@ -315,7 +349,7 @@ export class RoutingGraph {
                 states.prev[m.ns] = s;
                 states.prevDoc[m.ns] = m.index < 0 ? -1 : doc;
                 states.prevIndex[m.ns] = m.index;
-                heap.push(ng + bound(this.point(m.next)), ng, m.ns);
+                heap.push(ng + boundOf(m.next), ng, m.ns);
             }
         }
         if (found < 0)

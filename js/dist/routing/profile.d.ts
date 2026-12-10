@@ -33,6 +33,13 @@ export declare function paramsOf(index: MokujiIndex): GraphParams;
 /** Metres between two points along a sphere of radius 6,371 km, the distance
  * `cost-per-km` bounds edges over (PROFILES.md). */
 export declare function metres([lon1, lat1]: LonLat, [lon2, lat2]: LonLat): number;
+/** metres(), from the four numbers: for a search, without an array a point. */
+export declare function metresBetween(lon1: number, lat1: number, lon2: number, lat2: number): number;
+/** Whether two points are within `r` metres by metres(): the distance along
+ * the sphere is never less than the difference in latitude, so points
+ * further apart than that by latitude alone are not, without the
+ * trigonometry (a search asks for each vertex it expands). */
+export declare function within(p: LonLat, q: LonLat, r: number): boolean;
 /** The hierarchy profile's identifier in the registry. */
 export declare const HIERARCHY_PROFILE = "graph-ch";
 /** A graph-ch file's parameters, as PROFILES.md names them. */

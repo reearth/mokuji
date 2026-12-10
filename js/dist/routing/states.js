@@ -238,6 +238,17 @@ export class Lists {
             return this.items.subarray(0, 0);
         return this.items.subarray(this.first[place], this.first[place + 1]);
     }
+    /** Where a place's list starts and ends, for a loop over `at` without the
+     * view `get` makes, which a search would make for each state it expands. */
+    start(place) {
+        return place >= 0 && place < this.first.length - 1 ? this.first[place] : 0;
+    }
+    end(place) {
+        return place >= 0 && place < this.first.length - 1 ? this.first[place + 1] : 0;
+    }
+    at(x) {
+        return this.items[x];
+    }
 }
 /** `a`'s numbers from `start` to `end`, as an array: by a loop, which is
  * several times as quick as Array.from over a view, and a search makes one
@@ -247,4 +258,34 @@ export function numbersOf(a, start, end) {
     for (let i = start; i < end; i++)
         out[i - start] = a[i];
     return out;
+}
+/** The documents of terms, each term's looked up once and kept: a search
+ * looks up the cells around its ends, and an application's next search
+ * around the same places looks up the same terms. */
+export class TermDocs {
+    index;
+    /** A term's documents, and its entry's postings offset (Infinity for a term not in the file). */
+    known = new Map();
+    constructor(index) {
+        this.index = index;
+    }
+    async of(terms) {
+        const want = [...new Set(terms.filter((t) => !this.known.has(t)))];
+        if (want.length) {
+            const entries = await this.index.exactMany(want);
+            // A writer may store a cell's postings rather than imply them (SPEC.md
+            // §5.3.4), so they are read as postings, in one read where any are stored.
+            const found = want.flatMap((t, i) => (entries[i] ? [{ t, e: entries[i] }] : []));
+            found.sort((x, y) => x.e.postingsOffset - y.e.postingsOffset);
+            const postings = await this.index.postingsSpan(found.map((x) => x.e));
+            for (const t of want)
+                this.known.set(t, { offset: Infinity, docs: [] });
+            found.forEach((x, i) => this.known.set(x.t, { offset: x.e.postingsOffset, docs: postings[i].docs }));
+        }
+        // In the order of the entries' postings, the terms' own where they are
+        // the same (implied and inline postings), as the lookup gave them: the
+        // first of two vertices as near an end is the one an end snaps to.
+        const sorted = [...new Set(terms)].map((t) => this.known.get(t)).sort((x, y) => x.offset - y.offset);
+        return [...new Set(sorted.flatMap((x) => x.docs))];
+    }
 }

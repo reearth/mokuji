@@ -37,6 +37,8 @@ export declare class RoutingHierarchy {
     readonly graph: RoutingGraph;
     /** The cells read so far, by document. @internal */
     readonly cells: Map<number, HierarchyCell>;
+    /** The cells' documents by term, as looked up. */
+    private readonly termDocs;
     private readonly unpacks;
     /** Rounds of payload reads of this file so far. */
     rounds: number;

@@ -36,7 +36,9 @@ export interface Vertex {
     /** Its place in its cell. */
     place: number;
 }
-/** A step a search is about to take. */
+/** A step a search is about to take. A search asks about each step with one
+ * object it changes for the next: a rule may keep what its fields hold
+ * (`from`, `numbers`, `cell`), never the object itself. */
 export interface Step {
     from: Vertex;
     /** The key, or a hierarchy's name, it goes to. */
@@ -144,6 +146,8 @@ export declare class RoutingGraph {
     readonly unit: number;
     /** The cells read so far, by document. @internal */
     readonly cells: Map<number, Cell>;
+    /** The cells' documents by term, as looked up. */
+    private readonly termDocs;
     /** Rounds of payload reads so far. */
     rounds: number;
     /** Opens a graph-cells file. The dictionary is held, so that looking up the

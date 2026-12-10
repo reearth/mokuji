@@ -1,3 +1,4 @@
+import type { MokujiIndex } from "../mokuji.js";
 /** A map from keys (integers from 0 to 2^53, -1 marking an empty slot) to
  * non-negative integers, by open addressing over typed arrays. */
 export declare class KeyMap {
@@ -71,8 +72,23 @@ export declare class Lists {
      * number, kept in the order they come in. */
     static of(count: number, pairs: number, placeOf: (i: number) => number, valueOf: (i: number) => number): Lists;
     get(place: number): Float64Array;
+    /** Where a place's list starts and ends, for a loop over `at` without the
+     * view `get` makes, which a search would make for each state it expands. */
+    start(place: number): number;
+    end(place: number): number;
+    at(x: number): number;
 }
 /** `a`'s numbers from `start` to `end`, as an array: by a loop, which is
  * several times as quick as Array.from over a view, and a search makes one
  * for each step a rule is asked about. */
 export declare function numbersOf(a: Float64Array, start: number, end: number): number[];
+/** The documents of terms, each term's looked up once and kept: a search
+ * looks up the cells around its ends, and an application's next search
+ * around the same places looks up the same terms. */
+export declare class TermDocs {
+    private readonly index;
+    /** A term's documents, and its entry's postings offset (Infinity for a term not in the file). */
+    private readonly known;
+    constructor(index: MokujiIndex);
+    of(terms: string[]): Promise<number[]>;
+}
