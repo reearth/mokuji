@@ -341,8 +341,8 @@ edges it took say their costs.
 
 ## Candidates
 
-Written down from what a demo already does, and not registered until what is
-listed as open is settled and it meets
+Written down from what a demo already does, or an engine is about to, and
+not registered until what is listed as open is settled and it meets
 [What is registered](#what-is-registered).
 
 ### `ivf-pq`
@@ -419,3 +419,160 @@ it to the profile; a third payload codec would put it in the specification.
 Also open: the parameters, as names and CBOR types; whether a value is
 written down one way, where the demo keeps each publisher's arithmetic; and how
 a reader interpolates, since a cubic needs a wider overlap.
+
+### `morph-dict`
+
+The dictionary of a morphological analyzer of the MeCab kind, IPADIC most
+often, so that a reader with no dictionary of its own can split Japanese
+text into words by reading only the entries that text could hold. A
+morphological tokenizer needs its dictionary at query time as well as at
+index time, which is what keeps one from a reader with no server
+(`TOKENIZERS.md`, "Why bigrams rather than morphology"); here the reader
+range-reads the dictionary instead of loading it. To be read by a
+morphology engine in TypeScript, `mokuji/morph`.
+
+A dictionary is two files: this one, its words, and a `morph-matrix` file,
+its connection costs (below). They are two because they want different
+payload blocks, and a file has one block size: a word is a few dozen bytes,
+and reads best with its neighbours in a block that compresses; a row of the
+matrix is kilobytes, and a split needs a few dozen rows out of a thousand or
+more. Measured with IPADIC on seven texts, one file read 1.3 to 14 times
+the bytes the two read together after opening, with a document a block or
+64; the second file costs one more read to open (`demo/morph`). This
+file names the matrix's documents by context ID, so it is bound to the
+matrix file (`SPEC.md` §6.1), and a reader does not split with the two
+unless the pair holds.
+
+**Parameters.**
+
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `surfaces` | uint | yes | How many surface documents there are, at least 1; the header follows them |
+| `max-length` | uint | yes | The most code points in a term, at least 1 |
+| `max-group` | uint | yes | The most code points in a grouped unknown word past its first, at least 1 (MeCab: 24) |
+
+A reader ignores a parameter it does not know, and does not read a file
+whose parameters it cannot use: one missing or out of range, or a document
+count other than `surfaces + 1`.
+
+**Terms and documents.** A term is a surface form, as the dictionary writes
+it, and the tokenizer leaves it as it is (`identity`). The file has no other
+terms. Surface *i* in term order is document *i*, holding every entry with
+that surface; its postings are that one document, which a writer may write
+as implied (`SPEC.md` §5.3.4). After the `surfaces` surface documents comes
+one header document, the last. How many documents a payload block holds is
+the writer's.
+
+**Payload.** Every payload is a JSON array or object in UTF-8, under the
+opaque payload codec.
+
+- A surface document: an array of its entries, each an array that starts
+  with the left context ID, the right context ID, the word cost, and the
+  index of its part of speech in the header's `pos`.
+- The header: an object holding
+  - `pos`: the parts of speech, each as text: the leading features of an
+    entry that the writer takes as its part of speech, joined by commas
+    (IPADIC's first four, `名詞,固有名詞,地域,一般`).
+  - `categories`: the character categories, each an array of its name, then
+    whether it always makes unknown words, whether it groups, and its length,
+    as a boolean, a boolean and a uint; the names are distinct. Category 0 is
+    the default, `DEFAULT` in `char.def`.
+  - `ranges`: arrays of a first code point, a last, and the indexes in
+    `categories` of the categories a character in that range is in, the
+    first of them its own. Where ranges overlap, the later wins. A character
+    in no range is in category 0 alone.
+  - `unknown`: for each category, by its index, an array of at least one
+    unknown-word entry, each as a surface document's entries are.
+
+Context ID 0, on both sides, is the start and the end of the text, which
+cost nothing as words. Costs are integers from −2^31 to 2^31 − 1. Values past
+the first four in an entry — a reading, a base form — and the header's other
+keys are the application's, and a reader that does not know them ignores
+them. A payload otherwise not in this form, or one naming a context ID the
+matrix does not have, a part of speech or a category that does not exist,
+makes the question unanswerable, and a reader reports an error.
+
+**Unknown words.** Two characters are *alike* when they share a category,
+any of the ones `ranges` gives them. A *chain* after a character is the run
+of characters that follow it, each alike with the one before it.
+
+Nodes start at the start of the text and wherever a node ends. At each such
+position, the reader first passes over U+0020 and its chain, if the text has
+a character there alike with U+0020; no node holds what it passes over. Then,
+from the character *x* it has reached, with *c* its own category, it looks
+up the dictionary words that start there. If *c* always makes unknown words,
+or no dictionary word starts there, it makes, for each of *c*'s unknown-word
+entries:
+
+- if *c* groups, one node of *x* and its chain, unless the chain is longer
+  than `max-group` code points, when there is none;
+- for each length *n* from 1 to *c*'s length, one node of *x* and the *n* − 1
+  characters after it, stopping before the first of those that is not alike
+  with *x*, and, if *c* groups, before the length of *x* and its chain,
+  whether its node was made or not.
+
+If after that no node starts there, it makes one node of *x* alone for each
+of *c*'s entries. A length of 0 makes no node by length.
+
+**The question.** The lowest-cost split of a text into words: the path from
+start to end, through a lattice of dictionary and unknown-word nodes, whose
+word costs and connection costs add up to the least, a connection costing
+the matrix row of the earlier node's right context ID at the later node's
+left context ID. A reader reads the header once, when it opens the file;
+looks up exactly each substring of up to `max-length` code points the text
+holds, not as a query, since almost none of them is a term; reads the
+surface documents it found; then reads from the matrix file, by document ID,
+the rows of the start and of every node's right context ID. Its reads grow
+with the text's length times `max-length`, each bounded as `SPEC.md` §4
+says.
+
+The two files redistribute the dictionary, so its license and credit go in
+each one's `license` and `attribution` (`SPEC.md` §6).
+
+Open: the order in which equal-cost paths are chosen, which two readers must
+agree on to give the same split; whether the unknown words above are MeCab's
+exactly, which the engine checks against MeCab's own splits; where a split
+of a text that ends in characters passed over ends, which MeCab answers with
+an unknown word past the text's end; whether a character past U+FFFF is in
+category 0, as here, or has U+0000's categories, as in MeCab, whose table
+stops at U+FFFF; whether the text is normalized before it is looked up;
+whether the matrix is better cut into tiles than rows, since a split uses a
+few of each row's costs; and how an index split by this dictionary says so
+— a tokenizer identifier, private or registered, whose parameter names the
+dictionary by the digest of its source rather than of this file, which a
+rebuild changes. `TOKENIZERS.md` ("Why there is no ICU or morphological
+entry") rules out naming an analyzer; a dictionary named by its digest and a
+split this entry defines may answer that, and an engine that splits a query
+and passes the terms to `rank` needs nothing more from the core libraries.
+
+### `morph-matrix`
+
+The connection costs of a `morph-dict` dictionary, a row a document, in a
+file of their own, which the dictionary's file is bound to.
+
+**Parameters.**
+
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `left-size` | uint | yes | How many left context IDs there are, at least 1 |
+| `right-size` | uint | yes | How many right context IDs there are, at least 1 |
+
+A reader ignores a parameter it does not know, and does not read a file
+whose parameters it cannot use: one missing or out of range, or a document
+count other than `right-size`.
+
+**Terms and documents.** Row *r* is document *r*, and its term is *r* in
+decimal, padded with zeros to the width of `right-size` − 1 (`0042` of
+1,316 rows), so that the terms ascend as the rows do and their postings may
+be implied. The tokenizer leaves a term as it is (`identity`). A reader
+reads a row by document ID and never needs its term; the terms are there
+because a file has at least one. How many documents a payload block holds
+is the writer's; one, so that reading a row reads that row, is what the
+measurement above used.
+
+**Payload.** Row *r* is a JSON array in UTF-8, under the opaque payload
+codec, of `left-size` integers from −2^31 to 2^31 − 1: the cost of a node
+whose right context ID is *r* followed by one whose left context ID is the
+index. MeCab's `matrix.def` gives the right size first, and the right
+context ID first on each line. A row otherwise not in this form makes the
+question unanswerable, and a reader reports an error.

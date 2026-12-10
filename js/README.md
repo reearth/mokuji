@@ -497,6 +497,44 @@ the file nor from its JSON. `hierarchy.cellsNear(point, metres)` gives the
 cells a search reads about an end, for an application that reads them in
 the same round as its own.
 
+## A morphological dictionary
+
+`mokuji/morph` is an engine (see
+[CONTRIBUTING.md](../CONTRIBUTING.md#engines)) for splitting Japanese into
+words with a MeCab-style dictionary, IPADIC say, kept as two files: the
+words, of the [`morph-dict`](../PROFILES.md#morph-dict) profile, bound to
+the connection costs, of [`morph-matrix`](../PROFILES.md#morph-matrix). Both
+profiles are candidates. So far the engine writes the two files and checks
+their parameters; the split is still to come (`demo/morph`). It is in
+TypeScript only, and experimental: its API may change in any release.
+
+```js
+import { writeDictionary, writeMatrix } from "mokuji/morph";
+
+const matrix = await writeMatrix({
+  leftSize: 1316,
+  rightSize: 1316,
+  matrix: costs, // rightSize rows of leftSize: row r, column l is right ID r then left ID l
+  metadata: { sources: [{ contentHash: "sha2-256:…" }] },
+});
+const words = await writeDictionary(
+  {
+    entries: [{ surface: "東京", left: 1293, right: 1293, cost: 3003, pos: "名詞,固有名詞,地域,一般", extra: ["東京", "トウキョウ"] } /* … */],
+    categories: [{ name: "DEFAULT", invoke: false, group: true, length: 0 } /* … from char.def */],
+    ranges: [[0x20, 0x20, [1]] /* … */],
+    unknown: [[{ left: 5, right: 5, cost: 4769, pos: "記号,一般,*,*" }] /* … from unk.def, by category */],
+    metadata: { sources: [{ contentHash: "sha2-256:…" }] },
+  },
+  matrix,
+);
+```
+
+Parsing a dictionary's own files is the caller's: `demo/morph/build.mjs`
+reads IPADIC's. The files do not depend on the order surfaces come in; a
+surface's own entries keep theirs. `extra` adds the application's own values
+after the profile's four. A category's characters come from `ranges`,
+U+0020's included, and every category has at least one unknown-word entry.
+
 ## Install
 
 ```sh
