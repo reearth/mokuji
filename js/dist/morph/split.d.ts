@@ -34,7 +34,8 @@ export declare class MorphDictionary {
     private infoCache;
     /** Surfaces looked up: their entries, or null for a substring that is no word. */
     private surfaces;
-    private rows;
+    /** Tiles of the matrix read, by document. */
+    private tiles;
     /** The dictionary in `dictionary`, a morph-dict file, with the connection
      * costs in `matrix`, the morph-matrix file it is bound to. Reads the header. */
     static open(dictionary: Parameters<typeof MokujiIndex.open>[0], matrix: Parameters<typeof MokujiIndex.open>[0], options?: OpenOptions): Promise<MorphDictionary>;
@@ -54,8 +55,23 @@ export declare class MorphDictionary {
     /** Reads the surface documents of the substrings not yet looked up, in
      * one round of lookups and one of payloads. */
     private lookUp;
-    /** Reads the matrix rows not yet read among `rights`, in one round. */
-    private loadRows;
+    /** Reads, in one round, what the costs of `pairs` need: the left IDs each
+     * right ID is followed by: the tiles of the matrix they are in. */
+    private loadCosts;
+    /** The cost of a word of right ID `right` followed by one of left ID
+     * `left`, once `loadCosts` has read it. */
+    private cost;
+    /** The connections a split of `text` costs: for each right ID, the left IDs
+     * that follow it somewhere in the lattice. Reads the words, as a split
+     * does, but no cost; a writer counts these over a corpus to number the
+     * left IDs most used first (`leftOrder`). */
+    connections(text: string): Promise<Map<number, Set<number>>>;
     /** The words of `text`, in order: the lowest-cost split. */
     split(text: string): Promise<Morpheme[]>;
+    /** The lattice of `text`, its words read: the nodes starting at each
+     * position, the last position a node ends, and the connections between
+     * them. */
+    private lattice;
+    /** The lowest-cost path through a lattice whose costs are read. */
+    private search;
 }

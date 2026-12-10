@@ -3,10 +3,16 @@
 // mecab-ipadic-2.7.0-20070801 as fetch-ipadic.sh unpacks it, with the
 // library's own writers (mokuji/morph).
 //
-//   node build.mjs mecab-ipadic-2.7.0-20070801.tar.gz mecab-ipadic-2.7.0-20070801 ipadic-matrix.mokuji ipadic.mokuji [--block N]
+//   node build.mjs mecab-ipadic-2.7.0-20070801.tar.gz mecab-ipadic-2.7.0-20070801 ipadic-matrix.mokuji ipadic.mokuji
+//     [--block N] [--columns N] [--order lines.txt ...]
 //
-// --block is the dictionary's documents per payload block; the matrix has a
-// row a block.
+// --block is the dictionary's documents per payload block (64); the matrix
+// has a tile a block. --columns is a tile's columns (256; 1316, IPADIC's
+// left-size, for a row a tile). --order numbers the left IDs most used
+// first in splitting the lines of the files given, one sentence a line, so
+// that a row's first tiles hold the connections a split mostly needs; the
+// files are recorded among the sources, by their hashes. Without it the
+// left IDs are IPADIC's.
 //
 // IPADIC's files are EUC-JP. An entry's part of speech is its first four
 // features, as MeCab's IPADIC output gives them; its base form and reading,
@@ -15,14 +21,23 @@
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { writeDictionary, writeMatrix } from "../../js/dist/morph/index.js";
+import { MorphDictionary, leftOrder, writeDictionary, writeMatrix } from "../../js/dist/morph/index.js";
 
 const args = process.argv.slice(2);
-const blockAt = args.indexOf("--block");
-const block = blockAt >= 0 ? Number(args.splice(blockAt, 2)[1]) : 64;
+const option = (name, fallback) => {
+  const at = args.indexOf(name);
+  return at >= 0 ? Number(args.splice(at, 2)[1]) : fallback;
+};
+const block = option("--block", 64);
+const columnsWanted = option("--columns", 256);
+const orderAt = args.indexOf("--order");
+// --order takes every argument after it, so it comes after the four files.
+const orderBy = orderAt >= 0 ? args.splice(orderAt).slice(1) : [];
 const [tarball, dir, matrixPath, outPath] = args;
-if (!tarball || !dir || !matrixPath || !outPath || !(block >= 1)) {
-  console.error("usage: node build.mjs <tarball> <unpacked dir> <matrix.mokuji> <dictionary.mokuji> [--block N]");
+if (!tarball || !dir || !matrixPath || !outPath || !(block >= 1) || !(columnsWanted >= 1) || (orderAt >= 0 && !orderBy.length)) {
+  console.error(
+    "usage: node build.mjs <tarball> <unpacked dir> <matrix.mokuji> <dictionary.mokuji> [--block N] [--columns N] [--order lines.txt ...]",
+  );
   process.exit(2);
 }
 
@@ -106,8 +121,9 @@ for (const line of lines("unk.def")) {
   unknown[byName.get(name)].push({ left: +left, right: +right, cost: +cost, pos: posOf(features) });
 }
 
+const sha256 = (bytes) => "sha2-256:" + createHash("sha256").update(bytes).digest("hex");
 const source = {
-  contentHash: "sha2-256:" + createHash("sha256").update(readFileSync(tarball)).digest("hex"),
+  contentHash: sha256(readFileSync(tarball)),
   uri: "https://sourceforge.net/projects/mecab/files/mecab-ipadic/2.7.0-20070801/mecab-ipadic-2.7.0-20070801.tar.gz",
 };
 
@@ -115,27 +131,57 @@ const LICENSE = {
   license: "NAIST-2003",
   attribution: "IPADIC: Copyright 2000, 2001, 2002, 2003 Nara Institute of Science and Technology",
 };
+// How the entries were read from IPADIC, which a rebuild needs and the
+// source's hash does not say.
+const READ = { "pos-features": 4, "extra-features": [6, 7], "euc-jp": "jis-x-0208" };
 const mb = (n) => `${(n / 1e6).toFixed(1)} MB`;
 
 const t0 = performance.now();
-const matrixBytes = await writeMatrix({ leftSize, rightSize, matrix, metadata: { sources: [source], ...LICENSE } });
+const build = async ({ columns, order, sources, generatorParams }) => {
+  const matrixBytes = await writeMatrix({ leftSize, rightSize, matrix, columns, metadata: { sources, ...LICENSE, generatorParams } });
+  const dictBytes = await writeDictionary(
+    { entries, categories, ranges, unknown, docsPerPayloadBlock: block, metadata: { sources, ...LICENSE, generatorParams: { ...READ, ...generatorParams } } },
+    matrixBytes,
+  );
+  return { matrixBytes, dictBytes };
+};
+
+let sources = [source];
+let generatorParams = {};
+if (orderBy.length) {
+  // A first build, in IPADIC's numbering, to split the lines with; only
+  // its words are read, never a cost.
+  const first = await build({ columns: leftSize, sources, generatorParams });
+  const dict = await MorphDictionary.open(new Blob([first.dictBytes]), new Blob([first.matrixBytes]));
+  const counts = new Float64Array(leftSize);
+  let sentences = 0;
+  for (const path of orderBy) {
+    for (const line of readFileSync(path, "utf8").split("\n")) {
+      if (line === "") continue;
+      sentences++;
+      for (const lefts of (await dict.connections(line)).values()) for (const l of lefts) counts[l]++;
+    }
+  }
+  // Renumbered: the matrix's columns, and every entry's left ID.
+  const order = leftOrder(counts);
+  const newId = new Int32Array(leftSize);
+  order.forEach((old, i) => (newId[old] = i));
+  const renumbered = new Int32Array(matrix.length);
+  for (let r = 0; r < rightSize; r++) for (let i = 0; i < leftSize; i++) renumbered[r * leftSize + i] = matrix[r * leftSize + order[i]];
+  matrix.set(renumbered);
+  for (const e of [...entries, ...unknown.flat()]) e.left = newId[e.left];
+  sources = [source, ...orderBy.map((path) => ({ contentHash: sha256(readFileSync(path)) }))];
+  generatorParams = { "left-order": "most-used", "left-order-sentences": sentences };
+}
+// Wider than a row is a row; a width that is no whole number is left for
+// writeMatrix to refuse.
+const columns = Math.min(columnsWanted, leftSize);
+const { matrixBytes, dictBytes } = await build({ columns, sources, generatorParams });
 writeFileSync(matrixPath, matrixBytes);
-const bytes = await writeDictionary(
-  {
-    entries,
-    categories,
-    ranges,
-    unknown,
-    docsPerPayloadBlock: block,
-    // How the entries were read from IPADIC, which a rebuild needs and the
-    // source's hash does not say.
-    metadata: { sources: [source], ...LICENSE, generatorParams: { "pos-features": 4, "extra-features": [6, 7], "euc-jp": "jis-x-0208" } },
-  },
-  matrixBytes,
-);
-writeFileSync(outPath, bytes);
+writeFileSync(outPath, dictBytes);
 console.log(
-  `${matrixPath}: ${rightSize} rows of ${leftSize}, ${mb(matrixBytes.length)}; ` +
-    `${outPath}: ${entries.length} entries, ${mb(bytes.length)}, ${block} documents a payload block; ` +
+  `${matrixPath}: ${rightSize} rows of ${leftSize} in tiles of ${columns}, ${mb(matrixBytes.length)}; ` +
+    `${outPath}: ${entries.length} entries, ${mb(dictBytes.length)}, ${block} documents a payload block; ` +
+    `${orderBy.length ? `left IDs ordered by ${generatorParams["left-order-sentences"]} sentences; ` : ""}` +
     `${((performance.now() - t0) / 1000).toFixed(1)} s`,
 );

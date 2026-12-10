@@ -28,7 +28,12 @@ export interface MatrixInput {
     /** The connection costs, `rightSize` rows of `leftSize`: row `r`, column
      * `l` is the cost of a node of right ID `r` followed by one of left ID `l`. */
     matrix: ArrayLike<number>;
-    /** Documents per payload block. 1, so that a row read is that row. */
+    /** How many columns a tile of a row holds, the last tile of a row the
+     * rest. Left-size, a row a tile; less where a split reads a few columns of
+     * many rows, and then with the left IDs numbered most used first
+     * (`leftOrder`), so that those are in a row's first tiles. */
+    columns?: number;
+    /** Documents per payload block. 1, so that a tile read is that tile. */
     docsPerPayloadBlock?: number;
     /** The rest of the metadata. The tokenizer is `identity` and the profile
      * morph-matrix. */
@@ -55,7 +60,15 @@ export interface DictionaryInput {
      * bound to. */
     metadata: Omit<Metadata, "tokenizerId" | "profile">;
 }
-/** A morph-matrix file holding `input`'s connection costs, a row a document. */
+/** A numbering of the left IDs, most used first: `counts[l]` is how often
+ * left ID `l` is wanted, as `MorphDictionary.connections` gives them over a
+ * corpus, and the result's `i`-th is the ID that becomes `i`. 0, the start's
+ * and the end's, stays 0; equal counts keep their order. The caller
+ * renumbers the matrix's columns and every entry's left ID by it, for both
+ * files. */
+export declare function leftOrder(counts: ArrayLike<number>): number[];
+/** A morph-matrix file holding `input`'s connection costs, a tile of a row a
+ * document. */
 export declare function writeMatrix(input: MatrixInput): Promise<Uint8Array>;
 /** A morph-dict file holding `input`'s words, bound to `matrixFile`, the
  * morph-matrix file of the same dictionary, whose sizes its context IDs are

@@ -518,14 +518,14 @@ const words = await dict.split("すもももももももものうち");
 
 Opening reads the dictionary's header. A split reads in three rounds: the
 term blocks of every substring of the text a word could be, the words found,
-and the matrix rows of the words the lattice holds; a round more where a
-file's payload offsets are in chunks. Rows read stay read, for the next
-split, and so do the substrings looked up, up to 200,000. The lowest-cost
+and the matrix tiles holding the connections the lattice has; a round more
+where a file's payload offsets are in chunks. Tiles read stay read, for the
+next split, and so do the substrings looked up, up to 200,000. The lowest-cost
 path is chosen as MeCab chooses it, equal costs included, and unknown words
 are made from the characters' categories as MeCab makes them; PROFILES.md
 says how. A dictionary not bound
 to the matrix it is opened with is refused with a `MorphError`, as is one
-whose header, words or rows are not in the profiles' form when they are
+whose header, words or tiles are not in the profiles' form when they are
 read.
 
 The two files are written from a dictionary already parsed:
@@ -537,6 +537,7 @@ const matrix = await writeMatrix({
   leftSize: 1316,
   rightSize: 1316,
   matrix: costs, // rightSize rows of leftSize: row r, column l is right ID r then left ID l
+  columns: 256, // a tile's costs; leftSize, a row a tile, if left out
   metadata: { sources: [{ contentHash: "sha2-256:…" }] },
 });
 const words = await writeDictionary(
@@ -556,6 +557,14 @@ reads IPADIC's. The files do not depend on the order surfaces come in; a
 surface's own entries keep theirs. `extra` adds the application's own values
 after the profile's four. A category's characters come from `ranges`,
 U+0020's included, and every category has at least one unknown-word entry.
+
+Tiles narrower than a row read less when the left IDs a split mostly needs
+come first. `dict.connections(text)` gives the connections a split of
+`text` costs, reading only words; counted over sentences like those the
+page will split, `leftOrder(counts)` numbers the left IDs most used first,
+0 kept, and the caller renumbers the matrix's columns and every entry's
+left ID by it before writing both files. `build.mjs` does that with
+`--order`.
 
 ## Install
 

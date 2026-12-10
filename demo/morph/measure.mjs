@@ -1,14 +1,15 @@
-// What a split costs to read, before there is a split: for each text, the
-// lookups a reader makes to find the dictionary words the text holds, the
-// surface documents it then reads, and the matrix rows those words need.
-// Both files are opened afresh for each text, so that each text counts its
-// own reads, as a page's first query does; opening is counted apart.
+// What a split reads: for each text, the reads of the dictionary's file and
+// of the matrix's after opening, the files opened afresh for each text, as a
+// page's first query opens them. Opening, which reads the header too, is
+// counted apart.
 //
-//   node measure.mjs ipadic.mokuji ipadic-matrix.mokuji
+//   node measure.mjs ipadic.mokuji ipadic-matrix.mokuji [lines.txt [count]]
+//
+// With a file of lines, one sentence a line, prints the mean and the most
+// over its first `count` (300) instead of each of the seven texts.
 
-import { openAsBlob } from "node:fs";
-import { MokujiIndex } from "../../js/dist/index.js";
-import { matrixParamsOf, paramsOf } from "../../js/dist/morph/index.js";
+import { openAsBlob, readFileSync } from "node:fs";
+import { MorphDictionary } from "../../js/dist/morph/index.js";
 
 const TEXTS = [
   "東京都",
@@ -20,61 +21,48 @@ const TEXTS = [
   "PLATEAUのデータを使ってブラウザで検索したい",
 ];
 
-const [dictPath, matrixPath] = process.argv.slice(2);
+const [dictPath, matrixPath, linesPath, count = "300"] = process.argv.slice(2);
 if (!matrixPath || !dictPath) {
-  console.error("usage: node measure.mjs <dictionary.mokuji> <matrix.mokuji>");
+  console.error("usage: node measure.mjs <dictionary.mokuji> <matrix.mokuji> [lines.txt [count]]");
   process.exit(2);
 }
 
 const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
-const sum = (...indexes) => ({
-  requests: indexes.reduce((n, i) => n + i.stats.requests, 0),
-  bytes: indexes.reduce((n, i) => n + i.stats.bytes, 0),
-});
+const dictBlob = await openAsBlob(dictPath);
+const matrixBlob = await openAsBlob(matrixPath);
 
-for (const text of TEXTS) {
-  const matrix = await MokujiIndex.open(await openAsBlob(matrixPath));
-  const dict = await MokujiIndex.open(await openAsBlob(dictPath));
-  if (!dict.boundTo(matrix)) throw new Error("the dictionary is not bound to this matrix");
-  const opened = sum(matrix, dict);
-  const params = paramsOf(dict);
-  const { leftSize } = matrixParamsOf(matrix);
-  const steps = [];
-  const step = async (name, run) => {
-    const before = sum(matrix, dict);
-    const value = await run();
-    const after = sum(matrix, dict);
-    steps.push(`${name} ${after.requests - before.requests}/${kb(after.bytes - before.bytes)}`);
-    return value;
+async function measure(text) {
+  const dict = await MorphDictionary.open(dictBlob, matrixBlob);
+  const opened = dict.index.stats.bytes + dict.matrix.stats.bytes;
+  dict.index.resetStats();
+  dict.matrix.resetStats();
+  await dict.split(text);
+  const { index, matrix } = dict;
+  return {
+    opened,
+    words: { requests: index.stats.requests, bytes: index.stats.bytes },
+    costs: { requests: matrix.stats.requests, bytes: matrix.stats.bytes },
   };
+}
 
-  const header = JSON.parse((await step("header", () => dict.payloadSpan([params.surfaces])))[0]);
-  // Every substring of up to max-length code points: what a reader must ask
-  // before it knows which are words.
-  const chars = [...text];
-  const subs = new Set();
-  for (let i = 0; i < chars.length; i++) {
-    for (let n = 1; n <= params.maxLength && i + n <= chars.length; n++) subs.add(chars.slice(i, i + n).join(""));
+if (linesPath) {
+  const lines = readFileSync(linesPath, "utf8").split("\n").filter(Boolean).slice(0, Number(count));
+  const all = [];
+  for (const line of lines) all.push(await measure(line));
+  const mean = (f) => all.reduce((n, m) => n + f(m), 0) / all.length;
+  const most = (f) => Math.max(...all.map(f));
+  const row = (name, f) =>
+    `${name}: ${mean((m) => f(m).requests).toFixed(1)} reads, ${kb(mean((m) => f(m).bytes))}, at most ${kb(most((m) => f(m).bytes))}`;
+  console.log(`${all.length} sentences, after opening (${kb(all[0].opened)}):`);
+  console.log("  " + row("words", (m) => m.words));
+  console.log("  " + row("costs", (m) => m.costs));
+  console.log("  " + row("both", (m) => ({ requests: m.words.requests + m.costs.requests, bytes: m.words.bytes + m.costs.bytes })));
+} else {
+  for (const text of TEXTS) {
+    const { opened, words, costs } = await measure(text);
+    console.log(
+      `${text}: open ${kb(opened)} | words ${words.requests}/${kb(words.bytes)} | costs ${costs.requests}/${kb(costs.bytes)} | ` +
+        `after open ${words.requests + costs.requests}/${kb(words.bytes + costs.bytes)}`,
+    );
   }
-  const terms = [...subs];
-  const found = (await step("lookup", () => dict.exactMany(terms))).filter(Boolean);
-  const docs = found.map((e) => e.termId).sort((a, b) => a - b);
-  const payloads = await step("surfaces", () => dict.payloadSpan(docs));
-  const rights = new Set([0]);
-  for (const p of payloads) for (const entry of JSON.parse(p)) rights.add(entry[1]);
-  // Unknown words only of the categories the text's characters are in:
-  // more than a split makes, fewer than every category.
-  const own = (cp) => header.ranges.findLast(([first, last]) => first <= cp && cp <= last)?.[2] ?? [0];
-  for (const c of new Set(chars.flatMap((ch) => own(ch.codePointAt(0))))) {
-    for (const entry of header.unknown[c]) rights.add(entry[1]);
-  }
-  const rows = await step("rows", () => matrix.payloadSpan([...rights].sort((a, b) => a - b)));
-  if (rows.some((r) => JSON.parse(r).length !== leftSize)) throw new Error("a row is not left-size long");
-
-  const total = sum(matrix, dict);
-  console.log(
-    `${text}: ${terms.length} substrings, ${found.length} words, ${rights.size} rows | ` +
-      `open ${opened.requests}/${kb(opened.bytes)} | ${steps.join(", ")} | ` +
-      `after open ${total.requests - opened.requests}/${kb(total.bytes - opened.bytes)}`,
-  );
 }

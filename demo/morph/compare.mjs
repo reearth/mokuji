@@ -6,7 +6,7 @@
 //
 // Prints each line where the two differ, and a count at the end. MeCab is
 // asked once, with every line, so that it is fast; the engine splits the
-// lines in turn, its surfaces and rows staying read from one to the next.
+// lines in turn, its surfaces and tiles staying read from one to the next.
 
 import { spawnSync } from "node:child_process";
 import { openAsBlob, readFileSync } from "node:fs";

@@ -435,10 +435,12 @@ A dictionary is two files: this one, its words, and a `morph-matrix` file,
 its connection costs (below). They are two because they want different
 payload blocks, and a file has one block size: a word is a few dozen bytes,
 and reads best with its neighbours in a block that compresses; a row of the
-matrix is kilobytes, and a split needs a few dozen rows out of a thousand or
-more. Measured with IPADIC on seven texts, one file read 1.3 to 14 times
-the bytes the two read together after opening, with a document a block or
-64; the second file costs one more read to open (`demo/morph`). This
+matrix is kilobytes, and a split needs a few of its costs, from a few dozen
+rows out of a thousand or more. Measured with IPADIC on seven texts, with
+the matrix a row a document and the row of every word found read, one file
+read 1.3 to 14 times the bytes the two read together after opening, with a
+document a block or 64; the second
+file costs one more read to open (`demo/morph`). This
 file names the matrix's documents by context ID, so it is bound to the
 matrix file (`SPEC.md` §6.1), and a reader does not split with the two
 unless the pair holds.
@@ -523,8 +525,8 @@ node and the one before it.
 **The question.** The lowest-cost split of a text into words: the path from
 start to end, through a lattice of dictionary and unknown-word nodes, whose
 word costs and connection costs add up to the least, a connection costing
-the matrix row of the earlier node's right context ID at the later node's
-left context ID. The end is the last position, up to the text's end, where
+the matrix's cost of the earlier node's right context ID followed by the
+later node's left context ID. The end is the last position, up to the text's end, where
 a node ends, so that what the reader passes over at the end of a text is in
 no word.
 
@@ -543,10 +545,11 @@ ends in an unknown word.
 A reader reads the header once, when it opens the file;
 looks up exactly each substring of up to `max-length` code points the text
 holds, not as a query, since almost none of them is a term; reads the
-surface documents it found; then reads from the matrix file, by document ID,
-the rows of the start and of every node's right context ID. Its reads grow
-with the text's length times `max-length`, each bounded as `SPEC.md` §4
-says.
+surface documents it found; builds the lattice; then reads from the matrix
+file, by document ID, the tiles holding the costs of the connections the
+lattice has: each node ending where another starts, to that node, and each
+ending at the end, to the end. Its reads grow with the text's length times
+`max-length`, each bounded as `SPEC.md` §4 says.
 
 The two files redistribute the dictionary, so its license and credit go in
 each one's `license` and `attribution` (`SPEC.md` §6).
@@ -556,9 +559,8 @@ MeCab's split, word for word and part of speech for part of speech, on
 10,000 sentences of the PLATEAU specifications and of 青空文庫 with IPADIC
 (`demo/morph`).
 
-Open: whether the text is normalized before it is looked up;
-whether the matrix is better cut into tiles than rows, since a split uses a
-few of each row's costs; and how an index split by this dictionary says so
+Open: whether the text is normalized before it is looked up; and how an
+index split by this dictionary says so
 — a tokenizer identifier, private or registered, whose parameter names the
 dictionary by the digest of its source rather than of this file, which a
 rebuild changes. `TOKENIZERS.md` ("Why there is no ICU or morphological
@@ -568,8 +570,9 @@ and passes the terms to `rank` needs nothing more from the core libraries.
 
 ### `morph-matrix`
 
-The connection costs of a `morph-dict` dictionary, a row a document, in a
-file of their own, which the dictionary's file is bound to.
+The connection costs of a `morph-dict` dictionary, each row cut into tiles
+of `columns` costs, a tile a document, in a file of their own, which the
+dictionary's file is bound to.
 
 **Parameters.**
 
@@ -577,23 +580,42 @@ file of their own, which the dictionary's file is bound to.
 |---|---|---|---|
 | `left-size` | uint | yes | How many left context IDs there are, at least 1 |
 | `right-size` | uint | yes | How many right context IDs there are, at least 1 |
+| `columns` | uint | no | How many costs a tile holds, from 1 to `left-size`; `left-size`, a row a tile, if absent |
 
 A reader ignores a parameter it does not know, and does not read a file
 whose parameters it cannot use: one missing or out of range, or a document
-count other than `right-size`.
+count other than `right-size` × ⌈`left-size` / `columns`⌉.
 
-**Terms and documents.** Row *r* is document *r*, and its term is *r* in
-decimal, padded with zeros to the width of `right-size` − 1 (`0042` of
-1,316 rows), so that the terms ascend as the rows do and their postings may
-be implied. The tokenizer leaves a term as it is (`identity`). A reader
-reads a row by document ID and never needs its term; the terms are there
-because a file has at least one. How many documents a payload block holds
-is the writer's; one, so that reading a row reads that row, is what the
-measurement above used.
+**Terms and documents.** With *t* = ⌈`left-size` / `columns`⌉ tiles a row,
+tile *k* of row *r* is document *r* × *t* + *k*, and holds the costs of
+left context IDs *k* × `columns` on, `columns` of them, the last tile of a
+row the rest. Its term is its document ID in decimal, padded with zeros to
+the width of the last's (`0042`), so that the terms ascend as the tiles do
+and their postings may be implied. The tokenizer leaves a term as it is
+(`identity`). A reader reads a tile by document ID and never needs its
+term; the terms are there because a file has at least one. How many
+documents a payload block holds is the writer's; one, so that reading a
+tile reads that tile, is what the measurements used.
 
-**Payload.** Row *r* is a JSON array in UTF-8, under the opaque payload
-codec, of `left-size` integers from −2^31 to 2^31 − 1: the cost of a node
-whose right context ID is *r* followed by one whose left context ID is the
-index. MeCab's `matrix.def` gives the right size first, and the right
-context ID first on each line. A row otherwise not in this form makes the
-question unanswerable, and a reader reports an error.
+A split needs few of a row's costs, and from a few dozen rows, so tiles
+narrower than a row read less, and most so where the left context IDs a
+split mostly needs share a row's first tiles. A writer may number the left
+context IDs to that end, in both files, as long as 0 stays 0: renumbered,
+the dictionary splits as before, its words' left context IDs aside. With
+IPADIC's numbered by how many connections to each the lattices of 2,000
+sentences of the PLATEAU specifications and of 青空文庫 had, and tiles of
+256, a tile a block, the matrix's
+reads after opening fell from 160 KB to 47 KB a sentence of the PLATEAU
+specifications, and from 171 KB to 55 KB of 青空文庫, other sentences than
+those, against a row a tile in IPADIC's numbering (`demo/morph`). The file
+grew from 2.9 MB to 3.5 MB. Tiles of 128 read about as much as 256: past
+8,192 payload blocks, a file's payload offsets are in chunks (`SPEC.md`
+§5.5.1a), read on the way.
+
+**Payload.** A tile is a JSON array in UTF-8, under the opaque payload
+codec, of its costs, integers from −2^31 to 2^31 − 1: the cost of a node
+whose right context ID is the tile's row followed by one whose left context
+ID is the index, counted from the tile's first. MeCab's `matrix.def` gives
+the right size first, and the right context ID first on each line. A tile
+otherwise not in this form makes the question unanswerable, and a reader
+reports an error.

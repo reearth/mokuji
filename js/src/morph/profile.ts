@@ -24,6 +24,10 @@ export interface MatrixParams {
   leftSize: number;
   /** How many right context IDs there are: the rows. */
   rightSize: number;
+  /** How many columns a tile holds: left-size where a row is one tile. */
+  columns: number;
+  /** How many tiles a row is cut into: ⌈left-size / columns⌉. */
+  tilesPerRow: number;
 }
 
 /** A file this engine cannot read, or a payload not in the profile's form. */
@@ -65,12 +69,16 @@ export function paramsOf(index: MokujiIndex): DictionaryParams {
 }
 
 /** The parameters of a file that follows morph-matrix, as `paramsOf` checks
- * a dictionary's: one document a row. */
+ * a dictionary's: one document a tile, `columns` defaulting to left-size. */
 export function matrixParamsOf(index: MokujiIndex): MatrixParams {
   const read = reader(index, MATRIX_PROFILE);
-  const params = { leftSize: read("left-size", 1), rightSize: read("right-size", 1) };
-  if (index.numDocs !== params.rightSize) {
-    throw new MorphError(`the file has ${index.numDocs} documents, not right-size`);
+  const leftSize = read("left-size", 1);
+  const rightSize = read("right-size", 1);
+  const columns = index.profile!.params["columns"] === undefined ? leftSize : read("columns", 1);
+  if (columns > leftSize) throw new MorphError("the file's morph-matrix parameters are not usable: columns");
+  const tilesPerRow = Math.ceil(leftSize / columns);
+  if (index.numDocs !== rightSize * tilesPerRow) {
+    throw new MorphError(`the file has ${index.numDocs} documents, not right-size × ⌈left-size / columns⌉`);
   }
-  return params;
+  return { leftSize, rightSize, columns, tilesPerRow };
 }

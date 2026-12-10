@@ -1,8 +1,9 @@
 // The writers of morph-matrix and morph-dict files (PROFILES.md,
 // Candidates): a MeCab-style dictionary, already parsed, as two files, its
-// connection matrix a row a document, and its words a surface a document,
-// bound to the matrix. Two files, because the one wants a payload block a
-// row and the other many surfaces a block, and a file has one block size.
+// connection matrix a tile of a row a document, and its words a surface a
+// document, bound to the matrix. Two files, because the one wants a payload
+// block a tile and the other many surfaces a block, and a file has one block
+// size.
 // Parsing a dictionary's own files is the caller's, so that the engine is
 // bound to no one dictionary's format.
 
@@ -43,7 +44,12 @@ export interface MatrixInput {
   /** The connection costs, `rightSize` rows of `leftSize`: row `r`, column
    * `l` is the cost of a node of right ID `r` followed by one of left ID `l`. */
   matrix: ArrayLike<number>;
-  /** Documents per payload block. 1, so that a row read is that row. */
+  /** How many columns a tile of a row holds, the last tile of a row the
+   * rest. Left-size, a row a tile; less where a split reads a few columns of
+   * many rows, and then with the left IDs numbered most used first
+   * (`leftOrder`), so that those are in a row's first tiles. */
+  columns?: number;
+  /** Documents per payload block. 1, so that a tile read is that tile. */
   docsPerPayloadBlock?: number;
   /** The rest of the metadata. The tokenizer is `identity` and the profile
    * morph-matrix. */
@@ -100,7 +106,21 @@ const generator = (metadata: Omit<Metadata, "tokenizerId" | "profile">, docsPerP
   ...writeParams({ docsPerPayloadBlock }),
 });
 
-/** A morph-matrix file holding `input`'s connection costs, a row a document. */
+/** A numbering of the left IDs, most used first: `counts[l]` is how often
+ * left ID `l` is wanted, as `MorphDictionary.connections` gives them over a
+ * corpus, and the result's `i`-th is the ID that becomes `i`. 0, the start's
+ * and the end's, stays 0; equal counts keep their order. The caller
+ * renumbers the matrix's columns and every entry's left ID by it, for both
+ * files. */
+export function leftOrder(counts: ArrayLike<number>): number[] {
+  if (counts.length < 1) throw new MorphError("there are no left IDs to number");
+  const rest = Array.from({ length: counts.length - 1 }, (_, i) => i + 1);
+  rest.sort((a, b) => counts[b]! - counts[a]! || a - b);
+  return [0, ...rest];
+}
+
+/** A morph-matrix file holding `input`'s connection costs, a tile of a row a
+ * document. */
 export async function writeMatrix(input: MatrixInput): Promise<Uint8Array> {
   const { leftSize, rightSize, matrix } = input;
   const refuse = (what: string): never => {
@@ -110,18 +130,24 @@ export async function writeMatrix(input: MatrixInput): Promise<Uint8Array> {
     refuse("left-size and right-size are at least 1");
   }
   if (matrix.length !== leftSize * rightSize) refuse("the matrix is not right-size rows of left-size");
+  const columns = input.columns ?? leftSize;
+  if (!(isUint(columns) && columns >= 1 && columns <= leftSize)) refuse("columns is from 1 to left-size");
   const docsPerPayloadBlock = input.docsPerPayloadBlock ?? 1;
   if (!(isUint(docsPerPayloadBlock) && docsPerPayloadBlock >= 1)) refuse("documents per payload block is at least 1");
   const builder = new MokujiBuilder({ docsPerPayloadBlock });
-  // A file has at least one term, so each row is its own, its right ID in
-  // decimal padded to one width: the terms ascend as the rows do, and each
-  // names the one document whose ID is its own.
-  const width = String(rightSize - 1).length;
+  // A file has at least one term, so each tile is its own, its document ID
+  // in decimal padded to one width: the terms ascend as the tiles do, and
+  // each names the one document whose ID is its own.
+  const tilesPerRow = Math.ceil(leftSize / columns);
+  const width = String(rightSize * tilesPerRow - 1).length;
   for (let r = 0; r < rightSize; r++) {
-    const costs = Array.from({ length: leftSize }, (_, l) => matrix[r * leftSize + l]!);
-    if (!costs.every(isCost)) refuse("a connection cost is not a 32-bit integer");
-    const d = builder.addDocument(JSON.stringify(costs));
-    builder.addPosting(String(r).padStart(width, "0"), d);
+    for (let k = 0; k < tilesPerRow; k++) {
+      const first = k * columns;
+      const costs = Array.from({ length: Math.min(columns, leftSize - first) }, (_, i) => matrix[r * leftSize + first + i]!);
+      if (!costs.every(isCost)) refuse("a connection cost is not a 32-bit integer");
+      const d = builder.addDocument(JSON.stringify(costs));
+      builder.addPosting(String(d).padStart(width, "0"), d);
+    }
   }
   const metadata = input.metadata;
   return builder.finish(
@@ -129,7 +155,7 @@ export async function writeMatrix(input: MatrixInput): Promise<Uint8Array> {
       ...metadata,
       generatorParams: generator(metadata, docsPerPayloadBlock),
       tokenizerId: "identity",
-      profile: { id: MATRIX_PROFILE, params: { "left-size": leftSize, "right-size": rightSize } },
+      profile: { id: MATRIX_PROFILE, params: { "left-size": leftSize, "right-size": rightSize, columns } },
     }),
   );
 }

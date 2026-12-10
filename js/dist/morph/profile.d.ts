@@ -18,6 +18,10 @@ export interface MatrixParams {
     leftSize: number;
     /** How many right context IDs there are: the rows. */
     rightSize: number;
+    /** How many columns a tile holds: left-size where a row is one tile. */
+    columns: number;
+    /** How many tiles a row is cut into: ⌈left-size / columns⌉. */
+    tilesPerRow: number;
 }
 /** A file this engine cannot read, or a payload not in the profile's form. */
 export declare class MorphError extends Error {
@@ -29,5 +33,5 @@ export declare class MorphError extends Error {
  * profile does not name are ignored. */
 export declare function paramsOf(index: MokujiIndex): DictionaryParams;
 /** The parameters of a file that follows morph-matrix, as `paramsOf` checks
- * a dictionary's: one document a row. */
+ * a dictionary's: one document a tile, `columns` defaulting to left-size. */
 export declare function matrixParamsOf(index: MokujiIndex): MatrixParams;

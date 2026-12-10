@@ -5,9 +5,9 @@
 //
 // A split reads in three rounds, each made at once: the term blocks of every
 // substring the text could hold as a word, the surfaces found, and the matrix
-// rows of the words the lattice holds; a round more for a file whose payload
-// offsets are in chunks. Rows read stay read, for the next split, and so do
-// the substrings looked up, up to a bound.
+// tiles holding the connections the lattice costs; a round more for a file
+// whose payload offsets are in chunks. Tiles read stay read, for the next
+// split, and so do the substrings looked up, up to a bound.
 
 import { MokujiIndex } from "../mokuji.js";
 import type { OpenOptions } from "../mokuji.js";
@@ -77,7 +77,8 @@ export class MorphDictionary {
   private infoCache = new Map<number, { mask: bigint; own: number }>();
   /** Surfaces looked up: their entries, or null for a substring that is no word. */
   private surfaces = new Map<string, Entry[] | null>();
-  private rows = new Map<number, number[]>();
+  /** Tiles of the matrix read, by document. */
+  private tiles = new Map<number, number[]>();
 
   /** The dictionary in `dictionary`, a morph-dict file, with the connection
    * costs in `matrix`, the morph-matrix file it is bound to. Reads the header. */
@@ -221,31 +222,65 @@ export class MorphDictionary {
     });
   }
 
-  /** Reads the matrix rows not yet read among `rights`, in one round. */
-  private async loadRows(rights: Iterable<number>): Promise<void> {
-    const want = [...new Set(rights)].filter((r) => !this.rows.has(r)).sort((a, b) => a - b);
+  /** Reads, in one round, what the costs of `pairs` need: the left IDs each
+   * right ID is followed by: the tiles of the matrix they are in. */
+  private async loadCosts(pairs: Map<number, Set<number>>): Promise<void> {
+    const { columns, tilesPerRow } = this.matrixParams;
+    const wanted = new Set<number>();
+    for (const [r, lefts] of pairs) for (const l of lefts) wanted.add(r * tilesPerRow + Math.floor(l / columns));
+    const want = [...wanted].filter((t) => !this.tiles.has(t)).sort((a, b) => a - b);
     if (!want.length) return;
     const payloads = await this.matrix.payloadSpan(want);
-    want.forEach((r, i) => {
-      let row: unknown;
+    want.forEach((t, i) => {
+      let tile: unknown;
       try {
-        row = JSON.parse(payloads[i]!);
+        tile = JSON.parse(payloads[i]!);
       } catch {
-        throw new MorphError("a matrix row is not JSON");
+        throw new MorphError("a matrix tile is not JSON");
       }
-      if (!Array.isArray(row) || row.length !== this.matrixParams.leftSize || !row.every(isCost)) {
-        throw new MorphError("a matrix row is not left-size costs");
+      const first = (t % tilesPerRow) * columns;
+      const length = Math.min(columns, this.matrixParams.leftSize - first);
+      if (!Array.isArray(tile) || tile.length !== length || !tile.every(isCost)) {
+        throw new MorphError("a matrix tile is not its columns' costs");
       }
-      this.rows.set(r, row as number[]);
+      this.tiles.set(t, tile as number[]);
     });
+  }
+
+  /** The cost of a word of right ID `right` followed by one of left ID
+   * `left`, once `loadCosts` has read it. */
+  private cost(right: number, left: number): number {
+    const { columns, tilesPerRow } = this.matrixParams;
+    return this.tiles.get(right * tilesPerRow + Math.floor(left / columns))![left % columns]!;
+  }
+
+  /** The connections a split of `text` costs: for each right ID, the left IDs
+   * that follow it somewhere in the lattice. Reads the words, as a split
+   * does, but no cost; a writer counts these over a corpus to number the
+   * left IDs most used first (`leftOrder`). */
+  async connections(text: string): Promise<Map<number, Set<number>>> {
+    return (await this.lattice(text)).pairs;
   }
 
   /** The words of `text`, in order: the lowest-cost split. */
   async split(text: string): Promise<Morpheme[]> {
+    const { n, chars, bos, starting, last, pairs } = await this.lattice(text);
+    if (n === 0) return [];
+    await this.loadCosts(pairs);
+    return this.search(n, chars, bos, starting, last);
+  }
+
+  /** The lattice of `text`, its words read: the nodes starting at each
+   * position, the last position a node ends, and the connections between
+   * them. */
+  private async lattice(text: string) {
     await this.readHeader();
     const chars = [...text];
     const n = chars.length;
-    if (n === 0) return [];
+    const pairs = new Map<number, Set<number>>();
+    const bos: Node = { start: 0, wordStart: 0, end: 0, entry: { left: 0, right: 0, cost: 0, pos: -1, extra: [] }, unknown: false, total: 0, prev: null };
+    const starting: Node[][] = Array.from({ length: n + 1 }, () => []);
+    if (n === 0) return { n, chars, bos, starting, last: 0, pairs };
     const { maxLength, maxGroup } = this.params;
     const masks = chars.map((c) => this.info(c.codePointAt(0)!));
     const alike = (a: bigint, b: bigint) => (a & b) !== 0n;
@@ -300,21 +335,31 @@ export class MorphDictionary {
 
     // The lattice, from the start, at every position a word ends.
     const ending: Node[][] = Array.from({ length: n + 1 }, () => []);
-    const starting: Node[][] = Array.from({ length: n + 1 }, () => []);
-    const bos: Node = { start: 0, wordStart: 0, end: 0, entry: { left: 0, right: 0, cost: 0, pos: -1, extra: [] }, unknown: false, total: 0, prev: null };
     ending[0]!.push(bos);
-    const rights = new Set<number>([0]);
     for (let pos = 0; pos < n; pos++) {
       if (!ending[pos]!.length) continue;
       const made = nodesAt(pos);
       starting[pos] = made;
-      for (const node of made) {
-        rights.add(node.entry.right);
-        ending[node.end]!.push(node);
-      }
+      for (const node of made) ending[node.end]!.push(node);
     }
-    await this.loadRows(rights);
+    // The connections the search will cost: at each position, every word
+    // ending there to every word starting there, and at the end, to the end.
+    let last = n;
+    while (last > 0 && !ending[last]!.length) last--;
+    const pair = (right: number, left: number) => {
+      let lefts = pairs.get(right);
+      if (!lefts) pairs.set(right, (lefts = new Set()));
+      lefts.add(left);
+    };
+    for (let pos = 0; pos <= last; pos++) {
+      const lefts = pos === last ? [0] : starting[pos]!.map((node) => node.entry.left);
+      for (const l of ending[pos]!) for (const left of lefts) pair(l.entry.right, left);
+    }
+    return { n, chars, bos, starting, last, pairs };
+  }
 
+  /** The lowest-cost path through a lattice whose costs are read. */
+  private search(n: number, chars: string[], bos: Node, starting: Node[][], last: number): Morpheme[] {
     // MeCab connects a position's nodes in the reverse of the order it made
     // them, and of the nodes ending where one starts takes the first of
     // least cost, the one connected last; so the lists ending at a position
@@ -325,7 +370,7 @@ export class MorphDictionary {
       let prev: Node | null = null;
       let total = Infinity;
       for (const l of connected[at]!) {
-        const t = l.total + this.rows.get(l.entry.right)![left]! + cost;
+        const t = l.total + this.cost(l.entry.right, left) + cost;
         if (t <= total) {
           total = t;
           prev = l;
@@ -343,8 +388,6 @@ export class MorphDictionary {
         connected[node.end]!.push(node);
       }
     }
-    let last = n;
-    while (last > 0 && !connected[last]!.length) last--;
     const eos: Node = { start: last, wordStart: last, end: last, entry: { left: 0, right: 0, cost: 0, pos: -1, extra: [] }, unknown: false, total: 0, prev: null };
     best(last, 0, 0, eos);
 

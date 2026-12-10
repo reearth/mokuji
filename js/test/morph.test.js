@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MokujiIndex } from "../dist/index.js";
-import { MorphDictionary, MorphError, matrixParamsOf, paramsOf, writeDictionary, writeMatrix } from "../dist/morph/index.js";
+import { MokujiBuilder, MokujiIndex, encodeMetadata } from "../dist/index.js";
+import { MorphDictionary, MorphError, leftOrder, matrixParamsOf, paramsOf, writeDictionary, writeMatrix } from "../dist/morph/index.js";
 
 const META = { sources: [{ contentHash: "sha2-256:" + "0".repeat(64) }] };
 const open = (bytes) => MokujiIndex.open(new Blob([bytes]));
@@ -35,10 +35,16 @@ const DICTIONARY = {
   metadata: META,
 };
 
+test("a matrix in tiles is a tile of a row a document, the last of a row the rest", async () => {
+  const matrix = await open(await writeMatrix({ leftSize: 3, rightSize: 2, matrix: [0, 1, 2, 10, 11, 12], columns: 2, metadata: META }));
+  assert.deepEqual(matrixParamsOf(matrix), { leftSize: 3, rightSize: 2, columns: 2, tilesPerRow: 2 });
+  assert.deepEqual((await matrix.payloadSpan([0, 1, 2, 3])).map((t) => JSON.parse(t)), [[0, 1], [2], [10, 11], [12]]);
+});
+
 test("a dictionary is its words bound to its matrix, a row a document", async () => {
   const matrixBytes = await writeMatrix(MATRIX);
   const matrix = await open(matrixBytes);
-  assert.deepEqual(matrixParamsOf(matrix), { leftSize: 2, rightSize: 3 });
+  assert.deepEqual(matrixParamsOf(matrix), { leftSize: 2, rightSize: 3, columns: 2, tilesPerRow: 1 });
   assert.deepEqual((await matrix.payloadSpan([0, 1, 2])).map((r) => JSON.parse(r)), [[0, 1], [10, 11], [20, 21]]);
   assert.deepEqual((await matrix.exactMany(["0", "2", "3"])).map((e) => e?.termId ?? null), [0, 2, null]);
 
@@ -109,6 +115,8 @@ test("what cannot be written is refused", async () => {
   const matrixBytes = await writeMatrix(MATRIX);
   await assert.rejects(writeMatrix({ ...MATRIX, matrix: [0, 1, 2] }), MorphError);
   await assert.rejects(writeMatrix({ ...MATRIX, matrix: [0, 1, 2, 3, 4, 2 ** 31] }), MorphError);
+  await assert.rejects(writeMatrix({ ...MATRIX, columns: 0 }), MorphError);
+  await assert.rejects(writeMatrix({ ...MATRIX, columns: 3 }), MorphError);
   // Left ID 2 of a matrix with two.
   const outside = { ...DICTIONARY, entries: [{ surface: "東", left: 2, right: 0, cost: 0, pos: "名詞" }] };
   await assert.rejects(writeDictionary(outside, matrixBytes), MorphError);
@@ -131,8 +139,8 @@ test("a file of another profile, or whose documents do not add up, is not read",
  * DEFAULT, SPACE (U+0020 and U+3000), ALPHA (a–z: grouping, no lengths),
  * KANJI (漢字語: lengths to 2, no grouping) and DIGIT (0–9: grouping,
  * always unknown), each unknown word costing 1000. */
-async function analyzer(words, { maxGroup, matrix = [0, 0, 0, 0] } = {}) {
-  const matrixBytes = await writeMatrix({ leftSize: 2, rightSize: 2, matrix, metadata: META });
+async function analyzer(words, { maxGroup, matrix = [0, 0, 0, 0], columns } = {}) {
+  const matrixBytes = await writeMatrix({ leftSize: 2, rightSize: 2, matrix, columns, metadata: META });
   const unk = (pos) => [{ left: 1, right: 1, cost: 1000, pos }];
   const bytes = await writeDictionary(
     {
@@ -199,6 +207,112 @@ test("connection costs count, the matrix's row the earlier word's right ID", asy
     { matrix: [0, 0, 0, 100] },
   );
   assert.deepEqual(surfaces(await dict.split("にわ")), ["にわ"]);
+});
+
+test("a matrix in tiles splits as one in rows, and reads only the tiles it needs", async () => {
+  const words = [
+    ["にわ", 10],
+    ["に", 1],
+    ["わ", 1],
+  ];
+  const dict = await analyzer(words, { matrix: [0, 0, 0, 100], columns: 1 });
+  assert.deepEqual(dict.matrixParams, { leftSize: 2, rightSize: 2, columns: 1, tilesPerRow: 2 });
+  assert.deepEqual(surfaces(await dict.split("にわ")), ["にわ"]);
+  // A text of one word: the start (right ID 0) to it (left ID 1), tile 1,
+  // and it (right ID 1) to the end (left ID 0), tile 2; and no other.
+  const one = await analyzer([["に", 1]], { matrix: [0, 0, 0, 100], columns: 1 });
+  await one.split("に");
+  // The tiles kept are those read: the two, not the row's others.
+  assert.deepEqual([...one.tiles.keys()].sort(), [1, 2]);
+});
+
+/** A dictionary over a 3 × 3 matrix whose costs differ, of words whose left
+ * IDs are 1 and 2, in tiles of `columns`; the left IDs renumbered by `order`
+ * (`leftOrder`'s) if given, in the matrix and in every entry. */
+async function threeByThree(columns, order = [0, 1, 2]) {
+  const costs = [0, 5, 30, 0, 40, 1, 0, 2, 50]; // row r, column l
+  const newId = [];
+  order.forEach((old, i) => (newId[old] = i));
+  const matrix = [];
+  for (let r = 0; r < 3; r++) for (let i = 0; i < 3; i++) matrix.push(costs[r * 3 + order[i]]);
+  const matrixBytes = await writeMatrix({ leftSize: 3, rightSize: 3, matrix, columns, metadata: META });
+  const entry = (surface, left, right, cost, pos) => ({ surface, left: newId[left], right, cost, pos });
+  const bytes = await writeDictionary(
+    {
+      entries: [
+        entry("にわ", 1, 1, 60, "名詞"),
+        entry("に", 2, 2, 10, "助詞"),
+        entry("わ", 1, 1, 10, "名詞"),
+        entry("わ", 2, 2, 10, "助詞"),
+      ],
+      // U+0020 a category of its own, or every character would be passed
+      // over as a space is.
+      categories: [
+        { name: "DEFAULT", invoke: false, group: true, length: 0 },
+        { name: "SPACE", invoke: false, group: true, length: 0 },
+      ],
+      ranges: [[0x20, 0x20, [1]]],
+      unknown: [[{ left: newId[2], right: 2, cost: 1000, pos: "記号" }], [{ left: newId[1], right: 1, cost: 1000, pos: "空白" }]],
+      metadata: META,
+    },
+    matrixBytes,
+  );
+  return MorphDictionary.open(new Blob([bytes]), new Blob([matrixBytes]));
+}
+const split = async (dict, text) => (await dict.split(text)).map((w) => `${w.surface}/${w.pos}`);
+
+test("a left ID in a row's last tile, shorter than the rest, is read", async () => {
+  const rows = await threeByThree(3);
+  const tiles = await threeByThree(2);
+  assert.equal(tiles.matrixParams.tilesPerRow, 2);
+  for (const text of ["にわ", "わに", "にわわ", "x"]) assert.deepEqual(await split(tiles, text), await split(rows, text));
+  // The start to に (left 2, the last tile) 30 + 10, then わ as 名詞 2 + 10:
+  // 52, against 65 for にわ and 100 for わ as 助詞.
+  assert.deepEqual(await split(tiles, "にわ"), ["に/助詞", "わ/名詞"]);
+});
+
+test("renumbered by leftOrder, a dictionary splits as before", async () => {
+  const order = leftOrder([0, 1, 5]);
+  assert.deepEqual(order, [0, 2, 1]);
+  const before = await threeByThree(3);
+  const after = await threeByThree(1, order);
+  for (const text of ["にわ", "わに", "にわわ", "x", "にxわ"]) assert.deepEqual(await split(after, text), await split(before, text));
+});
+
+test("a matrix whose tiles do not add up is not read", async () => {
+  const tiled = (params, docs) => {
+    const b = new MokujiBuilder({ docsPerPayloadBlock: 1 });
+    for (let d = 0; d < docs; d++) b.addPosting(String(d), b.addDocument("[0]"));
+    return b.finish(encodeMetadata({ ...META, tokenizerId: "identity", profile: { id: "morph-matrix", params } }));
+  };
+  const read = async (params, docs) => matrixParamsOf(await open(await tiled(params, docs)));
+  assert.deepEqual(await read({ "left-size": 3, "right-size": 2, columns: 2 }, 4), { leftSize: 3, rightSize: 2, columns: 2, tilesPerRow: 2 });
+  await assert.rejects(read({ "left-size": 3, "right-size": 2, columns: 2 }, 2), MorphError);
+  await assert.rejects(read({ "left-size": 3, "right-size": 2, columns: 4 }, 2), MorphError);
+  await assert.rejects(read({ "left-size": 3, "right-size": 2, columns: 0 }, 6), MorphError);
+});
+
+test("the connections of a split are the pairs its search costs", async () => {
+  const dict = await analyzer([
+    ["にわ", 10],
+    ["に", 1],
+    ["わ", 1],
+  ]);
+  const pairs = await dict.connections("にわ");
+  assert.deepEqual(
+    [...pairs].map(([r, ls]) => [r, [...ls].sort()]),
+    [
+      [0, [1]],
+      [1, [0, 1]],
+    ],
+  );
+  assert.equal((await dict.connections("")).size, 0);
+});
+
+test("left IDs are numbered most used first, 0 kept first", () => {
+  assert.deepEqual(leftOrder([0, 5, 9, 5, 0]), [0, 2, 1, 3, 4]);
+  assert.deepEqual(leftOrder([100]), [0]);
+  assert.throws(() => leftOrder([]), MorphError);
 });
 
 test("equal costs go to the word connected last, as MeCab's", async () => {
