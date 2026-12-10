@@ -50,11 +50,13 @@ derivative of a source of truth rather than an opaque blob.
 
 ```
 Header, section table and the sections read      resident: tens of KB, more
-whole at open (metadata, term index, offsets…)   for many small blocks
+whole at open (metadata, term index, offsets…)   for many documents
 Term blocks           front-coded, one read per term
 Postings              delta + bit-packing, one read per term,
                       or none when a term's documents fit in its entry
 Payload               document ID order, block compressed
+Payload offsets       in chunks, one read per chunk the first time, when
+                      there are too many blocks to hold them all
 ```
 
 See [SPEC.md](SPEC.md) for the byte layout, the I/O contract, and the decision

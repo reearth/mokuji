@@ -5,6 +5,7 @@ import hashlib
 import http.server
 import os
 import struct
+import sys
 import tempfile
 import threading
 import unittest
@@ -161,12 +162,13 @@ class Metadata(unittest.TestCase):
         self.assertTrue(any(i >= 0x8000 for i in extra.sections))
 
 
-def one_document_a_block(docs):
+def one_document_a_block(docs, above=sys.maxsize):
     """A file of `docs` documents, one to a payload block, so that its payload
-    offsets, which are resident, take 8 bytes a document."""
+    offsets, which are resident, take 8 bytes a document; or with them in
+    chunks past `above` blocks."""
     # Raw: a million blocks deflated one by one would make this slow for
     # nothing it asks about.
-    builder = Builder(WriteOptions(docs_per_payload_block=1, compress=False))
+    builder = Builder(WriteOptions(docs_per_payload_block=1, compress=False, chunk_payload_offsets_above=above))
     for doc in range(docs):
         builder.add_document(str(doc).encode())
     for doc in range(docs):
@@ -188,6 +190,38 @@ class Reads(unittest.TestCase):
         source = CountingSource(one_document_a_block(1_200_000))
         MokujiIndex.open(source)
         self.assertEqual(source.reads, 2)
+
+    def test_offsets_in_chunks_cost_megabytes_nothing_at_open_and_a_read_a_chunk(self):
+        # The same 1,200,000 blocks with the writer's default: offsets in
+        # chunks of 16,384 blocks, so what is resident is 616 bytes of chunk
+        # index, and opening is the opening read alone (SPEC.md §5.5.1a).
+        source = CountingSource(one_document_a_block(1_200_000, WriteOptions().chunk_payload_offsets_above))
+        index = MokujiIndex.open(source)
+        index.coalesce = False
+        self.assertEqual(source.reads, 1)
+
+        # Two documents in one chunk, and one in another: two chunks, three
+        # blocks.
+        source.reads = 0
+        self.assertEqual(index.payload_span([5, 16_000, 900_000]), ["5", "16000", "900000"])
+        self.assertEqual(source.reads, 5)
+
+        # Held once read: the same chunks again cost only their blocks.
+        source.reads = 0
+        self.assertEqual(index.payload_span([6, 900_001]), ["6", "900001"])
+        self.assertEqual(source.reads, 2)
+
+    def test_rejects_payload_offsets_both_resident_and_in_chunks(self):
+        # No conformance fixture has both forms (SPEC.md §5.5.1a), so one is
+        # made: `tiny-chunked`'s document lengths, 0x0032, renamed 0x0031,
+        # which keeps the section table in order.
+        data = bytearray(fixture_bytes("tiny-chunked"))
+        order = sorted(MokujiIndex.open(BytesSource(data)).sections)
+        [table_offset] = struct.unpack_from("<Q", data, 32)
+        at = table_offset + 24 * order.index(0x0032)
+        data[at : at + 2] = (0x0031).to_bytes(2, "little")
+        with self.assertRaisesRegex(MokujiError, "both resident and in chunks"):
+            MokujiIndex.open(BytesSource(data))
 
     def test_opening_costs_one_read(self):
         source = CountingSource(fixture_bytes("tiny"))

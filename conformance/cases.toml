@@ -28,6 +28,9 @@
 # the specification's range and one in the application's.
 # `names` is a gazetteer for completion: `name-list`, and a completions section,
 # with every postings run stored rather than inline.
+# `tiny-chunked` is `tiny` with a document a payload block, and its payload
+# offsets in chunks of three blocks (SPEC.md §5.5.1a), read as a query needs
+# them: a chunk costs a read the first time, and none once held.
 # `names-companion` is bound to `names`, and `names-longer` is `names` with a
 # byte after its last section (SPEC.md §6.1); the pair cases use them.
 
@@ -176,6 +179,48 @@ payloads = []
 reads = 1
 
 [[case]]
+name = "offsets in chunks: a chunk, then its blocks"
+fixture = "tiny-chunked"
+query = ["tokyo"]
+docs = [0, 1, 2]
+payloads = ["35.694,139.754", "35.671,139.772", "35.664,139.698"]
+# 1 term block, 1 postings, the chunk holding blocks 0 to 2, then those three
+# blocks: the chunk is read once for all three.
+reads = 6
+
+[[case]]
+name = "offsets in chunks: one document"
+fixture = "tiny-chunked"
+query = ["chiyoda"]
+docs = [0]
+payloads = ["35.694,139.754"]
+reads = 3 # 1 term block, the first chunk, 1 payload block
+
+[[case]]
+name = "offsets in chunks: the last chunk, shorter than the rest"
+fixture = "tiny-chunked"
+query = ["osaka"]
+docs = [3]
+payloads = ["34.681,135.513"]
+reads = 3 # 1 term block, the second chunk, which holds block 3 alone, 1 payload block
+
+[[case]]
+name = "offsets in chunks: no result reads no chunk"
+fixture = "tiny-chunked"
+query = ["osaka", "tokyo"]
+docs = []
+payloads = []
+reads = 3
+
+[[case]]
+name = "offsets in chunks: an absent term"
+fixture = "tiny-chunked"
+query = ["kyoto"]
+docs = []
+payloads = []
+reads = 1
+
+[[case]]
 name = "a name is one term"
 fixture = "names"
 query = ["tokyo"]
@@ -291,6 +336,27 @@ fixture = "dict-deflate"
 docs = [4, 1, 2]
 payloads = ["139.740331,35.667012", "139.767201,35.681560", "139.767258,35.681604"]
 reads = 3
+
+[[payload]]
+name = "offsets in chunks: a chunk for each, then its block"
+fixture = "tiny-chunked"
+docs = [3, 0]
+payloads = ["34.681,135.513", "35.694,139.754"]
+reads = 4
+
+[[payload]]
+name = "offsets in chunks: one chunk, read once"
+fixture = "tiny-chunked"
+docs = [1, 0, 1]
+payloads = ["35.671,139.772", "35.694,139.754", "35.671,139.772"]
+reads = 3
+
+[[payload]]
+name = "offsets in chunks: nothing asked, nothing read"
+fixture = "tiny-chunked"
+docs = []
+payloads = []
+reads = 0
 
 # Bound files (SPEC.md §6.1): `fixture` read together with `source`, and
 # whether the pair holds. `names-companion` names documents of `names`, and its
@@ -572,4 +638,41 @@ query = "tokyo"
 name = "digest-length"
 fixture = "malformed/digest-length"
 rule = "SPEC.md §5.9: a SHA-256 digest section of 32 bytes, not 33"
+query = "tokyo"
+
+[[malformed]]
+name = "chunk-index-alone"
+fixture = "malformed/chunk-index-alone"
+rule = "SPEC.md §5.5.1a: a payload offset chunk index without the chunks"
+query = "tokyo"
+
+[[malformed]]
+name = "chunk-holds-none"
+fixture = "malformed/chunk-holds-none"
+rule = "SPEC.md §5.5.1a: payload offset chunks of zero blocks"
+query = "tokyo"
+
+[[malformed]]
+name = "chunk-past-payload"
+fixture = "malformed/chunk-past-payload"
+rule = "SPEC.md §8: a chunk places a payload block past the end of the payload section"
+query = "osaka"
+
+[[malformed]]
+name = "chunk-both-forms"
+fixture = "malformed/chunk-both-forms"
+rule = "SPEC.md §5.5.1a: payload offsets both resident and in chunks"
+query = "tokyo"
+
+[[malformed]]
+name = "chunk-overlap"
+fixture = "malformed/chunk-overlap"
+rule = "SPEC.md §5.5.1a: a chunk that does not begin where the chunk before it ends"
+# `chuo` names documents 1 and 3, in the first chunk and the second.
+query = "chuo"
+
+[[malformed]]
+name = "chunk-zero-length"
+fixture = "malformed/chunk-zero-length"
+rule = "SPEC.md §5.5.1a: a payload block of length zero"
 query = "tokyo"

@@ -48,6 +48,8 @@ SEC_PAYLOAD = 0x0030
 SEC_PAYLOAD_OFFSETS = 0x0031
 SEC_DOC_LENGTHS = 0x0032
 SEC_DOC_ATTRIBUTES = 0x0033
+SEC_PAYLOAD_OFFSET_INDEX = 0x0034
+SEC_PAYLOAD_OFFSET_CHUNKS = 0x0035
 SEC_POSITIONS = 0x0060
 
 # Small enough that every structure in the format appears more than once, which
@@ -469,7 +471,8 @@ def chunk(items, size):
 def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
           tokenizer_id="space-split", doc_lengths=False, columns=None,
           positions=False, extra=None, completions=None, license=None,
-          inline=INLINE_POSTINGS, binds=()):
+          inline=INLINE_POSTINGS, binds=(), docs_per_block=DOCS_PER_PAYLOAD_BLOCK,
+          offset_chunk=None):
     documents = DOCUMENTS if documents is None else documents
     index = build_index(documents, tokenizer_id)
     terms = list(index)
@@ -481,8 +484,18 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
 
     payload_blocks = [
         encode_payload_block([p for _, p in group], decimals)
-        for group in chunk(documents, DOCS_PER_PAYLOAD_BLOCK)
+        for group in chunk(documents, docs_per_block)
     ]
+    # Payload offsets in chunks of `offset_chunk` blocks rather than resident
+    # (SPEC.md 5.5.1a): an index of the chunks where the offsets would be, and
+    # the chunks after the payload, each its first block's offset and then
+    # every block's length. Only the offset depends on where the payload is,
+    # and it is always 8 bytes, so the chunks' size is known now.
+    offset_chunks = (
+        None if offset_chunk is None else chunk(payload_blocks, offset_chunk)
+    )
+    def chunk_record(first, group):
+        return first.to_bytes(8, "little") + b"".join(varint(len(b)) for b in group)
     values_per_doc = 0 if decimals is None else len(documents[0][1].split(","))
 
     # The length in tokens of each document, which is what a scorer needs and
@@ -538,7 +551,7 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
                 "version": "0.1",
                 "params": {
                     "terms_per_block": TERMS_PER_BLOCK,
-                    "docs_per_payload_block": DOCS_PER_PAYLOAD_BLOCK,
+                    "docs_per_payload_block": docs_per_block,
                     "payload": "opaque" if decimals is None else f"ints:{decimals}",
                     "doc_lengths": 1 if doc_lengths else 0,
                     "positions": 1 if positions else 0,
@@ -569,7 +582,10 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
     # Resident, and depends on no offset, so it sits with the term index.
     if completed is not None:
         order.append(SEC_COMPLETIONS)
-    order += [SEC_TERM_BLOCK_OFFSETS, SEC_PAYLOAD_OFFSETS]
+    order += [
+        SEC_TERM_BLOCK_OFFSETS,
+        SEC_PAYLOAD_OFFSETS if offset_chunks is None else SEC_PAYLOAD_OFFSET_INDEX,
+    ]
     if lengths is not None:
         order.append(SEC_DOC_LENGTHS)
     if attributes is not None:
@@ -578,6 +594,9 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
     if places is not None:
         order.append(SEC_POSITIONS)
     order += [SEC_TERM_BLOCKS, SEC_PAYLOAD]
+    if offset_chunks is not None:
+        # After the payload, whose offsets they hold.
+        order.append(SEC_PAYLOAD_OFFSET_CHUNKS)
     # Sections this version does not define, placed last so that everything a
     # reader looks for is where it would be without them. A conformant reader
     # ignores both (SPEC.md 5.2); they are here so that "ignores" is tested
@@ -585,6 +604,11 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
     extra = dict(extra or {})
     order += sorted(extra)
     head = HEADER_LEN + SECTION_ENTRY_LEN * len(order)
+    payload_offsets_len = (
+        12 + 8 * (len(payload_blocks) + 1)
+        if offset_chunks is None
+        else 16 + 8 * (len(offset_chunks) + 1)
+    )
     postings_at = (
         head
         + len(meta)
@@ -592,8 +616,7 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
         + len(term_index)
         + (len(completed) if completed is not None else 0)
         + 8 * (len(term_chunks) + 1)
-        + 12
-        + 8 * (len(payload_blocks) + 1)
+        + payload_offsets_len
         + (len(lengths) if lengths is not None else 0)
         + (len(attributes) if attributes is not None else 0)
     )
@@ -632,7 +655,16 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
         SEC_TERM_INDEX: len(term_index),
         **({SEC_COMPLETIONS: len(completed)} if completed is not None else {}),
         SEC_TERM_BLOCK_OFFSETS: 8 * (len(term_chunks) + 1),
-        SEC_PAYLOAD_OFFSETS: 12 + 8 * (len(payload_blocks) + 1),
+        **(
+            {SEC_PAYLOAD_OFFSETS: payload_offsets_len}
+            if offset_chunks is None
+            else {
+                SEC_PAYLOAD_OFFSET_INDEX: payload_offsets_len,
+                SEC_PAYLOAD_OFFSET_CHUNKS: sum(
+                    len(chunk_record(0, group)) for group in offset_chunks
+                ),
+            }
+        ),
         SEC_POSTINGS: sum(len(runs[t]) for t in terms),
         **({SEC_POSITIONS: sum(len(places[t]) for t in terms)} if places is not None else {}),
         SEC_TERM_BLOCKS: sum(len(b) for b in blocks),
@@ -658,13 +690,24 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
                 0,  # reserved
             ]
         )
-        + DOCS_PER_PAYLOAD_BLOCK.to_bytes(4, "little")
+        + docs_per_block.to_bytes(4, "little")
         + len(payload_blocks).to_bytes(4, "little")
-        + b"".join(
+    )
+    if offset_chunks is None:
+        payload_offsets += b"".join(
             (placed[SEC_PAYLOAD] + o).to_bytes(8, "little")
             for o in running_offsets(payload_blocks)
         )
-    )
+    else:
+        starts = running_offsets(payload_blocks)
+        records = [
+            chunk_record(placed[SEC_PAYLOAD] + starts[i * offset_chunk], group)
+            for i, group in enumerate(offset_chunks)
+        ]
+        payload_offsets += offset_chunk.to_bytes(4, "little") + b"".join(
+            (placed[SEC_PAYLOAD_OFFSET_CHUNKS] + o).to_bytes(8, "little")
+            for o in running_offsets(records)
+        )
 
     bodies = {
         SEC_META: meta,
@@ -673,7 +716,14 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
         SEC_TERM_INDEX: term_index,
         **({SEC_COMPLETIONS: completed} if completed is not None else {}),
         SEC_TERM_BLOCK_OFFSETS: term_block_offsets,
-        SEC_PAYLOAD_OFFSETS: payload_offsets,
+        **(
+            {SEC_PAYLOAD_OFFSETS: payload_offsets}
+            if offset_chunks is None
+            else {
+                SEC_PAYLOAD_OFFSET_INDEX: payload_offsets,
+                SEC_PAYLOAD_OFFSET_CHUNKS: b"".join(records),
+            }
+        ),
         SEC_TERM_BLOCKS: b"".join(blocks),
         SEC_POSTINGS: b"".join(runs[t] for t in terms),
         **({SEC_POSITIONS: b"".join(places[t] for t in terms)} if places is not None else {}),
@@ -755,6 +805,8 @@ def section_name(sid):
         SEC_PAYLOAD_OFFSETS: "payload offsets",
         SEC_DOC_LENGTHS: "document lengths",
         SEC_DOC_ATTRIBUTES: "document attributes",
+        SEC_PAYLOAD_OFFSET_INDEX: "payload offset chunk index",
+        SEC_PAYLOAD_OFFSET_CHUNKS: "payload offset chunks",
     }.get(sid, f"unrecognized section {sid:#06x}")
 
 
@@ -799,7 +851,18 @@ def load_resident(f):
 
     resident = {sid: f.read(*sections[sid]) for sid in sorted(sections) if sid in
                 (SEC_META, SEC_DIGEST, SEC_TERM_INDEX, SEC_COMPLETIONS,
-                 SEC_TERM_BLOCK_OFFSETS, SEC_PAYLOAD_OFFSETS)}
+                 SEC_TERM_BLOCK_OFFSETS, SEC_PAYLOAD_OFFSETS, SEC_PAYLOAD_OFFSET_INDEX)}
+    flags = int.from_bytes(header[10:12], "little")
+    if flags & FLAG_HAS_PAYLOAD:
+        chunked = SEC_PAYLOAD_OFFSET_INDEX in sections
+        assert not (chunked and SEC_PAYLOAD_OFFSETS in sections), "both forms of payload offsets"
+        assert chunked or SEC_PAYLOAD_OFFSETS in sections, "no payload offsets"
+        assert not chunked or SEC_PAYLOAD_OFFSET_CHUNKS in sections, "a chunk index without chunks"
+        # Where the chunks and the payload are, to check what a chunk places.
+        if chunked:
+            resident["placed"] = {
+                sid: sections[sid] for sid in (SEC_PAYLOAD, SEC_PAYLOAD_OFFSET_CHUNKS)
+            }
     if SEC_DIGEST in resident:
         held = resident[SEC_DIGEST]
         assert held, "the digest section is empty"
@@ -952,8 +1015,62 @@ def render(values, exponent):
     return ",".join(out)
 
 
+def payload_offsets(resident):
+    return resident.get(SEC_PAYLOAD_OFFSETS) or resident[SEC_PAYLOAD_OFFSET_INDEX]
+
+
+def payload_bounds(f, resident, ordinal, cache):
+    """Where payload block `ordinal` is: from the resident offsets, or from
+    its chunk, read the first time and then held (SPEC.md 5.5.1a)."""
+    section = payload_offsets(resident)
+    if SEC_PAYLOAD_OFFSET_INDEX not in resident:
+        base = 12 + ordinal * 8
+        return (
+            int.from_bytes(section[base : base + 8], "little"),
+            int.from_bytes(section[base + 8 : base + 16], "little"),
+        )
+    block_count = int.from_bytes(section[8:12], "little")
+    per_chunk = int.from_bytes(section[12:16], "little")
+    assert per_chunk > 0, "payload offset chunks hold no blocks"
+    chunks = -(-block_count // per_chunk)
+    assert len(section) == 16 + 8 * (chunks + 1), "chunk index length"
+    assert ordinal < block_count, "document has no payload block"
+    c, i = divmod(ordinal, per_chunk)
+    key = ("chunk", c)
+    if key not in cache:
+        start = int.from_bytes(section[16 + c * 8 : 24 + c * 8], "little")
+        end = int.from_bytes(section[24 + c * 8 : 32 + c * 8], "little")
+        where, length = resident["placed"][SEC_PAYLOAD_OFFSET_CHUNKS]
+        first = int.from_bytes(section[16:24], "little")
+        last = int.from_bytes(section[16 + chunks * 8 : 24 + chunks * 8], "little")
+        assert (first, last) == (where, where + length), "chunks do not fill their section"
+        assert where <= start < end <= where + length, "chunk outside its section"
+        record = f.read(start, end - start)
+        payload_at, payload_len = resident["placed"][SEC_PAYLOAD]
+        cursor = int.from_bytes(record[0:8], "little")
+        assert cursor >= payload_at, "payload block outside the payload section"
+        starts, pos = [cursor], 8
+        for _ in range(min(per_chunk, block_count - c * per_chunk)):
+            length, pos = read_varint(record, pos)
+            assert length > 0, "empty payload block"
+            cursor += length
+            assert cursor <= payload_at + payload_len, "payload block outside the payload section"
+            starts.append(cursor)
+        assert pos == len(record), "trailing bytes in a payload offset chunk"
+        # The blocks are the payload section in order, across chunks as within
+        # them: checked against the section's ends, and against a neighbour
+        # whenever it is held.
+        assert c != 0 or starts[0] == payload_at, "chunks do not begin with the payload"
+        assert c != chunks - 1 or starts[-1] == payload_at + payload_len, "chunks do not end with the payload"
+        before, after = cache.get(("chunk", c - 1)), cache.get(("chunk", c + 1))
+        assert before is None or before[-1] == starts[0], "chunks are not contiguous"
+        assert after is None or after[0] == starts[-1], "chunks are not contiguous"
+        cache[key] = starts
+    return cache[key][i], cache[key][i + 1]
+
+
 def payload_of(f, resident, doc_id, cache):
-    section = resident[SEC_PAYLOAD_OFFSETS]
+    section = payload_offsets(resident)
     codec = section[0]
     assert codec in (PAYLOAD_OPAQUE, PAYLOAD_DELTA_INTS), "unknown payload codec"
     values_per_doc = section[1]
@@ -964,9 +1081,7 @@ def payload_of(f, resident, doc_id, cache):
     # order, so documents sharing a block share a read. This is the difference
     # between m and m' in SPEC section 4.
     if ordinal not in cache:
-        base = 12 + ordinal * 8
-        start = int.from_bytes(section[base : base + 8], "little")
-        end = int.from_bytes(section[base + 8 : base + 16], "little")
+        start, end = payload_bounds(f, resident, ordinal, cache)
         cache[ordinal] = f.read(start, end - start)
     block = cache[ordinal]
 
@@ -1026,8 +1141,17 @@ def payload_span(data, docs):
     f.reads = 0
     cache = {}
     got = [payload_of(f, resident, d, cache) for d in docs]
-    per_block = int.from_bytes(resident[SEC_PAYLOAD_OFFSETS][4:8], "little")
-    assert f.reads <= len({d // per_block for d in docs})
+    section = payload_offsets(resident)
+    per_block = int.from_bytes(section[4:8], "little")
+    blocks = {d // per_block for d in docs}
+    # Plus, with chunked offsets, a read for each chunk those blocks are in
+    # (SPEC.md 4).
+    chunks = (
+        len({b // int.from_bytes(section[12:16], "little") for b in blocks})
+        if SEC_PAYLOAD_OFFSET_INDEX in resident
+        else 0
+    )
+    assert f.reads <= len(blocks) + chunks
     return got, f.reads
 
 
@@ -1242,6 +1366,37 @@ FIXTURES = [
         ],
     },
     {
+        # `tiny` with a document a payload block and its payload offsets in
+        # chunks of three blocks (SPEC.md 5.5.1a): blocks 0 to 2 in the first
+        # chunk, block 3 alone in the second. The same answers as `tiny`, and a
+        # read more for each chunk a question reaches.
+        "name": "tiny-chunked",
+        "documents": DOCUMENTS,
+        "decimals": None,
+        "tokenizer_id": "space-split",
+        "doc_lengths": True,
+        "positions": True,
+        "docs_per_block": 1,
+        "offset_chunk": 3,
+        "cases": [
+            # The term block, the run, the first chunk, and three blocks.
+            (["tokyo"], {0: "35.694,139.754", 1: "35.671,139.772", 2: "35.664,139.698"}, 6),
+            (["chiyoda"], {0: "35.694,139.754"}, 3),
+            # Block 3, in the second chunk, which holds only it.
+            (["osaka"], {3: "34.681,135.513"}, 3),
+            # No result, so no chunk.
+            (["osaka", "tokyo"], {}, 3),
+            (["kyoto"], {}, 1),
+        ],
+        "payload_cases": [
+            # Each document in a chunk of its own: two chunks, two blocks.
+            ([3, 0], ["34.681,135.513", "35.694,139.754"], 4),
+            # One chunk, read once, and two blocks.
+            ([1, 0, 1], ["35.671,139.772", "35.694,139.754", "35.671,139.772"], 3),
+            ([], [], 0),
+        ],
+    },
+    {
         "name": "dict",
         "documents": DICT_DOCUMENTS,
         "decimals": 6,
@@ -1348,6 +1503,11 @@ def check(spec, data):
         got, reads = search(data, query)
         assert got == expected, (spec["name"], query, got, expected)
         bound = 2 * len(query) + len(expected)
+        if "offset_chunk" in spec:
+            # A read for each chunk of offsets the results' blocks are in
+            # (SPEC.md 4).
+            per_block = spec.get("docs_per_block", DOCS_PER_PAYLOAD_BLOCK)
+            bound += len({d // per_block // spec["offset_chunk"] for d in expected})
         assert reads <= bound, (spec["name"], query, reads, bound)
         assert reads == expected_reads, (spec["name"], query, reads, expected_reads)
 
@@ -1654,6 +1814,58 @@ def malformed_column_twice(_):
     return bytearray(data)
 
 
+def malformed_chunk_index_alone(d):
+    # The chunks' table entry renamed to 0x0036, which this version does not
+    # define and the table still sorts after 0x0034: a chunk index, and no
+    # chunks.
+    at, _, _ = section_entries(d)[SEC_PAYLOAD_OFFSET_CHUNKS]
+    put(d, at, 2, 0x0036)
+    return d
+
+
+def malformed_chunk_holds_none(d):
+    _, at, _ = section_entries(d)[SEC_PAYLOAD_OFFSET_INDEX]
+    assert u(d, at + 12, 4) == 3
+    put(d, at + 12, 4, 0)
+    return d
+
+
+def malformed_chunk_past_payload(d):
+    # The second chunk places block 3 alone: its first offset, then one length
+    # of one byte. 127 bytes runs past the end of the payload section.
+    _, index_at, _ = section_entries(d)[SEC_PAYLOAD_OFFSET_INDEX]
+    second = u(d, index_at + 24, 8)
+    _, payload_at, payload_len = section_entries(d)[SEC_PAYLOAD]
+    assert u(d, second, 8) + d[second + 8] == payload_at + payload_len
+    return set_byte(d, second + 8, 127)
+
+
+def malformed_chunk_both_forms(d):
+    # The document lengths' entry renamed to 0x0031, which still sorts between
+    # 0x0030 and 0x0034: resident offsets and chunks both.
+    at, _, _ = section_entries(d)[SEC_DOC_LENGTHS]
+    put(d, at, 2, SEC_PAYLOAD_OFFSETS)
+    return d
+
+
+def malformed_chunk_overlap(d):
+    # The second chunk's block 3 said to begin a byte early, inside block 2.
+    # Every block still lies in the payload section; only the chunks
+    # disagree, which a reader holding both sees.
+    _, index_at, _ = section_entries(d)[SEC_PAYLOAD_OFFSET_INDEX]
+    second = u(d, index_at + 24, 8)
+    put(d, second, 8, u(d, second, 8) - 1)
+    return d
+
+
+def malformed_chunk_zero_length(d):
+    # The first chunk's first length, block 0's, becomes zero.
+    _, index_at, _ = section_entries(d)[SEC_PAYLOAD_OFFSET_INDEX]
+    first = u(d, index_at + 16, 8)
+    assert 0 < d[first + 8] < 128
+    return set_byte(d, first + 8, 0)
+
+
 # name: (the fixture it is made from, how)
 MALFORMED = {
     "bad-magic": ("tiny", malformed_bad_magic),
@@ -1680,6 +1892,12 @@ MALFORMED = {
     "unknown-section-codec": ("tiny", malformed_unknown_section_codec),
     "unknown-payload-codec": ("tiny", malformed_unknown_payload_codec),
     "digest-length": ("tiny", malformed_digest_length),
+    "chunk-index-alone": ("tiny-chunked", malformed_chunk_index_alone),
+    "chunk-holds-none": ("tiny-chunked", malformed_chunk_holds_none),
+    "chunk-past-payload": ("tiny-chunked", malformed_chunk_past_payload),
+    "chunk-both-forms": ("tiny-chunked", malformed_chunk_both_forms),
+    "chunk-overlap": ("tiny-chunked", malformed_chunk_overlap),
+    "chunk-zero-length": ("tiny-chunked", malformed_chunk_zero_length),
 }
 
 
@@ -1779,6 +1997,8 @@ def main():
             license=spec.get("license"),
             inline=spec.get("inline_postings", INLINE_POSTINGS),
             binds=[(n, built_now[n]) for n in spec.get("binds", [])],
+            docs_per_block=spec.get("docs_per_block", DOCS_PER_PAYLOAD_BLOCK),
+            offset_chunk=spec.get("offset_chunk"),
         )
         built_now[name] = data
         # Every case is checked here as well as in cases.toml, so that a change

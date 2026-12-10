@@ -58,8 +58,15 @@ function invert(texts, tokenizer) {
     .sort((a, b) => compareBytes(encoder.encode(a[0]), encoder.encode(b[0])));
 }
 
-async function buildTiny(meta, compress) {
-  const builder = new MokujiBuilder({ termsPerBlock: 2, docsPerPayloadBlock: 2, positions: true, docLengths: true, compress });
+async function buildTiny(meta, compress, more = {}) {
+  const builder = new MokujiBuilder({
+    termsPerBlock: 2,
+    docsPerPayloadBlock: 2,
+    positions: true,
+    docLengths: true,
+    compress,
+    ...more,
+  });
   const rows = await corpus("tiny");
   for (const [, payload] of rows) builder.addDocument(payload);
   for (const [term, docs] of invert(rows.map(([text]) => text), "space-split")) {
@@ -120,6 +127,11 @@ async function buildCompanion(meta, compress) {
 
 const BUILDS = {
   tiny: buildTiny,
+  // `tiny` with a document a block and its payload offsets in chunks of three
+  // blocks (SPEC.md §5.5.1a), which this writer writes when told to chunk
+  // past zero blocks.
+  "tiny-chunked": (meta, compress) =>
+    buildTiny(meta, compress, { docsPerPayloadBlock: 1, chunkPayloadOffsetsAbove: 0, blocksPerOffsetChunk: 3 }),
   dict: buildDict,
   names: (meta, compress) => buildNames("names", meta, compress),
   "names-delta": (meta, compress) => buildNames("names-delta", meta, compress),
@@ -222,6 +234,13 @@ test("rejects what is out of order", async () => {
   assert.throws(() => new MokujiBuilder({ termsPerBlock: 0 }));
   assert.throws(() => new MokujiBuilder({ positions: true, hasFreqs: false }));
   assert.throws(() => new MokujiBuilder({ completions: { docsPerEntry: 1 } }));
+  assert.throws(() => new MokujiBuilder({ blocksPerOffsetChunk: 1.5 }));
+  // Chunks of no blocks are refused whether or not the build would chunk.
+  assert.throws(() => new MokujiBuilder({ chunkPayloadOffsetsAbove: 0, blocksPerOffsetChunk: 0 }));
+  assert.throws(() => new MokujiBuilder({ chunkPayloadOffsetsAbove: 1, blocksPerOffsetChunk: 0 }));
+  assert.throws(() => new MokujiBuilder({ chunkPayloadOffsetsAbove: -1 }));
+  assert.throws(() => new MokujiBuilder({ chunkPayloadOffsetsAbove: 0.5 }));
+  new MokujiBuilder({ chunkPayloadOffsetsAbove: Infinity });
 });
 
 test("integers past 2^53 are written exactly", async () => {
@@ -275,6 +294,9 @@ test("random corpora read back as they were written", async () => {
       compress: random() < 0.5,
       inlinePostings: int(0, 9),
       completions: random() < 0.5 ? { minTerms: int(1, 3), docsPerEntry: int(1, 3) } : null,
+      // Payload offsets resident, or in chunks of one block or more, the last
+      // chunk often shorter (SPEC.md §5.5.1a).
+      ...(random() < 0.5 ? { chunkPayloadOffsetsAbove: 0, blocksPerOffsetChunk: int(1, 3) } : {}),
     };
     const builder = new MokujiBuilder(options);
     texts.forEach((_, i) => builder.addDocument(`doc ${i}`));
@@ -304,10 +326,14 @@ test("random corpora read back as they were written", async () => {
   }
 });
 
-/** A file of `docs` documents, one to a payload block, so that its payload offsets, which are resident, take 8 bytes a document. */
-async function oneDocumentABlock(docs) {
+/**
+ * A file of `docs` documents, one to a payload block, so that its payload
+ * offsets, which are resident, take 8 bytes a document; or with them in
+ * chunks as `chunks` says.
+ */
+async function oneDocumentABlock(docs, chunks = { chunkPayloadOffsetsAbove: Infinity }) {
   // Raw: a million blocks deflated one by one would make this slow for nothing it asks about.
-  const builder = new MokujiBuilder({ docsPerPayloadBlock: 1, compress: false });
+  const builder = new MokujiBuilder({ docsPerPayloadBlock: 1, compress: false, ...chunks });
   for (let doc = 0; doc < docs; doc++) builder.addDocument(String(doc));
   for (let doc = 0; doc < docs; doc++) builder.addPosting("all", doc);
   return builder.finish(encodeMetadata({ sources: [], tokenizerId: "identity" }));
@@ -322,5 +348,24 @@ test("a resident set that fits the opening read costs that read alone", async ()
 test("a resident set of megabytes costs one read more", async () => {
   // 9.6 MB of payload offsets, read in one span after the opening read, however wide.
   const index = await open(await oneDocumentABlock(1_200_000));
+  assert.equal(index.stats.requests, 2);
+});
+
+test("offsets in chunks cost megabytes nothing at open, and a read a chunk", async () => {
+  // The same 1,200,000 blocks with the writer's default: offsets in chunks of
+  // 16,384 blocks, so what is resident is 616 bytes of chunk index, and
+  // opening is the opening read alone (SPEC.md §5.5.1a).
+  const index = await open(await oneDocumentABlock(1_200_000, {}));
+  assert.equal(index.stats.requests, 1);
+  index.coalesce = false;
+
+  // Two documents in one chunk, and one in another: two chunks, three blocks.
+  index.resetStats();
+  assert.deepEqual(await index.payloadSpan([5, 16_000, 900_000]), ["5", "16000", "900000"]);
+  assert.equal(index.stats.requests, 5);
+
+  // Held once read: the same chunks again cost only their blocks.
+  index.resetStats();
+  assert.deepEqual(await index.payloadSpan([6, 900_001]), ["6", "900001"]);
   assert.equal(index.stats.requests, 2);
 });

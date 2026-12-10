@@ -7,9 +7,10 @@
 # `python3 -m unittest discover -s python/tests` from the repository root.
 
 import json
+import struct
 import unittest
 
-from support import FIXTURES, cases, fixture_source
+from support import FIXTURES, cases, fixture_bytes, fixture_source
 
 from mokuji import MokujiCollection, MokujiError, MokujiIndex
 
@@ -23,6 +24,22 @@ def open_uncoalesced(name):
     # to a cold start, not to a query.
     index.reset_stats()
     return index
+
+
+def offset_chunks(name, docs):
+    """How many chunks of payload offsets hold the blocks of `docs`, in a file
+    whose offsets are in chunks; none in one whose offsets are resident. The
+    `c` of SPEC.md §4, read from the file as the specification lays it out
+    rather than from the reader under test."""
+    file = fixture_bytes(name)
+    (count,) = struct.unpack_from("<I", file, 12)
+    (table,) = struct.unpack_from("<Q", file, 32)
+    for i in range(count):
+        section_id, _, offset, _ = struct.unpack_from("<HB5xQQ", file, table + 24 * i)
+        if section_id == 0x0034:
+            per_block, _, per_chunk = struct.unpack_from("<III", file, offset + 4)
+            return len({doc // per_block // per_chunk for doc in docs})
+    return 0
 
 
 def term_query(index, terms):
@@ -70,7 +87,8 @@ class Cases(unittest.TestCase):
                 self.assertEqual(reads, case["reads"], "read count")
                 # The bound is what the specification promises, and the count
                 # could otherwise be updated to match a regression.
-                self.assertLessEqual(reads, 2 * len(case["query"]) + len(case["docs"]))
+                bound = 2 * len(case["query"]) + len(case["docs"]) + offset_chunks(case["fixture"], case["docs"])
+                self.assertLessEqual(reads, bound)
 
                 # Positions are the one section a reader pays for only when it
                 # asks, and asking costs exactly one more read.

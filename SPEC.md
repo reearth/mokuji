@@ -137,14 +137,17 @@ This section is the core of the specification.
 
 A reader is assumed to cache the fixed header, the section table, the metadata
 section, the term index, the term block offsets, the payload offsets
-(§5.5.1) if `HAS_PAYLOAD`, and, where the file has them, the digest (§5.9), the completions
-(§5.3.5), the document lengths (§5.7) and the document attributes (§5.8). Together these
+(§5.5.1) if `HAS_PAYLOAD` — or, in a file that holds them in chunks, the
+chunk index (§5.5.1a) — and, where the file has them, the digest (§5.9), the
+completions (§5.3.5), the document lengths (§5.7) and the document attributes
+(§5.8). Together these
 are the *resident set*; they are sized to be small enough to hold
 permanently and to be fetched in a single range request on a cold start. For
 a typical index that is tens of kilobytes. The offsets grow with the number of
 blocks, 8 bytes each, and the document lengths and attributes with the number
 of documents, so a file of hundreds of thousands of small payload blocks, or of
 millions of documents with lengths, holds megabytes resident (Appendix A).
+Payload offsets in chunks take the first of those out of the resident set.
 
 For a query of `k` terms returning `m` documents whose payload is retrieved:
 
@@ -177,11 +180,28 @@ and at most one payload block per distinct block holding a document of `D`:
 reads <= blocks(D)             distinct payload blocks the documents fall in
 ```
 
-Which block a document is in is arithmetic on the resident payload offsets
-(§5.5.1), so nothing is read to find it. Coalescing, as above, lowers the
+Which block a document is in is arithmetic on the payload offsets (§5.5.1), so
+where they are resident nothing is read to find it. Coalescing, as above, lowers the
 count further. A reader needs this when a file's payload holds document IDs as
 values — a neighbour, an edge of a graph — and one following them has a bound
 on each step, though how many steps it takes is its own business.
+
+**Payload offsets in chunks.** In a file that holds its payload offsets in
+chunks (§5.5.1a), where a payload block lies is not resident: it is in a chunk,
+which is read once and then held. Each bound above grows by the chunks a query
+needs and does not yet hold:
+
+```
+reads <= 2k + m + c            a query
+reads <= blocks(D) + c         payload by document ID
+```
+
+where `c` is the number of distinct chunks holding the payload blocks read,
+less those the reader already holds, and so at most `m'` or `blocks(D)`. A
+chunk has to be read before the blocks it locates, so on a network it costs a
+round trip as well as a read: at most one more round for a query, since every
+chunk it needs can be read at once. A file whose payload offsets are resident
+(§5.5.1) costs what it did, and its bound does not change.
 
 ### 4.1 Prefix and range queries
 
@@ -278,7 +298,7 @@ makes an index safe to publish as a static file.
 | Term index (block boundary keys)                 |
 | Completions, if any                              |
 | Term block offsets                               |
-| Payload offsets                                  |
+| Payload offsets, or their chunk index            |
 | Document lengths and attributes, if any          |
 +--------------------------------------------------+
 | Postings                                         |
@@ -286,6 +306,9 @@ makes an index safe to publish as a static file.
 | Term blocks (front-coded)                        |
 +--------------------------------------------------+
 | Payload blocks (document ID order)               |
++--------------------------------------------------+
+| Payload offset chunks, if the offsets are in     |
+| chunks                                           |
 +--------------------------------------------------+
 ```
 
@@ -381,9 +404,11 @@ Section IDs:
 | `0x0013` | Completions | no |
 | `0x0020` | Postings | yes |
 | `0x0030` | Payload | if `HAS_PAYLOAD` |
-| `0x0031` | Payload offsets | if `HAS_PAYLOAD` |
+| `0x0031` | Payload offsets | if `HAS_PAYLOAD`, unless `0x0034` |
 | `0x0032` | Document lengths | no |
 | `0x0033` | Document attributes | no |
+| `0x0034` | Payload offset chunk index | if `HAS_PAYLOAD`, instead of `0x0031` |
+| `0x0035` | Payload offset chunks | with `0x0034` |
 | `0x0060` | Positions | if `HAS_POSITIONS` |
 
 IDs below `0x8000` are reserved for this specification, and one this version
@@ -655,7 +680,7 @@ A term whose postings are implied (§5.3.4) has no run at all. If every term in
 an index has implied postings, the postings section is present with a length of
 zero.
 
-### 5.5 Payload (`0x0030`, `0x0031`)
+### 5.5 Payload (`0x0030`, `0x0031`, `0x0034`, `0x0035`)
 
 Payload is stored in document ID order and grouped into fixed-size blocks, so
 that documents adjacent in ID order are retrieved together. This is what makes
@@ -693,6 +718,63 @@ corpus of small blocks is megabytes (§4).
 | `1` | delta-coded integers | REQUIRED |
 
 A reader MUST reject a payload codec it does not implement.
+
+#### 5.5.1a Payload offsets in chunks (`0x0034`, `0x0035`)
+
+A file of many small payload blocks — a graph cut into cells, one cell a block
+— holds megabytes of payload offsets, read whole at every open. Such a file
+MAY hold them in chunks instead: an index of the chunks, resident, and the
+chunks themselves, each read when a query first needs it (§4). A file with
+`HAS_PAYLOAD` has either `0x0031`, or `0x0034` and `0x0035` together; a reader
+MUST reject one that has both forms, neither, or `0x0034` without `0x0035`. A
+reader ignores `0x0035` without `0x0034`, and both in a file without
+`HAS_PAYLOAD`, as it ignores any section it does not read.
+
+The chunk index (`0x0034`) is resident:
+
+| Field | Encoding |
+|---|---|
+| `payload_codec` | `u8`, as in §5.5.1 |
+| `values_per_doc` | `u8`, as in §5.5.1 |
+| `scale_exponent` | `i8`, as in §5.5.1 |
+| reserved | `u8`, MUST be zero |
+| `docs_per_block` | `u32`, non-zero |
+| `block_count` | `u32` |
+| `blocks_per_chunk` | `u32`, non-zero |
+| `chunk_offsets` | `u64` × (`chunk_count` + 1), absolute, strictly increasing |
+
+where `chunk_count` is `block_count / blocks_per_chunk`, rounded up. Chunk `c`
+occupies `chunk_offsets[c]` to `chunk_offsets[c + 1]` in the chunks section
+(`0x0035`), which is block-addressed as the term blocks are: each chunk is one
+unit in the section's codec (§5.6). The chunks fill the section: the first
+offset is where the section begins and the last where it ends, and a reader
+MUST reject an index that says otherwise, or a chunk that does not lie within
+the section. Decompressed, a chunk is:
+
+| Field | Encoding |
+|---|---|
+| `first_offset` | `u64`, the absolute offset of the chunk's first payload block |
+| `lengths` | `varint` × the chunk's blocks: `blocks_per_chunk`, fewer in the last chunk; each block's length as stored, non-zero |
+
+Block `b` is in chunk `b / blocks_per_chunk`, at index `b mod
+blocks_per_chunk`; it starts at `first_offset` plus the lengths before it, and
+is as long as its own. The blocks are the payload section, in order, as with
+resident offsets: chunk 0's `first_offset` is where the section begins, each
+chunk's is where the one before it ends, and the last chunk ends where the
+section does. A reader MUST reject a chunk with trailing bytes, too few
+lengths, or a block that would not lie within the payload section; and MUST
+reject a chunk that does not begin or end where it says of the chunk before or
+after it, whenever it holds both. A reader that reads neighbouring blocks in
+one request relies on the second, and it holds both chunks whenever it does.
+
+Which form to write is the writer's choice, and the choice changes no answer.
+Resident offsets cost 8 bytes a block at every open and nothing per query;
+chunks cost almost nothing at open, and a read the first time a query reaches
+each chunk. The second is worth having where the first would be more than the
+tens of kilobytes §4 expects of the resident set. A reader MAY read chunks
+before they are needed — all of them when it opens the file, which costs one
+read and the chunks' bytes — and then a query costs it what it would with
+resident offsets.
 
 #### 5.5.2 Codec 0, opaque
 
@@ -1088,6 +1170,11 @@ A reader MUST validate that every offset and length lies within the file before
 use, MUST fail cleanly rather than crash on malformed input, and MUST NOT
 allocate based on a count or length taken from the file without bounding it.
 
+A payload offset chunk (§5.5.1a) is read after the file is opened, and is as
+untrusted as the rest: its `first_offset` and lengths place blocks, and a
+reader MUST check that each lies within the payload section (§5.5.1a) before
+reading it.
+
 The last is easy to agree with and easy to get wrong: a four-byte block count
 can ask for gigabytes before a single byte of the blocks has arrived. Reserving
 a bounded amount and letting the structure grow as bytes actually arrive costs
@@ -1458,7 +1545,8 @@ whose payload names other documents — a graph cut into cells, one cell a
 document and a block — count on one read per cell it follows. The resident
 payload offsets cost 8 bytes a block, which for hundreds of thousands of small
 blocks is megabytes at every open; a layout that does not hold them all can
-come later as a new section, without changing this one.
+come later as a new section, without changing this one. It came as two
+(§5.5.1a), recorded below.
 
 **Files are bound by a digest of their sections, not by a hash of the whole
 file.** A file that names another file's documents, a precomputed shortcut
@@ -1476,6 +1564,48 @@ compressed block the length it was, such as vertices reordered within a cell.
 A digest of every section's bytes, and of the header fields that say how they
 are read, written by the writer once it has them all, catches every change to
 what a reader reads and costs a reader nothing it does not already read.
+
+**Payload offsets can be held in chunks, read as a query needs them.**
+Resident payload offsets (§5.5.1) cost 8 bytes a block at every open. A road
+network cut into geohash cells, one cell a block so that following an edge is
+one read (§4), has hundreds of thousands of them: 380,939 for Japan's roads,
+3.0 MB read at every open, nearly half of what a route then reads. Two
+alternatives were measured on that file. Coding the offsets compactly — the
+blocks' lengths, varint-coded and deflated — takes them to 0.59 MB, but keeps
+the cost growing with the file, at every open. Reading them in chunks, held
+once read, was simulated on nine long routes, which took 131 rounds between
+them: chunks of 4,096 blocks added 10 rounds, and of 16,384 added 9 — about
+one each, the round that first reaches the cells at the route's two ends. A
+route read 0.2 MB of offsets with the first and 0.5 MB with the second,
+instead of 3.1 MB. Those chunks were `u64`s; the chunks here are coded as
+lengths, which at the file's median block of 271 bytes is about 1.6 bytes a
+block once deflated, so a chunk of 16,384 blocks should be smaller than one
+of 4,096 was. That last is estimated, not measured.
+
+They are a second form beside the first, not a replacement, because a small
+file pays nothing for resident offsets and a round for chunks; and they are a
+form a writer chooses and a reader follows, not a mode, so the bound of §4
+says what each costs. The chunks are block-addressed as the term blocks are,
+with their offsets resident as the term blocks' are, so they need nothing a
+reader does not already do. Both forms have to be settled before 1.0: a 1.0
+reader requires one of them in every file with payload, and so would refuse a
+third. A reader written before the chunks refuses a file that has them, for
+want of `0x0031`, and refuses it as malformed rather than as a later version:
+the one kind of change §5.1 does not let a minor version make. It is made
+while the format is a draft, where breaking changes are allowed, and is why it
+has to be made before 1.0. A file with resident offsets reads as it did.
+
+The term block offsets (§5.3.3) grow the same way, 8 bytes a block, and are
+not chunked. A dictionary large enough for them to matter has a larger term
+index (§5.3.2), which holds a key a block, so chunking its offsets alone would
+not make it small; where the dictionary lives is §4.2's question, and a
+layout for a dictionary too large to hold can come as its own section.
+
+Nor does a graph's payload name a neighbouring cell by its byte offset
+instead of its document ID, which would need no offsets at all. A byte offset
+is outside what the format addresses: it skips the compressed unit (§5.6) a
+reader decodes and checks, and it is wrong in a file rebuilt with another
+codec, where a document ID is not.
 
 The digest takes section `0x0002` without a new minor version. A reader written
 before it ignores the section, as §5.2 has every reader ignore a section it

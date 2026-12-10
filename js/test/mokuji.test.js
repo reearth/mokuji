@@ -562,3 +562,13 @@ for (const testCase of tables.malformed ?? []) {
 test("the malformed cases were read", () => {
   assert.ok((tables.malformed ?? []).length > 0);
 });
+
+test("a file with its payload offsets both resident and in chunks is refused when opened", async () => {
+  // SPEC.md §5.5.1a: one form or the other, never both. Refused before any
+  // query, and for that reason, not one met on the way.
+  assert.ok((tables.malformed ?? []).some((c) => c.name === "chunk-both-forms"));
+  await assert.rejects(MokujiIndex.open(await fileSource("malformed/chunk-both-forms")), {
+    name: "MokujiError",
+    message: "payload offsets are both resident and in chunks",
+  });
+});

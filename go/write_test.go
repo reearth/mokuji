@@ -86,11 +86,28 @@ func sameBytes(t *testing.T, name string, built, expected []byte) {
 	}
 }
 
-func buildTiny(t *testing.T, meta []byte, compress bool) []byte {
-	options := WriteOptions{
+func tinyOptions(compress bool) WriteOptions {
+	return WriteOptions{
 		TermsPerBlock: 2, DocsPerPayloadBlock: 2, HasFreqs: true,
 		Positions: true, DocLengths: true, Compress: compress, InlinePostings: 8,
 	}
+}
+
+func buildTiny(t *testing.T, meta []byte, compress bool) []byte {
+	return buildTinyWith(t, meta, tinyOptions(compress))
+}
+
+// buildTinyChunked is `tiny` with a document a block and its payload offsets
+// in chunks of three blocks (SPEC.md §5.5.1a), which this writer writes when
+// told to chunk past zero blocks.
+func buildTinyChunked(t *testing.T, meta []byte, compress bool) []byte {
+	options := tinyOptions(compress)
+	options.DocsPerPayloadBlock = 1
+	options.PayloadOffsetChunks = &OffsetChunkOptions{Above: 0, BlocksPerChunk: 3}
+	return buildTinyWith(t, meta, options)
+}
+
+func buildTinyWith(t *testing.T, meta []byte, options WriteOptions) []byte {
 	b := must(NewBuilder(options))
 	var texts []string
 	for _, line := range corpusLines(t, "tiny") {
@@ -171,10 +188,11 @@ func buildNames(t *testing.T, name string, meta []byte, compress bool) []byte {
 
 func TestTheWriterReproducesTheFixturesByteForByte(t *testing.T) {
 	for name, build := range map[string]func([]byte) []byte{
-		"tiny":        func(meta []byte) []byte { return buildTiny(t, meta, false) },
-		"dict":        func(meta []byte) []byte { return buildDict(t, meta, false) },
-		"names":       func(meta []byte) []byte { return buildNames(t, "names", meta, false) },
-		"names-delta": func(meta []byte) []byte { return buildNames(t, "names-delta", meta, false) },
+		"tiny":         func(meta []byte) []byte { return buildTiny(t, meta, false) },
+		"tiny-chunked": func(meta []byte) []byte { return buildTinyChunked(t, meta, false) },
+		"dict":         func(meta []byte) []byte { return buildDict(t, meta, false) },
+		"names":        func(meta []byte) []byte { return buildNames(t, "names", meta, false) },
+		"names-delta":  func(meta []byte) []byte { return buildNames(t, "names-delta", meta, false) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			expected := fixtureBytes(t, name)
@@ -201,11 +219,18 @@ func units(t *testing.T, file []byte) map[uint16][][]byte {
 			// and move with the size of every compressed section before them.
 			continue
 		case SectionPayload:
-			for i := 0; i < index.payloadBlocks; i++ {
+			ordinals := make([]int, index.payloadBlocks)
+			for i := range ordinals {
+				ordinals[i] = i
+			}
+			if err := index.holdChunks(context.Background(), ordinals); err != nil {
+				t.Fatal(err)
+			}
+			for _, i := range ordinals {
 				offset, length := must2(index.payloadBlockLocation(i))
 				pieces = append(pieces, file[offset:offset+length])
 			}
-		case SectionTermBlockOffsets, SectionPayloadOffsets:
+		case SectionTermBlockOffsets, SectionPayloadOffsets, SectionPayloadOffsetIndex, SectionPayloadOffsetChunks:
 			// Where the units are, which compression moves.
 			continue
 		case SectionDigest:
@@ -276,11 +301,13 @@ func TestACompressedFileSaysWhatTheRustWritersDoes(t *testing.T) {
 // them: the same answers, and the same reads.
 func TestCompressedFixturesAnswerEveryCase(t *testing.T) {
 	compressed := map[string][]byte{}
-	for _, name := range []string{"tiny", "dict", "names"} {
+	for _, name := range []string{"tiny", "tiny-chunked", "dict", "names"} {
 		meta := metaOf(t, fixtureBytes(t, name))
 		switch name {
 		case "tiny":
 			compressed[name] = buildTiny(t, meta, true)
+		case "tiny-chunked":
+			compressed[name] = buildTinyChunked(t, meta, true)
 		case "dict":
 			compressed[name] = buildDict(t, meta, true)
 		default:
@@ -405,6 +432,8 @@ func TestTheBuilderRejectsWhatIsOutOfOrder(t *testing.T) {
 		{TermsPerBlock: 0, DocsPerPayloadBlock: 1},
 		{TermsPerBlock: 1, DocsPerPayloadBlock: 1, Positions: true},
 		{TermsPerBlock: 1, DocsPerPayloadBlock: 1, Completions: &CompletionOptions{DocsPerEntry: 1}},
+		{TermsPerBlock: 1, DocsPerPayloadBlock: 1, PayloadOffsetChunks: &OffsetChunkOptions{}},
+		{TermsPerBlock: 1, DocsPerPayloadBlock: 1, PayloadOffsetChunks: &OffsetChunkOptions{Above: -1, BlocksPerChunk: 1}},
 	} {
 		if _, err := NewBuilder(o); err == nil {
 			t.Errorf("accepted %+v", o)
@@ -436,6 +465,11 @@ func TestRandomCorporaReadBackAsTheyWereWritten(t *testing.T) {
 		}
 		if rng.Intn(2) == 0 {
 			options.Completions = &CompletionOptions{MinTerms: uint64(1 + rng.Intn(3)), DocsPerEntry: uint32(1 + rng.Intn(3))}
+		}
+		// Payload offsets resident, or in chunks of one block or more, the
+		// last chunk often shorter (SPEC.md §5.5.1a).
+		if rng.Intn(2) == 0 {
+			options.PayloadOffsetChunks = &OffsetChunkOptions{BlocksPerChunk: uint32(1 + rng.Intn(3))}
 		}
 		b := must(NewBuilder(options))
 		for i := range texts {

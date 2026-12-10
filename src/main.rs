@@ -20,6 +20,10 @@ usage:
                                        and no more than a run would take
                                        (default 8; 0 writes every term a run)
         --docs-per-payload-block <n>   documents per payload block (default 64)
+        --offset-chunks <above>,<n>    hold the payload offsets in chunks of n
+                                       blocks, read as a query needs them,
+                                       when there are more than <above> blocks
+                                       (default 8192,16384; SPEC.md 5.5.1a)
         --no-freqs                     omit term frequencies
         --positions                    store where each term occurs, which is
                                        what a phrase query needs; several times
@@ -193,6 +197,22 @@ fn build_command(input: &str, output: &str, flags: &[&str]) -> Result<(), Error>
             "--docs-per-payload-block" => {
                 options.docs_per_payload_block = u32::try_from(take_number(flag, &mut rest)?)
                     .map_err(|_| Error::Usage(format!("{flag} is too large")))?;
+            }
+            "--offset-chunks" => {
+                let (spec, tail) = rest
+                    .split_first()
+                    .ok_or_else(|| Error::Usage("--offset-chunks needs <above>,<n>".into()))?;
+                rest = tail;
+                let parsed = spec
+                    .split_once(',')
+                    .and_then(|(above, n)| Some((above.parse().ok()?, n.parse().ok()?)));
+                let Some((above, n)) = parsed.filter(|&(_, n): &(usize, u32)| n > 0) else {
+                    return Err(Error::Usage(format!(
+                        "--offset-chunks needs <above>,<n> with n above zero, not '{spec}'"
+                    )));
+                };
+                options.chunk_payload_offsets_above = above;
+                options.blocks_per_offset_chunk = n;
             }
             "--generation" => generation = take_number(flag, &mut rest)?,
             "--completions" => {

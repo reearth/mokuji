@@ -263,6 +263,13 @@ built_against = Provenance(
 
 Every file gets a digest section (SPEC.md §5.9), written after the metadata.
 
+Payload is stored `docs_per_payload_block` documents to a block (64 by
+default). A file of more than `chunk_payload_offsets_above` blocks (8,192 by
+default) holds where its blocks are in chunks of `blocks_per_offset_chunk`
+(16,384), read the first time a query reaches each, rather than resident, so
+that opening it does not read 8 bytes a block (SPEC.md §5.5.1a). The reader
+reads both forms and keeps a chunk once read.
+
 Stored raw (`compress=False`), a file is the Rust writer's byte for byte, and
 the tests rebuild the conformance fixtures to show it. Compressed with zlib,
 it is not, since no specification of deflate fixes which of the valid

@@ -227,6 +227,9 @@ fn options_of<R: RangeReader>(base: &Index<R>, meta: &Meta) -> Result<Options, E
         // A base written before inline postings records no bound, and wrote
         // every term a run.
         inline_postings: param("inline_postings").unwrap_or(0) as usize,
+        // Whether the offsets are chunked follows from the size of what is
+        // written, not from the base, which may have been far smaller.
+        ..Options::default()
     })
 }
 

@@ -11,6 +11,8 @@ export declare const SECTION_PAYLOAD: 48;
 export declare const SECTION_PAYLOAD_OFFSETS: 49;
 export declare const SECTION_DOC_LENGTHS: 50;
 export declare const SECTION_DOC_ATTRIBUTES: 51;
+export declare const SECTION_PAYLOAD_OFFSET_INDEX: 52;
+export declare const SECTION_PAYLOAD_OFFSET_CHUNKS: 53;
 export declare const SECTION_POSITIONS: 96;
 /**
  * Where a file's bytes come from: anything that returns a range of them.
@@ -236,7 +238,12 @@ export declare class MokujiIndex {
     completions: Completions | null;
     termIndex: Uint8Array;
     termBlockOffsets: Uint8Array;
+    /** The payload offsets section, or in a file that holds them in chunks, the
+     * chunk index (SPEC.md §5.5.1a); the two begin alike. */
     payloadOffsets: Uint8Array | undefined;
+    /** The chunks of payload offsets, in a file that holds them so; null where
+     * they are resident. */
+    private offsetChunks;
     blockCount: number;
     boundaries: Uint8Array[];
     /** A URL, or what the bytes are read from; a `Blob` is read as a `Source`. */
@@ -342,6 +349,13 @@ export declare class MokujiIndex {
     implied(entry: TermEntry): Postings;
     /** Postings for a contiguous range of entries, in one request — or none. */
     postingsSpan(entries: TermEntry[]): Promise<Postings[]>;
+    /** Where a payload block lies. In a file with chunked offsets, its chunk has
+     * to be held already (`holdChunks`). */
+    private payloadBounds;
+    /** Reads the chunks of payload offsets that place these blocks and are not
+     * held yet, and holds them for as long as the index lives (SPEC.md
+     * §5.5.1a). Nothing to do in a file whose offsets are resident. */
+    private holdChunks;
     /** Payload for documents, as text: opaque bytes decoded, or integers written
      * out against the scale the file declares. */
     payloadSpan(docs: number[]): Promise<string[]>;

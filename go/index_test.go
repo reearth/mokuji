@@ -120,9 +120,16 @@ func TestOpeningCostsOneRead(t *testing.T) {
 // raw: a million blocks deflated one by one would make it slow for nothing it
 // asks about.
 func oneDocumentABlock(t *testing.T, docs int) []byte {
+	return oneDocumentABlockWith(t, docs, nil)
+}
+
+// oneDocumentABlockWith is the same, with its payload offsets in chunks as
+// chunks says.
+func oneDocumentABlockWith(t *testing.T, docs int, chunks *OffsetChunkOptions) []byte {
 	options := DefaultWriteOptions()
 	options.DocsPerPayloadBlock = 1
 	options.Compress = false
+	options.PayloadOffsetChunks = chunks
 	b := must(NewBuilder(options))
 	for doc := range docs {
 		if _, err := b.AddDocument([]byte(strconv.Itoa(doc))); err != nil {
@@ -155,6 +162,34 @@ func TestAResidentSetOfMegabytesCostsOneReadMore(t *testing.T) {
 	must(Open(context.Background(), source))
 	if source.reads != 2 {
 		t.Fatalf("%d reads", source.reads)
+	}
+}
+
+func TestOffsetsInChunksCostNothingAtOpenAndAReadAChunk(t *testing.T) {
+	// The same 1,200,000 blocks with the writer's default: offsets in chunks
+	// of 16,384 blocks, so what is resident is 616 bytes of chunk index, and
+	// opening is the opening read alone (SPEC.md §5.5.1a).
+	ctx := context.Background()
+	source := &countingSource{Source: BytesSource(oneDocumentABlockWith(t, 1_200_000, DefaultWriteOptions().PayloadOffsetChunks))}
+	index := must(Open(ctx, source))
+	if source.reads != 1 {
+		t.Fatalf("%d reads to open", source.reads)
+	}
+	index.Coalesce = false
+
+	// Two documents in one chunk, and one in another: two chunks, three
+	// blocks.
+	source.reads = 0
+	got := must(index.PayloadSpan(ctx, []int{5, 16_000, 900_000}))
+	if source.reads != 5 || !slices.Equal(got, []string{"5", "16000", "900000"}) {
+		t.Fatalf("%q in %d reads", got, source.reads)
+	}
+
+	// Held once read: the same chunks again cost only their blocks.
+	source.reads = 0
+	must(index.PayloadSpan(ctx, []int{6, 900_001}))
+	if source.reads != 2 {
+		t.Fatalf("%d reads with the chunks held", source.reads)
 	}
 }
 
@@ -338,7 +373,9 @@ func TestRejectsWhatIsNotAMokujiFile(t *testing.T) {
 // opens and answers or fails with an error; none panics.
 func TestMalformedFilesFailCleanly(t *testing.T) {
 	ctx := context.Background()
-	for _, name := range []string{"tiny", "dict", "dict-deflate", "names"} {
+	// tiny-chunked for its payload offset chunks, read after opening and as
+	// untrusted as the rest (SPEC.md §8).
+	for _, name := range []string{"tiny", "tiny-chunked", "dict", "dict-deflate", "names"} {
 		data := fixtureBytes(t, name)
 		try := func(b []byte) {
 			index, err := Open(ctx, BytesSource(b))

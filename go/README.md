@@ -57,6 +57,14 @@ sections of the PLATEAU specifications, with each section's text in its
 payload, 16 made the file 8% larger and a filtered search about twice as
 fast.
 
+Where a payload block lies is resident: 8 bytes a block, read at every open.
+A file of more than 8,192 blocks holds these offsets in chunks of 16,384
+blocks instead (`PayloadOffsetChunks`, SPEC.md §5.5.1a), and a chunk costs a
+read the first time a query reaches it, then stays held. That is what
+`DefaultWriteOptions()` does. A `WriteOptions` literal that does not set
+`PayloadOffsetChunks` leaves it nil, and nil never chunks: the offsets stay
+resident however many blocks there are. `Above: 0` chunks them always.
+
 `Phrase` requires the terms at consecutive positions, in the order typed,
 from a file that carries positions. It is tested after `Filter`: each term's
 positions are read whole, one request per term, once any document survives

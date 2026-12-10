@@ -30,6 +30,8 @@ from .reader import (
     META,
     PAYLOAD,
     PAYLOAD_DELTA_INTS,
+    PAYLOAD_OFFSET_CHUNKS,
+    PAYLOAD_OFFSET_INDEX,
     PAYLOAD_OFFSETS,
     PAYLOAD_OPAQUE,
     POSITIONS,
@@ -116,6 +118,15 @@ class WriteOptions:
     # The most bytes a term's postings may take written inline in its
     # dictionary entry (SPEC.md §5.3.4); zero writes every term a run.
     inline_postings: int = 8
+    # Above how many payload blocks the payload offsets are written in chunks
+    # rather than resident (SPEC.md §5.5.1a). Resident offsets cost 8 bytes a
+    # block at every open; chunks cost a read the first time a query reaches
+    # each. The default keeps what is read at open under 64 KB.
+    chunk_payload_offsets_above: int = 8192
+    # Payload blocks per chunk, when the offsets are chunked. Measured on
+    # Japan's roads, 380,939 one-cell blocks: rounds a route adds stop falling
+    # at about this size, and bytes read keep growing with it.
+    blocks_per_offset_chunk: int = 16384
 
     def params(self):
         """The options as `mokuji build` records them in `generator.params`,
@@ -362,6 +373,15 @@ class Builder:
             raise BuildError("positions need frequencies, which say how many belong to each document")
         if options.inline_postings < 0:
             raise BuildError("an inline postings bound cannot be negative")
+        # Refused whether or not this build chunks, so that options that would
+        # fail on a larger corpus fail on a small one too (SPEC.md §5.5.1a).
+        if options.blocks_per_offset_chunk <= 0:
+            raise BuildError("payload offset chunks hold no blocks")
+        # The chunk index records it as a u32.
+        if options.blocks_per_offset_chunk > 0xFFFFFFFF:
+            raise BuildError("payload offset chunks hold more blocks than 32 bits count")
+        if options.chunk_payload_offsets_above < 0:
+            raise BuildError("a payload offset chunking threshold cannot be negative")
         if options.ints is not None:
             values_per_doc, scale_exponent = options.ints
             if not 0 <= values_per_doc <= 255 or not -128 <= scale_exponent <= 127:
@@ -620,7 +640,12 @@ class Builder:
         order = [META, DIGEST, TERM_INDEX]
         if completions is not None:
             order.append(COMPLETIONS)
-        order += [TERM_BLOCK_OFFSETS, PAYLOAD_OFFSETS]
+        # Resident payload offsets cost 8 bytes a block at every open; past a
+        # point they are held in chunks instead, read as a query needs them
+        # (SPEC.md §5.5.1a).
+        chunked = len(payload_blocks) > options.chunk_payload_offsets_above
+        per_chunk = options.blocks_per_offset_chunk
+        order += [TERM_BLOCK_OFFSETS, PAYLOAD_OFFSET_INDEX if chunked else PAYLOAD_OFFSETS]
         if doc_lengths is not None:
             order.append(DOC_LENGTHS)
         if attributes is not None:
@@ -629,6 +654,10 @@ class Builder:
         if options.positions:
             order.append(POSITIONS)
         order += [TERM_BLOCKS, PAYLOAD]
+        if chunked:
+            # After the payload, whose offsets they hold, so that those are
+            # known when the chunks are built.
+            order.append(PAYLOAD_OFFSET_CHUNKS)
         # Application sections go last, behind everything the format defines.
         order += sorted(self._sections)
 
@@ -636,7 +665,10 @@ class Builder:
         postings_len = sum(len(t.run) for t in self._terms)
         positions_len = sum(len(t.positions) for t in self._terms)
         term_block_offsets_len = 8 * (len(chunks) + 1)
-        payload_offsets_len = 12 + 8 * (len(payload_blocks) + 1)
+        if chunked:
+            payload_offsets_len = 16 + 8 * (-(-len(payload_blocks) // per_chunk) + 1)
+        else:
+            payload_offsets_len = 12 + 8 * (len(payload_blocks) + 1)
         postings_at = (
             HEADER_LEN
             + table_len
@@ -658,6 +690,7 @@ class Builder:
             COMPLETIONS: len(completions or b""),
             TERM_BLOCK_OFFSETS: term_block_offsets_len,
             PAYLOAD_OFFSETS: payload_offsets_len,
+            PAYLOAD_OFFSET_INDEX: payload_offsets_len,
             DOC_LENGTHS: len(doc_lengths or b""),
             DOC_ATTRIBUTES: len(attributes or b""),
             POSTINGS: postings_len,
@@ -668,9 +701,17 @@ class Builder:
         for section_id, data in self._sections.items():
             length_of[section_id] = len(data)
         offset_of = {}
+        offset_chunks, offset_chunks_codec = None, CODEC_RAW
         cursor = HEADER_LEN + table_len
         for section_id in order:
             offset_of[section_id] = cursor
+            if section_id == PAYLOAD_OFFSET_CHUNKS:
+                # Packed only now: a chunk records where its first block is,
+                # which is known once the payload is placed.
+                offset_chunks, offset_chunks_codec = self._pack(
+                    _offset_chunk_records(offset_of[PAYLOAD], payload_blocks, per_chunk)
+                )
+                length_of[section_id] = sum(map(len, offset_chunks))
             cursor += length_of[section_id]
 
         # Metadata stays readable without a decompressor, and the offset
@@ -681,6 +722,7 @@ class Builder:
             COMPLETIONS: completions_codec,
             TERM_BLOCKS: term_blocks_codec,
             PAYLOAD: payload_codec,
+            PAYLOAD_OFFSET_CHUNKS: offset_chunks_codec,
         }
 
         if options.ints is None:
@@ -689,7 +731,11 @@ class Builder:
             values_per_doc, scale_exponent = options.ints
             payload_offsets = bytearray([PAYLOAD_DELTA_INTS, values_per_doc, scale_exponent & 0xFF, 0])
         payload_offsets += struct.pack("<II", options.docs_per_payload_block, len(payload_blocks))
-        payload_offsets += _offset_table(offset_of[PAYLOAD], payload_blocks)
+        if chunked:
+            payload_offsets += struct.pack("<I", per_chunk)
+            payload_offsets += _offset_table(offset_of[PAYLOAD_OFFSET_CHUNKS], offset_chunks)
+        else:
+            payload_offsets += _offset_table(offset_of[PAYLOAD], payload_blocks)
 
         flags = _FLAG_HAS_PAYLOAD
         if options.has_freqs:
@@ -721,7 +767,7 @@ class Builder:
                 out += completions
             elif section_id == TERM_BLOCK_OFFSETS:
                 out += _offset_table(offset_of[TERM_BLOCKS], blocks)
-            elif section_id == PAYLOAD_OFFSETS:
+            elif section_id in (PAYLOAD_OFFSETS, PAYLOAD_OFFSET_INDEX):
                 out += payload_offsets
             elif section_id == DOC_LENGTHS:
                 out += doc_lengths
@@ -735,6 +781,8 @@ class Builder:
                 out += b"".join(blocks)
             elif section_id == PAYLOAD:
                 out += b"".join(payload_blocks)
+            elif section_id == PAYLOAD_OFFSET_CHUNKS:
+                out += b"".join(offset_chunks)
             else:
                 out += self._sections[section_id]
 
@@ -781,6 +829,20 @@ class Builder:
             term_id += len(chunk)
             blocks.append(block)
         return blocks
+
+
+def _offset_chunk_records(base, blocks, per_chunk):
+    """The payload offsets in chunks (SPEC.md §5.5.1a): for each run of
+    `per_chunk` blocks, the first one's offset, then every one's length."""
+    records = []
+    cursor = base
+    for start in range(0, len(blocks), per_chunk):
+        record = bytearray(struct.pack("<Q", cursor))
+        for block in blocks[start : start + per_chunk]:
+            _varint(len(block), record)
+            cursor += len(block)
+        records.append(record)
+    return records
 
 
 def _offset_table(base, blocks):

@@ -60,7 +60,12 @@ const (
 	SectionPayloadOffsets   uint16 = 0x0031
 	SectionDocLengths       uint16 = 0x0032
 	SectionDocAttributes    uint16 = 0x0033
-	SectionPositions        uint16 = 0x0060
+	// Where the chunks of payload offsets are, in place of the payload
+	// offsets themselves (SPEC.md §5.5.1a). Resident.
+	SectionPayloadOffsetIndex uint16 = 0x0034
+	// Payload offsets in chunks, each read when a query first needs it.
+	SectionPayloadOffsetChunks uint16 = 0x0035
+	SectionPositions           uint16 = 0x0060
 )
 
 // Section is one entry of the section table.
@@ -219,14 +224,18 @@ type Index struct {
 
 	termBlockOffsets []byte
 	// The term blocks section, as stored, when OpenOptions held it.
-	termBlocks     []byte
-	residentTerms  bool
+	termBlocks    []byte
+	residentTerms bool
+	// The payload offsets section, or in a file that holds them in chunks,
+	// the chunk index (SPEC.md §5.5.1a); the two begin alike.
 	payloadOffsets []byte
-	payloadCodec   byte
-	valuesPerDoc   int
-	scaleExponent  int
-	docsPerBlock   int
-	payloadBlocks  int
+	// The chunks read so far, nil when the payload offsets are resident.
+	offsetChunks  *offsetChunks
+	payloadCodec  byte
+	valuesPerDoc  int
+	scaleExponent int
+	docsPerBlock  int
+	payloadBlocks int
 
 	mu    sync.Mutex
 	stats Stats
@@ -526,11 +535,23 @@ func (ix *Index) open(ctx context.Context) error {
 		}
 	}
 	wanted := []uint16{SectionMeta, SectionTermIndex, SectionTermBlockOffsets}
+	// The payload offsets are resident, or in chunks with only their index
+	// resident: one form or the other, never both (SPEC.md §5.5.1a).
+	offsetsID := SectionPayloadOffsets
 	if ix.Flags&flagHasPayload != 0 {
 		if _, err := ix.section(SectionPayload); err != nil {
 			return err
 		}
-		wanted = append(wanted, SectionPayloadOffsets)
+		if _, chunked := ix.Sections[SectionPayloadOffsetIndex]; chunked {
+			if _, ok := ix.Sections[SectionPayloadOffsets]; ok {
+				return malformed("payload offsets are both resident and in chunks")
+			}
+			if _, ok := ix.Sections[SectionPayloadOffsetChunks]; !ok {
+				return malformed("payload offset chunk index without the chunks")
+			}
+			offsetsID = SectionPayloadOffsetIndex
+		}
+		wanted = append(wanted, offsetsID)
 	}
 	if ix.Flags&flagHasPositions != 0 {
 		if _, err := ix.section(SectionPositions); err != nil {
@@ -677,7 +698,7 @@ func (ix *Index) open(ctx context.Context) error {
 	}
 
 	if ix.Flags&flagHasPayload != 0 {
-		if ix.payloadOffsets, err = resident(SectionPayloadOffsets); err != nil {
+		if ix.payloadOffsets, err = resident(offsetsID); err != nil {
 			return err
 		}
 		header := ix.payloadOffsets
@@ -693,7 +714,11 @@ func (ix *Index) open(ctx context.Context) error {
 		if ix.docsPerBlock == 0 {
 			return malformed("payload blocks hold no documents")
 		}
-		if len(header) < 12+(ix.payloadBlocks+1)*8 {
+		if offsetsID == SectionPayloadOffsetIndex {
+			if ix.offsetChunks, err = ix.newOffsetChunks(header); err != nil {
+				return err
+			}
+		} else if len(header) < 12+(ix.payloadBlocks+1)*8 {
 			return malformed("the payload offsets are fewer than the blocks")
 		}
 	}
@@ -916,11 +941,172 @@ func (ix *Index) termBlockLocation(ordinal int) (uint64, uint64, error) {
 	return ix.offsetPair(ix.termBlockOffsets, 0, ordinal, SectionTermBlocks)
 }
 
+// payloadBlockLocation is where a payload block lies. In a file with chunked
+// offsets, its chunk has to be held already (holdChunks).
 func (ix *Index) payloadBlockLocation(ordinal int) (uint64, uint64, error) {
 	if ordinal >= ix.payloadBlocks {
 		return 0, 0, malformed("a document lies past the last payload block")
 	}
-	return ix.offsetPair(ix.payloadOffsets, 12, ordinal, SectionPayload)
+	chunks := ix.offsetChunks
+	if chunks == nil {
+		return ix.offsetPair(ix.payloadOffsets, 12, ordinal, SectionPayload)
+	}
+	chunks.mu.Lock()
+	starts, ok := chunks.held[ordinal/chunks.perChunk]
+	chunks.mu.Unlock()
+	if !ok {
+		return 0, 0, malformed("the payload offset chunk of block %d is not held", ordinal)
+	}
+	i := ordinal % chunks.perChunk
+	return starts[i], starts[i+1] - starts[i], nil
+}
+
+// offsetChunks is payload offsets held in chunks (SPEC.md §5.5.1a): what the
+// resident chunk index says, and the chunks read so far.
+type offsetChunks struct {
+	perChunk int
+	count    int
+	codec    uint8
+	// The payload section, which every block a chunk places has to lie in
+	// (SPEC.md §8).
+	payloadStart, payloadEnd uint64
+	// Guards held alone, and is never held across a read: queries may run
+	// from several goroutines at once. Two that want the same chunk may both
+	// read it, which costs a read and changes no answer.
+	mu sync.Mutex
+	// For each chunk read, where each of its blocks starts, then where the
+	// last ends. Held for the index's lifetime, so a chunk is read once.
+	held map[int][]uint64
+}
+
+// newOffsetChunks checks the chunk index against the chunks section it
+// places, once, so that a chunk read later lies in it.
+func (ix *Index) newOffsetChunks(index []byte) (*offsetChunks, error) {
+	if len(index) < 16 {
+		return nil, malformed("the payload offset chunk index is too short")
+	}
+	perChunk := uint64(binary.LittleEndian.Uint32(index[12:]))
+	if perChunk == 0 {
+		return nil, malformed("payload offset chunks hold no blocks")
+	}
+	count := (uint64(ix.payloadBlocks) + perChunk - 1) / perChunk
+	if uint64(len(index)) != 16+8*(count+1) {
+		return nil, malformed("the payload offset chunk index does not match the number of chunks")
+	}
+	// The chunks fill their section, so a chunk the index places is in it.
+	section := ix.Sections[SectionPayloadOffsetChunks]
+	at := func(i uint64) uint64 { return binary.LittleEndian.Uint64(index[16+8*i:]) }
+	if at(0) != section.Offset || at(count) != section.Offset+section.Length {
+		return nil, malformed("the payload offset chunks do not fill their section")
+	}
+	payload := ix.Sections[SectionPayload]
+	return &offsetChunks{
+		perChunk:     int(perChunk),
+		count:        int(count),
+		codec:        section.Codec,
+		payloadStart: payload.Offset,
+		payloadEnd:   payload.Offset + payload.Length,
+		held:         map[int][]uint64{},
+	}, nil
+}
+
+// holdChunks reads the chunks of payload offsets that place these blocks and
+// are not held yet, and holds them (SPEC.md §5.5.1a): all of them at once, so
+// that however many there are they cost one round before the blocks (SPEC.md
+// §4). Nothing to do in a file whose offsets are resident.
+func (ix *Index) holdChunks(ctx context.Context, ordinals []int) error {
+	chunks := ix.offsetChunks
+	if chunks == nil {
+		return nil
+	}
+	var wanted []int
+	chunks.mu.Lock()
+	for _, ordinal := range ordinals {
+		if ordinal >= ix.payloadBlocks {
+			chunks.mu.Unlock()
+			return malformed("a document lies past the last payload block")
+		}
+		if _, ok := chunks.held[ordinal/chunks.perChunk]; !ok {
+			wanted = append(wanted, ordinal/chunks.perChunk)
+		}
+	}
+	chunks.mu.Unlock()
+	if len(wanted) == 0 {
+		return nil
+	}
+	// offsetPair checks each chunk lies within the chunks section before it
+	// is read (SPEC.md §5.5.1a).
+	raw, err := ix.blockRuns(ctx, wanted, func(c int) (uint64, uint64, error) {
+		return ix.offsetPair(ix.payloadOffsets, 16, c, SectionPayloadOffsetChunks)
+	})
+	if err != nil {
+		return err
+	}
+	for c, data := range raw {
+		data, err := unit(data, chunks.codec)
+		if err != nil {
+			return err
+		}
+		starts, err := chunks.decode(c, ix.payloadBlocks, data)
+		if err != nil {
+			return err
+		}
+		// The blocks run on from one chunk to the next (SPEC.md §5.5.1a),
+		// which reading neighbouring blocks in one request relies on: checked
+		// against each neighbour held.
+		chunks.mu.Lock()
+		before, hasBefore := chunks.held[c-1]
+		after, hasAfter := chunks.held[c+1]
+		if (hasBefore && before[len(before)-1] != starts[0]) || (hasAfter && after[0] != starts[len(starts)-1]) {
+			chunks.mu.Unlock()
+			return malformed("payload offset chunks are not contiguous")
+		}
+		chunks.held[c] = starts
+		chunks.mu.Unlock()
+	}
+	return nil
+}
+
+// decode is chunk c, of a file of blockCount payload blocks, as where each of
+// its blocks starts, then where the last ends, each checked to lie in the
+// payload section.
+func (chunks *offsetChunks) decode(c, blockCount int, data []byte) ([]uint64, error) {
+	blocks := min(chunks.perChunk, blockCount-c*chunks.perChunk)
+	r := cursor{data: data}
+	first, err := r.take(8)
+	if err != nil {
+		return nil, malformed("a payload offset chunk is too short")
+	}
+	at := binary.LittleEndian.Uint64(first)
+	if at < chunks.payloadStart || at > chunks.payloadEnd {
+		return nil, malformed("a payload block lies outside the payload section")
+	}
+	// Bounded by the chunk's own length: each length takes a byte at least.
+	starts := make([]uint64, 1, min(blocks, len(data))+1)
+	starts[0] = at
+	for range blocks {
+		length, err := r.varint()
+		if err != nil {
+			return nil, err
+		}
+		if length == 0 {
+			return nil, malformed("a payload block is empty")
+		}
+		if length > chunks.payloadEnd-at {
+			return nil, malformed("a payload block lies outside the payload section")
+		}
+		at += length
+		starts = append(starts, at)
+	}
+	if r.remaining() != 0 {
+		return nil, malformed("trailing bytes in a payload offset chunk")
+	}
+	// The first chunk begins the payload and the last ends it; the rest are
+	// checked against their neighbours as they are held.
+	if (c == 0 && starts[0] != chunks.payloadStart) || (c == chunks.count-1 && at != chunks.payloadEnd) {
+		return nil, malformed("payload offset chunks are not contiguous")
+	}
+	return starts, nil
 }
 
 // blockRuns reads blocks of one section by ordinal, a request for each run
@@ -1600,6 +1786,12 @@ func (ix *Index) PayloadSpan(ctx context.Context, docs []int) ([]string, error) 
 			return nil, malformed("there is no document %d", doc)
 		}
 		ordinals[i] = doc / perBlock
+	}
+	// Where every block lies, read at once before any block is: in a file
+	// with chunked offsets that is one round however many chunks (SPEC.md
+	// §4).
+	if err := ix.holdChunks(ctx, ordinals); err != nil {
+		return nil, err
 	}
 	raw, err := ix.blockRuns(ctx, ordinals, ix.payloadBlockLocation)
 	if err != nil {

@@ -183,13 +183,39 @@ fn every_case_returns_the_expected_result_within_the_expected_reads() {
         // Charged on the query alone: what a caller spends afterwards asking
         // for positions is accounted for above, and SPEC.md §4 does not cover
         // it.
-        let bound = 2 * case.query.len() as u32 + case.docs.len() as u32;
+        let bound = 2 * case.query.len() as u32
+            + case.docs.len() as u32
+            + offset_chunks(&load(&case.fixture), &case.docs);
         assert!(
             query_reads <= bound,
             "{}: {query_reads} reads exceeds the bound of {bound}",
             case.name,
         );
     }
+}
+
+/// How many chunks of payload offsets hold the blocks of `docs`, in a file
+/// whose offsets are in chunks; none in one whose offsets are resident. The
+/// `c` of SPEC.md §4, read from the file as the specification lays it out.
+fn offset_chunks(file: &[u8], docs: &[u64]) -> u32 {
+    let header = Header::parse(file).unwrap();
+    let start = header.section_table_offset as usize;
+    let table = &file[start..start + header.section_table_len as usize];
+    let sections = parse_section_table(table, header.section_count).unwrap();
+    let Some(index) = sections
+        .iter()
+        .find(|s| s.id == SectionId::PAYLOAD_OFFSET_INDEX)
+    else {
+        return 0;
+    };
+    let at = |o: u64| {
+        let o = (index.offset + o) as usize;
+        u64::from(u32::from_le_bytes(file[o..o + 4].try_into().unwrap()))
+    };
+    let (per_block, per_chunk) = (at(4), at(12));
+    let chunks: std::collections::BTreeSet<u64> =
+        docs.iter().map(|d| d / per_block / per_chunk).collect();
+    chunks.len() as u32
 }
 
 #[test]
@@ -450,10 +476,16 @@ fn opening_the_file_costs_one_read() {
 /// A file of `docs` documents, one to a payload block, so that its payload
 /// offsets, which are resident, take 8 bytes a document.
 fn one_document_a_block(docs: u64) -> Vec<u8> {
+    one_document_a_block_with(docs, usize::MAX)
+}
+
+/// The same, with its payload offsets in chunks past `above` blocks.
+fn one_document_a_block_with(docs: u64, above: usize) -> Vec<u8> {
     use mokuji::meta::{cbor_map, ContentHash, Generator, Meta, Source, Tokenizer, Value};
     use mokuji::write::{Builder, Options};
     let mut builder = Builder::new(Options {
         docs_per_payload_block: 1,
+        chunk_payload_offsets_above: above,
         // A million blocks deflated one by one would make this the slowest
         // test in the suite, for nothing it asks about.
         compress: false,
@@ -503,6 +535,45 @@ fn a_resident_set_of_megabytes_costs_one_read_more() {
     // however wide, as every reader reads it.
     let reader = CountingReader::new(SliceReader::new(one_document_a_block(1_200_000)));
     block_on(Index::open(&reader)).unwrap();
+    assert_eq!(reader.reads(), 2);
+}
+
+#[test]
+fn offsets_in_chunks_cost_megabytes_nothing_at_open_and_a_read_a_chunk() {
+    // The same 1,200,000 blocks with the writer's default: offsets in chunks
+    // of 16,384 blocks, so what is resident is 616 bytes of chunk index, and
+    // opening is the opening read alone (SPEC.md §5.5.1a).
+    let reader = CountingReader::new(SliceReader::new(one_document_a_block_with(
+        1_200_000,
+        mokuji::write::Options::default().chunk_payload_offsets_above,
+    )));
+    let index = block_on(Index::open_with(
+        &reader,
+        OpenOptions {
+            coalesce: false,
+            ..OpenOptions::default()
+        },
+    ))
+    .unwrap();
+    assert_eq!(reader.reads(), 1);
+
+    // Two documents in one chunk, and one in another: two chunks, three
+    // blocks.
+    reader.reset();
+    let got = block_on(index.payload_span(&[5, 16_000, 900_000])).unwrap();
+    assert_eq!(reader.reads(), 5);
+    let text = |p: &mokuji::read::Payload| match p {
+        mokuji::read::Payload::Opaque(bytes) => String::from_utf8(bytes.clone()).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        got.iter().map(text).collect::<Vec<_>>(),
+        ["5", "16000", "900000"]
+    );
+
+    // Held once read: the same chunks again cost only their blocks.
+    reader.reset();
+    block_on(index.payload_span(&[6, 900_001])).unwrap();
     assert_eq!(reader.reads(), 2);
 }
 

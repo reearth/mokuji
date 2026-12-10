@@ -1,6 +1,7 @@
 //! Reading a Mokuji file (`SPEC.md` §4, §5).
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 use crate::codec::{bitpack, block, varint};
 use crate::format::{
@@ -235,7 +236,10 @@ pub struct Index<R> {
     meta: Vec<u8>,
     term_index: Vec<u8>,
     term_block_offsets: Vec<u8>,
+    /// The payload offsets section, or in a file that holds them in chunks,
+    /// the chunk index (`SPEC.md` §5.5.1a); the two begin alike.
     payload_offsets: Vec<u8>,
+    offset_chunks: Option<OffsetChunks>,
     digest: Option<[u8; 32]>,
     doc_lengths: Option<Vec<u64>>,
     columns: Vec<Column>,
@@ -277,8 +281,24 @@ impl<R: RangeReader> Index<R> {
             SectionId::TERM_INDEX,
             SectionId::TERM_BLOCK_OFFSETS,
         ];
+        let has = |id: SectionId| sections.iter().any(|s| s.id == id);
+        let chunked = has(SectionId::PAYLOAD_OFFSET_INDEX);
         if header.flags.contains(Flags::HAS_PAYLOAD) {
-            required.push(SectionId::PAYLOAD_OFFSETS);
+            if chunked && has(SectionId::PAYLOAD_OFFSETS) {
+                return Err(Error::Malformed {
+                    detail: "payload offsets are both resident and in chunks",
+                });
+            }
+            if chunked && !has(SectionId::PAYLOAD_OFFSET_CHUNKS) {
+                return Err(Error::Malformed {
+                    detail: "payload offset chunk index without the chunks",
+                });
+            }
+            required.push(if chunked {
+                SectionId::PAYLOAD_OFFSET_INDEX
+            } else {
+                SectionId::PAYLOAD_OFFSETS
+            });
         }
         let mut wanted = required
             .iter()
@@ -418,6 +438,20 @@ impl<R: RangeReader> Index<R> {
             SectionCodec::Raw
         };
 
+        let payload_offsets = resident
+            .remove(&SectionId::PAYLOAD_OFFSETS)
+            .or_else(|| resident.remove(&SectionId::PAYLOAD_OFFSET_INDEX))
+            .unwrap_or_default();
+        let offset_chunks = if header.flags.contains(Flags::HAS_PAYLOAD) && chunked {
+            Some(OffsetChunks::new(
+                &payload_offsets,
+                find(&sections, SectionId::PAYLOAD_OFFSET_CHUNKS)?,
+                find(&sections, SectionId::PAYLOAD)?,
+            )?)
+        } else {
+            None
+        };
+
         let term_blocks = if options.resident_dictionary {
             let section = find(&sections, SectionId::TERM_BLOCKS)?;
             let len = u32::try_from(section.length).map_err(|_| Error::Malformed {
@@ -442,9 +476,8 @@ impl<R: RangeReader> Index<R> {
             term_block_offsets: resident
                 .remove(&SectionId::TERM_BLOCK_OFFSETS)
                 .expect("required above"),
-            payload_offsets: resident
-                .remove(&SectionId::PAYLOAD_OFFSETS)
-                .unwrap_or_default(),
+            payload_offsets,
+            offset_chunks,
             digest,
             term_blocks_codec,
             payload_codec,
@@ -1091,8 +1124,9 @@ impl<R: RangeReader> Index<R> {
         }
         // Every block the documents fall in, a request for each run of
         // neighbours, so the order the documents come in costs nothing.
+        self.hold_chunks(&ordinals).await?;
         let raw = self
-            .block_runs(&ordinals, |o| bounds(&self.payload_offsets, 12, o as usize))
+            .block_runs(&ordinals, |o| self.payload_bounds(o))
             .await?;
         let mut blocks = BTreeMap::new();
         for (ordinal, bytes) in raw {
@@ -1128,6 +1162,17 @@ impl<R: RangeReader> Index<R> {
         }
 
         let matched = matched.unwrap_or_default();
+        // Where every result's block lies, read at once before any block is:
+        // in a file with chunked offsets that is one round however many
+        // chunks (SPEC.md §4).
+        if self.offset_chunks.is_some() {
+            let layout = self.payload_layout()?;
+            let ordinals = matched
+                .iter()
+                .map(|&doc| layout.ordinal(doc))
+                .collect::<Result<Vec<_>>>()?;
+            self.hold_chunks(&ordinals).await?;
+        }
         let mut cache = PayloadCache::default();
         let mut out = Vec::with_capacity(matched.len());
         for doc in matched {
@@ -1151,12 +1196,87 @@ impl<R: RangeReader> Index<R> {
         // that order, so documents sharing a block share a read. This is the
         // difference between m and m' in SPEC.md §4.
         if cache.ordinal != Some(ordinal) {
-            let (offset, len) = bounds(&self.payload_offsets, 12, ordinal as usize)?;
+            self.hold_chunks(&[ordinal]).await?;
+            let (offset, len) = self.payload_bounds(ordinal)?;
             let bytes = self.reader.read_range(offset, len).await?;
             cache.block = decode_unit(self.payload_codec, bytes)?;
             cache.ordinal = Some(ordinal);
         }
         layout.entry(&cache.block, doc)
+    }
+
+    /// Where a payload block lies. In a file with chunked offsets, its chunk
+    /// has to be held already ([`Index::hold_chunks`]).
+    fn payload_bounds(&self, ordinal: u64) -> Result<(u64, u32)> {
+        let Some(chunks) = &self.offset_chunks else {
+            return bounds(&self.payload_offsets, 12, ordinal as usize);
+        };
+        let held = chunks.held.lock().expect("never poisoned");
+        let starts = held
+            .get(&(ordinal / chunks.per_chunk))
+            .ok_or(Error::Malformed {
+                detail: "document has no payload block",
+            })?;
+        let i = (ordinal % chunks.per_chunk) as usize;
+        let (start, end) = (starts[i], starts[i + 1]);
+        let len = u32::try_from(end - start).map_err(|_| Error::Malformed {
+            detail: "block is implausibly long",
+        })?;
+        Ok((start, len))
+    }
+
+    /// Reads the chunks of payload offsets that place these blocks and are
+    /// not held yet, and holds them (`SPEC.md` §5.5.1a). Nothing to do in a
+    /// file whose offsets are resident.
+    async fn hold_chunks(&self, ordinals: &[u64]) -> Result<()> {
+        let Some(chunks) = &self.offset_chunks else {
+            return Ok(());
+        };
+        let wanted: Vec<u64> = {
+            let held = chunks.held.lock().expect("never poisoned");
+            ordinals
+                .iter()
+                .map(|o| o / chunks.per_chunk)
+                .filter(|c| !held.contains_key(c))
+                .collect()
+        };
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let raw = self
+            .block_runs(&wanted, |c| {
+                if c >= chunks.count {
+                    return Err(Error::Malformed {
+                        detail: "document has no payload block",
+                    });
+                }
+                let (start, len) = bounds(&self.payload_offsets, 16, c as usize)?;
+                if start < chunks.section.0 || start + u64::from(len) > chunks.section.1 {
+                    return Err(Error::Malformed {
+                        detail: "a payload offset chunk lies outside its section",
+                    });
+                }
+                Ok((start, len))
+            })
+            .await?;
+        for (c, bytes) in raw {
+            let starts = chunks.decode(c, &decode_unit(chunks.codec, bytes)?)?;
+            let mut held = chunks.held.lock().expect("never poisoned");
+            // The blocks run on from one chunk to the next (SPEC.md §5.5.1a),
+            // which reading neighbouring blocks in one request relies on:
+            // checked against each neighbour held.
+            let before = c.checked_sub(1).and_then(|b| held.get(&b));
+            let after = held.get(&(c + 1));
+            if before.is_some_and(|b| b.last() != starts.first())
+                || after.is_some_and(|a| a.first() != starts.last())
+            {
+                return Err(Error::Malformed {
+                    detail: "payload offset chunks are not contiguous",
+                });
+            }
+            held.insert(c, starts);
+        }
+        Ok(())
     }
 
     /// The payload offsets section's header.
@@ -1197,6 +1317,101 @@ impl<R: RangeReader> Index<R> {
             });
         }
         bounds(&self.term_block_offsets, 0, ordinal as usize)
+    }
+}
+
+/// Payload offsets held in chunks (`SPEC.md` §5.5.1a): what the resident
+/// chunk index says, and the chunks read so far.
+#[derive(Debug)]
+struct OffsetChunks {
+    per_chunk: u64,
+    count: u64,
+    block_count: u64,
+    codec: SectionCodec,
+    /// Where the chunks section begins and ends.
+    section: (u64, u64),
+    /// The payload section, which every block a chunk places has to lie in.
+    payload: (u64, u64),
+    /// For each chunk read, where each of its blocks starts, then where the
+    /// last ends.
+    held: Mutex<BTreeMap<u64, Vec<u64>>>,
+}
+
+impl OffsetChunks {
+    fn new(index: &[u8], section: &SectionEntry, payload: &SectionEntry) -> Result<Self> {
+        let malformed = |detail| Error::Malformed { detail };
+        let head = index
+            .get(0..16)
+            .ok_or(malformed("payload offset chunk index is too short"))?;
+        let block_count = u64::from(u32::from_le_bytes(head[8..12].try_into().expect("length")));
+        let per_chunk = u64::from(u32::from_le_bytes(head[12..16].try_into().expect("length")));
+        if per_chunk == 0 {
+            return Err(malformed("payload offset chunks hold no blocks"));
+        }
+        let count = block_count.div_ceil(per_chunk);
+        if index.len() as u64 != 16 + 8 * (count + 1) {
+            return Err(malformed(
+                "payload offset chunk index does not match the number of chunks",
+            ));
+        }
+        // The chunks fill their section, so a chunk the index places is in it.
+        let at = |i: u64| {
+            let start = (16 + 8 * i) as usize;
+            u64::from_le_bytes(index[start..start + 8].try_into().expect("length"))
+        };
+        if at(0) != section.offset || at(count) != section.offset + section.length {
+            return Err(malformed("payload offset chunks do not fill their section"));
+        }
+        Ok(OffsetChunks {
+            per_chunk,
+            count,
+            block_count,
+            codec: section.codec,
+            section: (section.offset, section.offset + section.length),
+            payload: (payload.offset, payload.offset + payload.length),
+            held: Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    /// Decodes chunk `c` to where each of its blocks starts, then where the
+    /// last ends, checking each lies in the payload section.
+    fn decode(&self, c: u64, bytes: &[u8]) -> Result<Vec<u64>> {
+        let malformed = |detail| Error::Malformed { detail };
+        let blocks = self.per_chunk.min(self.block_count - c * self.per_chunk);
+        let first = bytes
+            .get(0..8)
+            .ok_or(malformed("payload offset chunk is too short"))?;
+        let mut cursor = u64::from_le_bytes(first.try_into().expect("length"));
+        if cursor < self.payload.0 {
+            return Err(malformed("payload block lies outside the payload section"));
+        }
+        // Bounded by the chunk's own length: each length takes a byte at least.
+        let mut starts = Vec::with_capacity(blocks.min(bytes.len() as u64) as usize + 1);
+        starts.push(cursor);
+        let mut pos = 8;
+        for _ in 0..blocks {
+            let (len, n) = varint::decode(&bytes[pos.min(bytes.len())..])?;
+            pos += n;
+            if len == 0 {
+                return Err(malformed("payload block is empty"));
+            }
+            cursor = cursor
+                .checked_add(len)
+                .filter(|&end| end <= self.payload.1)
+                .ok_or(malformed("payload block lies outside the payload section"))?;
+            starts.push(cursor);
+        }
+        if pos != bytes.len() {
+            return Err(malformed("trailing bytes in a payload offset chunk"));
+        }
+        // The first chunk begins the payload and the last ends it; the rest
+        // are checked against their neighbours as they are held.
+        if (c == 0 && starts[0] != self.payload.0)
+            || (c == self.count - 1 && cursor != self.payload.1)
+        {
+            return Err(malformed("payload offset chunks are not contiguous"));
+        }
+        Ok(starts)
     }
 }
 

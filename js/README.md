@@ -263,6 +263,14 @@ the other file's `digest` and `fileLength`. Every file is written with a
 digest of its sections (SPEC.md §5.9), computed with `crypto.subtle`. Integers past 2^53,
 in a payload row or a column, are given as bigints.
 
+Payload offsets are resident, 8 bytes a payload block read at every open,
+until there are more than `chunkPayloadOffsetsAbove` blocks (8192 by
+default). Past that the writer holds them in chunks of `blocksPerOffsetChunk`
+blocks (16384 by default) instead, and the reader reads a chunk the first time
+a query needs it and keeps it (SPEC.md §5.5.1a). A file of many small payload
+blocks (a small `docsPerPayloadBlock`) then opens in one read, and a query
+costs at most one round more until the chunks it needs are held.
+
 Stored raw (`compress: false`), a file is the Rust writer's byte for byte,
 and the tests rebuild the conformance fixtures to show it. Compressed, it is
 deflated by the runtime's own `CompressionStream("deflate-raw")`, so the

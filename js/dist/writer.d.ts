@@ -57,6 +57,15 @@ export interface WriteOptions {
     completions?: CompletionOptions | null;
     /** The most bytes a term's postings may take inline in its entry; zero writes every term a run. 8. */
     inlinePostings?: number;
+    /**
+     * Above how many payload blocks the payload offsets are written in chunks
+     * rather than resident (SPEC.md §5.5.1a). Resident offsets cost 8 bytes a
+     * block at every open; chunks cost a read the first time a query reaches
+     * each. 8192, which keeps what is read at open under 64 KB.
+     */
+    chunkPayloadOffsetsAbove?: number;
+    /** Payload blocks per chunk, when the offsets are chunked. 16384. */
+    blocksPerOffsetChunk?: number;
 }
 type Resolved = Required<Omit<WriteOptions, "ints" | "completions">> & {
     ints: {

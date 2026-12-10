@@ -36,9 +36,12 @@ fn options_strategy() -> impl Strategy<Value = Options> {
         // others, which is where an entry's prediction depends on its
         // neighbours.
         prop_oneof![Just(0usize), 1..6usize, Just(64usize)],
+        // Payload offsets resident, or in chunks of one block or more, the
+        // last chunk often shorter (SPEC.md §5.5.1a).
+        prop_oneof![Just(None), (1..4u32).prop_map(Some)],
     )
         .prop_map(
-            |(terms, docs, has_freqs, doc_lengths, compress, inline_postings)| Options {
+            |(terms, docs, has_freqs, doc_lengths, compress, inline_postings, chunks)| Options {
                 terms_per_block: terms,
                 docs_per_payload_block: docs,
                 has_freqs,
@@ -48,6 +51,8 @@ fn options_strategy() -> impl Strategy<Value = Options> {
                 compress,
                 completions: None,
                 inline_postings,
+                chunk_payload_offsets_above: if chunks.is_some() { 0 } else { usize::MAX },
+                blocks_per_offset_chunk: chunks.unwrap_or(1),
             },
         )
 }
@@ -127,6 +132,16 @@ proptest! {
         options in options_strategy(),
         picks in prop::collection::vec(0..VOCABULARY.len(), 1..4),
     ) {
+        // With chunked offsets, a read more for each chunk the results'
+        // blocks are in (SPEC.md §4).
+        let chunks_of = |docs: &[u64]| -> u32 {
+            if options.chunk_payload_offsets_above != 0 {
+                return 0;
+            }
+            let per = u64::from(options.docs_per_payload_block)
+                * u64::from(options.blocks_per_offset_chunk);
+            docs.iter().map(|d| d / per).collect::<std::collections::BTreeSet<_>>().len() as u32
+        };
         let (bytes, expected) = build(&corpus, options);
         let reader = CountingReader::new(SliceReader::new(bytes));
         let index = block_on(Index::open(&reader)).unwrap();
@@ -158,7 +173,7 @@ proptest! {
             prop_assert_eq!(m.payload.bytes().unwrap(), expected_payload.as_bytes());
         }
 
-        let bound = 2 * query.len() as u32 + wanted.len() as u32;
+        let bound = 2 * query.len() as u32 + wanted.len() as u32 + chunks_of(&wanted);
         prop_assert!(
             reader.reads() <= bound,
             "{} reads exceeds the bound of {}",

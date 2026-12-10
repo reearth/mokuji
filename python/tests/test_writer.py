@@ -6,6 +6,7 @@
 # layout down to the last varint.
 
 import random
+import sys
 import unittest
 
 from support import FIXTURES, BytesSource, cases, fixture_bytes
@@ -49,10 +50,17 @@ def invert(texts, tokenizer):
     return sorted(places.items())
 
 
-def build_tiny(meta, compress):
+def build_tiny(meta, compress, **options):
     builder = Builder(
         WriteOptions(
-            terms_per_block=2, docs_per_payload_block=2, positions=True, doc_lengths=True, compress=compress
+            **{
+                "terms_per_block": 2,
+                "docs_per_payload_block": 2,
+                "positions": True,
+                "doc_lengths": True,
+                "compress": compress,
+                **options,
+            }
         )
     )
     rows = corpus("tiny")
@@ -120,6 +128,12 @@ def build_companion(meta, compress):
 
 BUILDS = {
     "tiny": build_tiny,
+    # `tiny` with a document a block and its payload offsets in chunks of
+    # three blocks (SPEC.md §5.5.1a), which this writer writes when told to
+    # chunk past zero blocks.
+    "tiny-chunked": lambda meta, compress: build_tiny(
+        meta, compress, docs_per_payload_block=1, chunk_payload_offsets_above=0, blocks_per_offset_chunk=3
+    ),
     "dict": build_dict,
     "names": lambda meta, compress: build_names("names", meta, compress),
     "names-delta": lambda meta, compress: build_names("names-delta", meta, compress),
@@ -300,6 +314,10 @@ class Order(unittest.TestCase):
             Builder().finish(b"")
         for options in (
             WriteOptions(terms_per_block=0),
+            # Refused when the writer is made, whether or not it would chunk.
+            WriteOptions(blocks_per_offset_chunk=0),
+            WriteOptions(blocks_per_offset_chunk=1 << 32),
+            WriteOptions(chunk_payload_offsets_above=-1),
             WriteOptions(positions=True, has_freqs=False),
             WriteOptions(completions=CompletionOptions(docs_per_entry=1)),
         ):
@@ -316,7 +334,12 @@ class RoundTrip(unittest.TestCase):
         words = ["a", "ab", "abc", "b", "東京", "東京都", "tokyo", "z", "zz", "丸の内"]
         for round_ in range(60):
             texts = [" ".join(rng.choice(words) for _ in range(rng.randint(1, 5))) for _ in range(rng.randint(1, 40))]
+            # Payload offsets resident, or in chunks of one block or more, the
+            # last chunk often shorter (SPEC.md §5.5.1a).
+            chunked = rng.random() < 0.5
             options = WriteOptions(
+                chunk_payload_offsets_above=0 if chunked else sys.maxsize,
+                blocks_per_offset_chunk=rng.randint(1, 3),
                 terms_per_block=rng.randint(1, 4),
                 docs_per_payload_block=rng.randint(1, 5),
                 positions=rng.random() < 0.5,

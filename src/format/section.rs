@@ -34,6 +34,11 @@ impl SectionId {
     pub const DOC_LENGTHS: SectionId = SectionId(0x0032);
     /// Named columns of numbers, one value per document. Optional.
     pub const DOC_ATTRIBUTES: SectionId = SectionId(0x0033);
+    /// Where the chunks of payload offsets are, in place of the payload
+    /// offsets themselves (`SPEC.md` §5.5.1a). Resident.
+    pub const PAYLOAD_OFFSET_INDEX: SectionId = SectionId(0x0034);
+    /// Payload offsets in chunks, each read when a query first needs it.
+    pub const PAYLOAD_OFFSET_CHUNKS: SectionId = SectionId(0x0035);
     /// Where each term occurs within each document. Optional; requires freqs.
     pub const POSITIONS: SectionId = SectionId(0x0060);
 
@@ -59,6 +64,8 @@ impl SectionId {
             Self::PAYLOAD_OFFSETS => "payload_offsets",
             Self::DOC_LENGTHS => "doc_lengths",
             Self::DOC_ATTRIBUTES => "doc_attributes",
+            Self::PAYLOAD_OFFSET_INDEX => "payload_offset_index",
+            Self::PAYLOAD_OFFSET_CHUNKS => "payload_offset_chunks",
             Self::POSITIONS => "positions",
             _ => return None,
         })

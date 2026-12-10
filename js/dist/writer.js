@@ -51,6 +51,8 @@ const SECTION = {
     PAYLOAD_OFFSETS: 0x0031,
     DOC_LENGTHS: 0x0032,
     DOC_ATTRIBUTES: 0x0033,
+    PAYLOAD_OFFSET_INDEX: 0x0034,
+    PAYLOAD_OFFSET_CHUNKS: 0x0035,
     POSITIONS: 0x0060,
 };
 function resolve(options) {
@@ -66,6 +68,8 @@ function resolve(options) {
             ? { minTerms: 0, maxSpan: 0, ...options.completions }
             : null,
         inlinePostings: options.inlinePostings ?? 8,
+        chunkPayloadOffsetsAbove: options.chunkPayloadOffsetsAbove ?? 8192,
+        blocksPerOffsetChunk: options.blocksPerOffsetChunk ?? 16384,
     };
 }
 /**
@@ -341,6 +345,18 @@ export class MokujiBuilder {
         }
         if (o.inlinePostings < 0)
             throw new BuildError("an inline postings bound cannot be negative");
+        // A non-zero u32 in the chunk index, refused whether or not this build
+        // chunks, so that options that would fail on a larger corpus fail on any.
+        if (!(Number.isInteger(o.blocksPerOffsetChunk) && o.blocksPerOffsetChunk <= 0xffffffff)) {
+            throw new BuildError("blocks per offset chunk is a 32-bit count");
+        }
+        if (o.blocksPerOffsetChunk < 1)
+            throw new BuildError("payload offset chunks hold no blocks");
+        // A block count, or Infinity for never.
+        const above = o.chunkPayloadOffsetsAbove;
+        if (!((Number.isInteger(above) && above >= 0) || above === Infinity)) {
+            throw new BuildError("the payload block count to chunk offsets above is a non-negative integer");
+        }
         if (o.ints) {
             const { valuesPerDoc, scaleExponent } = o.ints;
             if (!(valuesPerDoc >= 0 && valuesPerDoc <= 255 && scaleExponent >= -128 && scaleExponent <= 127)) {
@@ -629,10 +645,15 @@ export class MokujiBuilder {
         // that a cold start fetches them in one read; postings and positions go
         // before the term blocks that point into them, so that an offset is known
         // before any block is built.
+        // Resident payload offsets cost 8 bytes a block at every open; past a point
+        // they are held in chunks instead, read as a query needs them (SPEC.md
+        // §5.5.1a).
+        const chunked = payloadBlocks.length > o.chunkPayloadOffsetsAbove;
+        const perChunk = o.blocksPerOffsetChunk;
         const order = [SECTION.META, SECTION.DIGEST, SECTION.TERM_INDEX];
         if (completions)
             order.push(SECTION.COMPLETIONS);
-        order.push(SECTION.TERM_BLOCK_OFFSETS, SECTION.PAYLOAD_OFFSETS);
+        order.push(SECTION.TERM_BLOCK_OFFSETS, chunked ? SECTION.PAYLOAD_OFFSET_INDEX : SECTION.PAYLOAD_OFFSETS);
         if (docLengths)
             order.push(SECTION.DOC_LENGTHS);
         if (attributes)
@@ -641,6 +662,10 @@ export class MokujiBuilder {
         if (o.positions)
             order.push(SECTION.POSITIONS);
         order.push(SECTION.TERM_BLOCKS, SECTION.PAYLOAD);
+        // After the payload, whose offsets they hold, so that those are known
+        // when the chunks are built.
+        if (chunked)
+            order.push(SECTION.PAYLOAD_OFFSET_CHUNKS);
         // Application sections go last, behind everything the format defines.
         order.push(...[...this.sections.keys()].sort((a, b) => a - b));
         const sum = (list) => list.reduce((n, u) => n + u.length, 0);
@@ -648,7 +673,9 @@ export class MokujiBuilder {
         const postingsLen = sum(this.terms.map((t) => t.run));
         const positionsLen = sum(this.terms.map((t) => t.positions));
         const termBlockOffsetsLen = 8 * (chunks.length + 1);
-        const payloadOffsetsLen = 12 + 8 * (payloadBlocks.length + 1);
+        const payloadOffsetsLen = chunked
+            ? 16 + 8 * (Math.ceil(payloadBlocks.length / perChunk) + 1)
+            : 12 + 8 * (payloadBlocks.length + 1);
         const postingsAt = HEADER_LEN + tableLen + meta.length + DIGEST_LEN + termIndex.length + (completions?.length ?? 0) +
             termBlockOffsetsLen + payloadOffsetsLen + (docLengths?.length ?? 0) + (attributes?.length ?? 0);
         const [blocks, termBlocksCodec] = await this.pack(this.termBlocks(chunks, postingsAt, postingsAt + postingsLen));
@@ -658,7 +685,7 @@ export class MokujiBuilder {
             [SECTION.TERM_INDEX, termIndex.length],
             [SECTION.COMPLETIONS, completions?.length ?? 0],
             [SECTION.TERM_BLOCK_OFFSETS, termBlockOffsetsLen],
-            [SECTION.PAYLOAD_OFFSETS, payloadOffsetsLen],
+            [chunked ? SECTION.PAYLOAD_OFFSET_INDEX : SECTION.PAYLOAD_OFFSETS, payloadOffsetsLen],
             [SECTION.DOC_LENGTHS, docLengths?.length ?? 0],
             [SECTION.DOC_ATTRIBUTES, attributes?.length ?? 0],
             [SECTION.POSTINGS, postingsLen],
@@ -669,9 +696,17 @@ export class MokujiBuilder {
         for (const [id, data] of this.sections)
             lengthOf.set(id, data.length);
         const offsetOf = new Map();
+        let offsetChunks = [];
+        let offsetChunksCodec = CODEC_RAW;
         let cursor = HEADER_LEN + tableLen;
         for (const id of order) {
             offsetOf.set(id, cursor);
+            if (id === SECTION.PAYLOAD_OFFSET_CHUNKS) {
+                // The chunks hold absolute offsets, so they are built once the payload
+                // has been placed, and packed as the other block-addressed sections are.
+                [offsetChunks, offsetChunksCodec] = await this.pack(offsetChunkRecords(offsetOf.get(SECTION.PAYLOAD), payloadBlocks, perChunk));
+                lengthOf.set(id, sum(offsetChunks));
+            }
             cursor += lengthOf.get(id);
         }
         // Metadata stays readable without a decompressor, and the offset tables
@@ -681,6 +716,7 @@ export class MokujiBuilder {
             [SECTION.COMPLETIONS, completionsCodec],
             [SECTION.TERM_BLOCKS, termBlocksCodec],
             [SECTION.PAYLOAD, payloadCodec],
+            [SECTION.PAYLOAD_OFFSET_CHUNKS, offsetChunksCodec],
         ]);
         const out = new Out();
         out.push(encoder.encode("MOKUJI\u0000\u0000"));
@@ -724,12 +760,20 @@ export class MokujiBuilder {
                 case SECTION.TERM_BLOCK_OFFSETS:
                     offsetTable(out, offsetOf.get(SECTION.TERM_BLOCKS), blocks);
                     break;
-                case SECTION.PAYLOAD_OFFSETS: {
+                case SECTION.PAYLOAD_OFFSETS:
+                case SECTION.PAYLOAD_OFFSET_INDEX: {
+                    // The chunk index begins as the resident offsets do (SPEC.md §5.5.1a).
                     const ints = o.ints;
                     out.push(Uint8Array.of(ints ? 1 : 0, ints?.valuesPerDoc ?? 0, (ints?.scaleExponent ?? 0) & 0xff, 0));
                     out.u32(o.docsPerPayloadBlock);
                     out.u32(payloadBlocks.length);
-                    offsetTable(out, offsetOf.get(SECTION.PAYLOAD), payloadBlocks);
+                    if (chunked) {
+                        out.u32(perChunk);
+                        offsetTable(out, offsetOf.get(SECTION.PAYLOAD_OFFSET_CHUNKS), offsetChunks);
+                    }
+                    else {
+                        offsetTable(out, offsetOf.get(SECTION.PAYLOAD), payloadBlocks);
+                    }
                     break;
                 }
                 case SECTION.DOC_LENGTHS:
@@ -753,6 +797,10 @@ export class MokujiBuilder {
                 case SECTION.PAYLOAD:
                     for (const b of payloadBlocks)
                         out.push(b);
+                    break;
+                case SECTION.PAYLOAD_OFFSET_CHUNKS:
+                    for (const c of offsetChunks)
+                        out.push(c);
                     break;
                 default:
                     out.push(this.sections.get(id));
@@ -832,6 +880,22 @@ function toI64(value) {
     if (BigInt.asIntN(64, v) !== v)
         throw new BuildError("a value does not fit 64 bits");
     return v;
+}
+/** The payload offsets in chunks (SPEC.md §5.5.1a): for each run of
+ * `perChunk` blocks, the first one's offset, then every one's length. */
+function offsetChunkRecords(base, blocks, perChunk) {
+    const records = [];
+    let cursor = base;
+    for (let start = 0; start < blocks.length; start += perChunk) {
+        const record = new Out();
+        record.u64(cursor);
+        for (const block of blocks.slice(start, start + perChunk)) {
+            record.varint(block.length);
+            cursor += block.length;
+        }
+        records.push(record.done());
+    }
+    return records;
 }
 function offsetTable(out, base, blocks) {
     let cursor = base;

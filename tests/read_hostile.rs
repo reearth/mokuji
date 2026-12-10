@@ -160,3 +160,23 @@ fn survives_a_file_of_nothing() {
     bytes.resize(64, 0);
     exercise(bytes);
 }
+
+#[test]
+fn survives_damage_to_payload_offsets_in_chunks() {
+    // `tiny-chunked` (SPEC.md §5.5.1a): the chunk index is resident and the
+    // chunks are read after opening, so a damaged chunk is met by a query, not
+    // by `open`.
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("conformance/fixtures/tiny-chunked.mokuji");
+    let original = std::fs::read(&path).unwrap();
+    for at in 0..original.len() {
+        for delta in [1u8, 0x80, 0xff] {
+            let mut bytes = original.clone();
+            bytes[at] = bytes[at].wrapping_add(delta);
+            exercise(bytes);
+        }
+    }
+    for len in 0..original.len() {
+        exercise(original[..len].to_vec());
+    }
+}

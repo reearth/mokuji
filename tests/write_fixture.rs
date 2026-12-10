@@ -26,6 +26,7 @@ fn options() -> Options {
         compress: false,
         completions: None,
         inline_postings: 8,
+        ..mokuji::write::Options::default()
     }
 }
 
@@ -65,7 +66,11 @@ fn meta_of(file: &[u8]) -> Vec<u8> {
 }
 
 fn build(meta: &[u8]) -> Vec<u8> {
-    let mut builder = Builder::new(options()).unwrap();
+    build_with(options(), meta)
+}
+
+fn build_with(options: Options, meta: &[u8]) -> Vec<u8> {
+    let mut builder = Builder::new(options).unwrap();
 
     // Postings are pushed in term order, so the caller sorts. The writer owns
     // no sort: a corpus larger than memory is sorted outside it.
@@ -109,6 +114,34 @@ fn reproduces_the_conformance_fixture_byte_for_byte() {
             built[at], expected[at]
         );
     }
+}
+
+fn assert_same(built: &[u8], expected: &[u8]) {
+    assert_eq!(built.len(), expected.len(), "length differs");
+    if let Some(at) = built.iter().zip(expected).position(|(a, b)| a != b) {
+        panic!(
+            "first difference at offset {at}: built {:#04x}, fixture {:#04x}",
+            built[at], expected[at]
+        );
+    }
+}
+
+#[test]
+fn reproduces_the_fixture_with_offsets_in_chunks() {
+    // `tiny` with a document a block and its payload offsets in chunks of
+    // three blocks (SPEC.md §5.5.1a), which this writer writes when told to
+    // chunk past zero blocks.
+    let expected = std::fs::read(conformance("tiny-chunked.mokuji")).expect("fixture");
+    let built = build_with(
+        Options {
+            docs_per_payload_block: 1,
+            chunk_payload_offsets_above: 0,
+            blocks_per_offset_chunk: 3,
+            ..options()
+        },
+        &meta_of(&expected),
+    );
+    assert_same(&built, &expected);
 }
 
 #[test]

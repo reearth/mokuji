@@ -178,6 +178,7 @@ mod dictionary {
             compress,
             completions: None,
             inline_postings: 8,
+            ..Options::default()
         })
         .unwrap();
 
@@ -317,6 +318,7 @@ mod names {
             }),
             // As the fixture builder writes `names`: every run stored.
             inline_postings: 0,
+            ..Options::default()
         })
         .unwrap();
         for payload in &corpus.payloads {

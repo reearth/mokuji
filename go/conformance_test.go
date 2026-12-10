@@ -9,6 +9,7 @@ package mokuji
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -197,7 +198,7 @@ func TestEveryCaseWithinItsReads(t *testing.T) {
 			}
 			// The bound is what the specification promises, and the count
 			// could otherwise be updated to match a regression.
-			if bound := 2*len(c.Query) + len(c.Docs); reads > bound {
+			if bound := 2*len(c.Query) + len(c.Docs) + offsetChunksOf(t, c.Fixture, c.Docs); reads > bound {
 				t.Fatalf("%d reads exceed the bound %d", reads, bound)
 			}
 
@@ -226,6 +227,31 @@ func TestEveryCaseWithinItsReads(t *testing.T) {
 			}
 		})
 	}
+}
+
+// offsetChunksOf is how many chunks of payload offsets hold the blocks of
+// docs, in a file whose offsets are in chunks; none in one whose offsets are
+// resident. The c of SPEC.md §4, read from the file as the specification lays
+// it out rather than through the reader under test.
+func offsetChunksOf(t *testing.T, fixture string, docs []int) int {
+	t.Helper()
+	file := fixtureBytes(t, fixture)
+	le := binary.LittleEndian
+	count, table := int(le.Uint32(file[12:])), le.Uint64(file[32:])
+	for i := range count {
+		entry := file[table+uint64(i)*sectionEntryLen:]
+		if le.Uint16(entry) != SectionPayloadOffsetIndex {
+			continue
+		}
+		index := file[le.Uint64(entry[8:]):]
+		perBlock, perChunk := int(le.Uint32(index[4:])), int(le.Uint32(index[12:]))
+		chunks := map[int]bool{}
+		for _, doc := range docs {
+			chunks[doc/perBlock/perChunk] = true
+		}
+		return len(chunks)
+	}
+	return 0
 }
 
 // The term as a prefix, filtered to the term itself, through the index's

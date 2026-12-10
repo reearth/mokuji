@@ -72,6 +72,18 @@ pub struct Options {
     /// every term in it — so the bound keeps long lists in runs, where only the
     /// query that wants them pays.
     pub inline_postings: usize,
+    /// Above how many payload blocks the payload offsets are written in
+    /// chunks rather than resident (`SPEC.md` §5.5.1a).
+    ///
+    /// Resident offsets cost 8 bytes a block at every open; chunks cost a read
+    /// the first time a query reaches each. The default, 8,192 blocks, keeps
+    /// what is read at open under 64 KB.
+    pub chunk_payload_offsets_above: usize,
+    /// Payload blocks per chunk, when the offsets are chunked.
+    ///
+    /// Measured on Japan's roads, 380,939 one-cell blocks: rounds a route adds
+    /// stop falling at about this size, and bytes read keep growing with it.
+    pub blocks_per_offset_chunk: u32,
 }
 
 /// Which prefixes get an entry in the completions section, and how many
@@ -162,6 +174,8 @@ impl Default for Options {
             compress: true,
             completions: None,
             inline_postings: 8,
+            chunk_payload_offsets_above: 8192,
+            blocks_per_offset_chunk: 16384,
         }
     }
 }
@@ -250,6 +264,13 @@ impl Builder {
         if options.terms_per_block == 0 || options.docs_per_payload_block == 0 {
             return Err(Error::Malformed {
                 detail: "block sizes must be non-zero",
+            });
+        }
+        // Refused whether or not this build chunks, so that options that would
+        // fail on a larger corpus fail on a small one too.
+        if options.blocks_per_offset_chunk == 0 {
+            return Err(Error::Malformed {
+                detail: "payload offset chunks hold no blocks",
             });
         }
         // A positions run says nothing about where one document's positions end
@@ -544,7 +565,29 @@ impl Builder {
         if completions.is_some() {
             order.push(SectionId::COMPLETIONS);
         }
-        order.extend([SectionId::TERM_BLOCK_OFFSETS, SectionId::PAYLOAD_OFFSETS]);
+        // Resident payload offsets cost 8 bytes a block at every open; past a
+        // point they are held in chunks instead, read as a query needs them
+        // (SPEC.md §5.5.1a).
+        let chunked = payload_blocks.len() > self.options.chunk_payload_offsets_above;
+        let per_chunk = self.options.blocks_per_offset_chunk as usize;
+        if chunked && per_chunk == 0 {
+            return Err(Error::Malformed {
+                detail: "payload offset chunks hold no blocks",
+            });
+        }
+        let payload_offsets_len = if chunked {
+            16 + 8 * (payload_blocks.len().div_ceil(per_chunk) as u64 + 1)
+        } else {
+            12 + 8 * (payload_blocks.len() as u64 + 1)
+        };
+        order.extend([
+            SectionId::TERM_BLOCK_OFFSETS,
+            if chunked {
+                SectionId::PAYLOAD_OFFSET_INDEX
+            } else {
+                SectionId::PAYLOAD_OFFSETS
+            },
+        ]);
         if doc_lengths.is_some() {
             order.push(SectionId::DOC_LENGTHS);
         }
@@ -559,6 +602,11 @@ impl Builder {
             order.push(SectionId::POSITIONS);
         }
         order.extend([SectionId::TERM_BLOCKS, SectionId::PAYLOAD]);
+        if chunked {
+            // After the payload, whose offsets they hold, so that those are
+            // known when the chunks are built.
+            order.push(SectionId::PAYLOAD_OFFSET_CHUNKS);
+        }
         // Application sections go last, behind everything the format itself
         // defines, so that attaching one moves nothing a reader looks for. They
         // join `order` before the table is sized, because the table has to
@@ -575,8 +623,7 @@ impl Builder {
             + term_index.len() as u64
             + completions.as_ref().map_or(0, |(c, _)| c.len() as u64)
             + 8 * (term_chunks.len() as u64 + 1)
-            + 12
-            + 8 * (payload_blocks.len() as u64 + 1)
+            + payload_offsets_len
             + doc_lengths.as_ref().map_or(0, |d| d.len() as u64)
             + attributes.as_ref().map_or(0, |a| a.len() as u64);
 
@@ -584,7 +631,8 @@ impl Builder {
         let (blocks, term_blocks_codec) =
             self.pack(self.term_blocks(&term_chunks, postings_at, positions_at))?;
 
-        let mut placed = Vec::new();
+        let mut placed: Vec<(SectionId, u64, u64)> = Vec::new();
+        let mut offset_chunks: Option<(Vec<Vec<u8>>, SectionCodec)> = None;
         let mut cursor = (HEADER_LEN + table_len) as u64;
         for id in order.iter().copied() {
             let length = match id {
@@ -595,7 +643,19 @@ impl Builder {
                     completions.as_ref().expect("present when ordered").0.len() as u64
                 }
                 SectionId::TERM_BLOCK_OFFSETS => 8 * (term_chunks.len() as u64 + 1),
-                SectionId::PAYLOAD_OFFSETS => 12 + 8 * (payload_blocks.len() as u64 + 1),
+                SectionId::PAYLOAD_OFFSETS | SectionId::PAYLOAD_OFFSET_INDEX => payload_offsets_len,
+                SectionId::PAYLOAD_OFFSET_CHUNKS => {
+                    let payload_at = placed
+                        .iter()
+                        .find(|(other, _, _)| *other == SectionId::PAYLOAD)
+                        .expect("the payload is placed before its chunks")
+                        .1;
+                    let packed =
+                        self.pack(offset_chunk_records(payload_at, &payload_blocks, per_chunk))?;
+                    let len = packed.0.iter().map(|c| c.len() as u64).sum();
+                    offset_chunks = Some(packed);
+                    len
+                }
                 SectionId::DOC_LENGTHS => {
                     doc_lengths.as_ref().expect("present when ordered").len() as u64
                 }
@@ -633,7 +693,17 @@ impl Builder {
         let mut payload_offsets = vec![codec as u8, values_per_doc, scale_exponent as u8, 0];
         payload_offsets.extend_from_slice(&self.options.docs_per_payload_block.to_le_bytes());
         payload_offsets.extend_from_slice(&(payload_blocks.len() as u32).to_le_bytes());
-        payload_offsets.extend_from_slice(&offset_table(at(SectionId::PAYLOAD).0, &payload_blocks));
+        match &offset_chunks {
+            Some((chunks, _)) => {
+                payload_offsets.extend_from_slice(&(per_chunk as u32).to_le_bytes());
+                payload_offsets.extend_from_slice(&offset_table(
+                    at(SectionId::PAYLOAD_OFFSET_CHUNKS).0,
+                    chunks,
+                ));
+            }
+            None => payload_offsets
+                .extend_from_slice(&offset_table(at(SectionId::PAYLOAD).0, &payload_blocks)),
+        }
 
         let mut flags = Flags::HAS_PAYLOAD;
         if self.options.has_freqs {
@@ -662,6 +732,9 @@ impl Builder {
             SectionId::COMPLETIONS => completions.as_ref().expect("present when coded").1,
             SectionId::TERM_BLOCKS => term_blocks_codec,
             SectionId::PAYLOAD => payload_codec,
+            SectionId::PAYLOAD_OFFSET_CHUNKS => {
+                offset_chunks.as_ref().expect("present when coded").1
+            }
             // Metadata stays readable without a decompressor, which is worth
             // more than the bytes: it is the provenance record, and tooling
             // that only wants to know where a file came from should not need
@@ -697,7 +770,15 @@ impl Builder {
                     out.extend_from_slice(&completions.as_ref().expect("present when ordered").0)
                 }
                 SectionId::TERM_BLOCK_OFFSETS => out.extend_from_slice(&term_block_offsets),
-                SectionId::PAYLOAD_OFFSETS => out.extend_from_slice(&payload_offsets),
+                SectionId::PAYLOAD_OFFSETS | SectionId::PAYLOAD_OFFSET_INDEX => {
+                    out.extend_from_slice(&payload_offsets)
+                }
+                SectionId::PAYLOAD_OFFSET_CHUNKS => offset_chunks
+                    .as_ref()
+                    .expect("present when ordered")
+                    .0
+                    .iter()
+                    .for_each(|c| out.extend_from_slice(c)),
                 SectionId::DOC_LENGTHS => {
                     out.extend_from_slice(doc_lengths.as_ref().expect("present when ordered"))
                 }
@@ -1024,6 +1105,23 @@ fn completions(terms: &[Term], c: Completions) -> Vec<u8> {
         }
     }
     out
+}
+
+/// The payload offsets in chunks (`SPEC.md` §5.5.1a): for each run of
+/// `per_chunk` blocks, the first one's offset, then every one's length.
+fn offset_chunk_records(base: u64, blocks: &[Vec<u8>], per_chunk: usize) -> Vec<Vec<u8>> {
+    let mut cursor = base;
+    blocks
+        .chunks(per_chunk)
+        .map(|run| {
+            let mut out = cursor.to_le_bytes().to_vec();
+            for block in run {
+                varint::encode(block.len() as u64, &mut out);
+                cursor += block.len() as u64;
+            }
+            out
+        })
+        .collect()
 }
 
 fn offset_table(base: u64, blocks: &[Vec<u8>]) -> Vec<u8> {

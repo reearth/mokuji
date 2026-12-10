@@ -95,6 +95,28 @@ type WriteOptions struct {
 	// The most bytes a term's postings may take written inline in its
 	// dictionary entry (SPEC.md §5.3.4); zero writes every term a run.
 	InlinePostings int
+	// When to hold the payload offsets in chunks rather than resident; nil
+	// for never. A pointer, as Completions is, so that options written out
+	// field by field keep the layout they had before chunks existed, while
+	// DefaultWriteOptions, like the Rust writer, chunks past 8,192 blocks.
+	PayloadOffsetChunks *OffsetChunkOptions
+}
+
+// OffsetChunkOptions says when the payload offsets are held in chunks, read
+// as a query needs them, rather than resident (SPEC.md §5.5.1a), and how
+// large the chunks are.
+//
+// Resident offsets cost 8 bytes a block at every open; chunks cost a read the
+// first time a query reaches each.
+type OffsetChunkOptions struct {
+	// Above how many payload blocks the offsets are chunked; zero chunks them
+	// whatever the count. The default, 8,192 blocks, keeps what is read at
+	// open under 64 KB.
+	Above int
+	// Payload blocks per chunk; non-zero. The default is 16,384: measured on
+	// Japan's roads, 380,939 one-cell blocks, the rounds a route adds stop
+	// falling at about this size, and the bytes read keep growing with it.
+	BlocksPerChunk uint32
 }
 
 // DefaultWriteOptions are the Rust writer's defaults.
@@ -105,6 +127,7 @@ func DefaultWriteOptions() WriteOptions {
 		HasFreqs:            true,
 		Compress:            true,
 		InlinePostings:      8,
+		PayloadOffsetChunks: &OffsetChunkOptions{Above: 8192, BlocksPerChunk: 16384},
 	}
 }
 
@@ -206,6 +229,16 @@ func NewBuilder(options WriteOptions) (*Builder, error) {
 	}
 	if options.InlinePostings < 0 {
 		return nil, buildError("an inline postings bound cannot be negative")
+	}
+	// Checked whether or not this build turns out to chunk, so that options
+	// that would fail on a larger corpus fail on any.
+	if c := options.PayloadOffsetChunks; c != nil {
+		if c.BlocksPerChunk == 0 {
+			return nil, buildError("payload offset chunks hold no blocks")
+		}
+		if c.Above < 0 {
+			return nil, buildError("a payload offset chunk threshold cannot be negative")
+		}
 	}
 	if c := options.Completions; c != nil {
 		if c.DocsPerEntry == 0 {
@@ -652,7 +685,20 @@ func (b *Builder) Finish(meta []byte) ([]byte, error) {
 	if completions != nil {
 		order = append(order, SectionCompletions)
 	}
-	order = append(order, SectionTermBlockOffsets, SectionPayloadOffsets)
+	// Resident payload offsets cost 8 bytes a block at every open; past a
+	// point they are held in chunks instead, read as a query needs them
+	// (SPEC.md §5.5.1a). The chunk index takes the offsets' place.
+	c := b.options.PayloadOffsetChunks
+	chunked := c != nil && len(payloadBlocks) > c.Above
+	payloadOffsetsID := SectionPayloadOffsets
+	payloadOffsetsLen := 12 + 8*uint64(len(payloadBlocks)+1)
+	var perChunk int
+	if chunked {
+		perChunk = int(c.BlocksPerChunk)
+		payloadOffsetsID = SectionPayloadOffsetIndex
+		payloadOffsetsLen = 16 + 8*uint64((len(payloadBlocks)+perChunk-1)/perChunk+1)
+	}
+	order = append(order, SectionTermBlockOffsets, payloadOffsetsID)
 	if docLengths != nil {
 		order = append(order, SectionDocLengths)
 	}
@@ -664,6 +710,11 @@ func (b *Builder) Finish(meta []byte) ([]byte, error) {
 		order = append(order, SectionPositions)
 	}
 	order = append(order, SectionTermBlocks, SectionPayload)
+	if chunked {
+		// After the payload, whose offsets they hold, so that those are known
+		// when the chunks are built.
+		order = append(order, SectionPayloadOffsetChunks)
+	}
 	// Application sections go last, behind everything the format defines.
 	application := make([]uint16, 0, len(b.sections))
 	for id := range b.sections {
@@ -679,7 +730,6 @@ func (b *Builder) Finish(meta []byte) ([]byte, error) {
 		positionsLen += uint64(len(t.positions))
 	}
 	termBlockOffsetsLen := 8 * uint64(len(chunks)+1)
-	payloadOffsetsLen := 12 + 8*uint64(len(payloadBlocks)+1)
 	postingsAt := headerLen + tableLen + uint64(len(meta)) + digestLen + uint64(len(termIndex)) +
 		uint64(len(completions)) + termBlockOffsetsLen + payloadOffsetsLen +
 		uint64(len(docLengths)) + uint64(len(attributes))
@@ -695,7 +745,7 @@ func (b *Builder) Finish(meta []byte) ([]byte, error) {
 		SectionTermIndex:        uint64(len(termIndex)),
 		SectionCompletions:      uint64(len(completions)),
 		SectionTermBlockOffsets: termBlockOffsetsLen,
-		SectionPayloadOffsets:   payloadOffsetsLen,
+		payloadOffsetsID:        payloadOffsetsLen,
 		SectionDocLengths:       uint64(len(docLengths)),
 		SectionDocAttributes:    uint64(len(attributes)),
 		SectionPostings:         postingsLen,
@@ -706,18 +756,30 @@ func (b *Builder) Finish(meta []byte) ([]byte, error) {
 	for id, data := range b.sections {
 		lengthOf[id] = uint64(len(data))
 	}
+	var chunkUnits [][]byte
+	var chunkUnitsCodec uint8
 	offsetOf := map[uint16]uint64{}
 	cursor := headerLen + tableLen
 	for _, id := range order {
 		offsetOf[id] = cursor
+		if id == SectionPayloadOffsetChunks {
+			// Sized only here: a chunk holds the absolute offset of its first
+			// block, and compressed, how long it is depends on that.
+			chunkUnits, chunkUnitsCodec, err = b.pack(offsetChunkRecords(offsetOf[SectionPayload], payloadBlocks, perChunk))
+			if err != nil {
+				return nil, err
+			}
+			lengthOf[id] = sumLen(chunkUnits)
+		}
 		cursor += lengthOf[id]
 	}
 
 	codecOf := map[uint16]uint8{
-		SectionTermIndex:   termIndexCodec,
-		SectionCompletions: completionsCodec,
-		SectionTermBlocks:  termBlocksCodec,
-		SectionPayload:     payloadCodec,
+		SectionTermIndex:           termIndexCodec,
+		SectionCompletions:         completionsCodec,
+		SectionTermBlocks:          termBlocksCodec,
+		SectionPayload:             payloadCodec,
+		SectionPayloadOffsetChunks: chunkUnitsCodec,
 		// Metadata stays readable without a decompressor, and the offset
 		// tables stay raw because their size feeds back into the placement
 		// they describe.
@@ -729,7 +791,12 @@ func (b *Builder) Finish(meta []byte) ([]byte, error) {
 	}
 	payloadOffsets = binary.LittleEndian.AppendUint32(payloadOffsets, b.options.DocsPerPayloadBlock)
 	payloadOffsets = binary.LittleEndian.AppendUint32(payloadOffsets, uint32(len(payloadBlocks)))
-	payloadOffsets = offsetTable(payloadOffsets, offsetOf[SectionPayload], payloadBlocks)
+	if chunked {
+		payloadOffsets = binary.LittleEndian.AppendUint32(payloadOffsets, uint32(perChunk))
+		payloadOffsets = offsetTable(payloadOffsets, offsetOf[SectionPayloadOffsetChunks], chunkUnits)
+	} else {
+		payloadOffsets = offsetTable(payloadOffsets, offsetOf[SectionPayload], payloadBlocks)
+	}
 
 	flags := uint16(flagHasPayload)
 	if b.options.HasFreqs {
@@ -774,7 +841,7 @@ func (b *Builder) Finish(meta []byte) ([]byte, error) {
 			out = append(out, completions...)
 		case SectionTermBlockOffsets:
 			out = offsetTable(out, offsetOf[SectionTermBlocks], blocks)
-		case SectionPayloadOffsets:
+		case SectionPayloadOffsets, SectionPayloadOffsetIndex:
 			out = append(out, payloadOffsets...)
 		case SectionDocLengths:
 			out = append(out, docLengths...)
@@ -795,6 +862,10 @@ func (b *Builder) Finish(meta []byte) ([]byte, error) {
 		case SectionPayload:
 			for _, block := range payloadBlocks {
 				out = append(out, block...)
+			}
+		case SectionPayloadOffsetChunks:
+			for _, chunk := range chunkUnits {
+				out = append(out, chunk...)
 			}
 		default:
 			out = append(out, b.sections[id]...)
@@ -864,6 +935,23 @@ func (b *Builder) termBlocks(chunks [][]builtTerm, postingsBase, positionsBase u
 		blocks = append(blocks, block)
 	}
 	return blocks
+}
+
+// offsetChunkRecords is the payload offsets in chunks (SPEC.md §5.5.1a): for
+// each run of perChunk blocks, the first one's offset, then every one's
+// length.
+func offsetChunkRecords(base uint64, blocks [][]byte, perChunk int) [][]byte {
+	var out [][]byte
+	at := base
+	for start := 0; start < len(blocks); start += perChunk {
+		record := binary.LittleEndian.AppendUint64(nil, at)
+		for _, block := range blocks[start:min(start+perChunk, len(blocks))] {
+			record = putVarint(record, uint64(len(block)))
+			at += uint64(len(block))
+		}
+		out = append(out, record)
+	}
+	return out
 }
 
 func offsetTable(out []byte, base uint64, blocks [][]byte) []byte {

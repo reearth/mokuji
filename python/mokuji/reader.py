@@ -51,6 +51,11 @@ PAYLOAD = 0x0030
 PAYLOAD_OFFSETS = 0x0031
 DOC_LENGTHS = 0x0032
 DOC_ATTRIBUTES = 0x0033
+# The payload offsets in chunks, in place of PAYLOAD_OFFSETS (SPEC.md
+# §5.5.1a): where the chunks are, resident, and the chunks, each read when a
+# query first needs it.
+PAYLOAD_OFFSET_INDEX = 0x0034
+PAYLOAD_OFFSET_CHUNKS = 0x0035
 POSITIONS = 0x0060
 
 CODEC_RAW = 0
@@ -272,6 +277,59 @@ class _Section:
     codec: int
     offset: int
     length: int
+
+
+class _OffsetChunks:
+    """Payload offsets held in chunks (SPEC.md §5.5.1a): what the resident
+    chunk index says, and the chunks read so far."""
+
+    def __init__(self, index, block_count, section, payload):
+        if len(index) < 16:
+            raise MokujiError("payload offset chunk index is too short")
+        (self.per_chunk,) = struct.unpack_from("<I", index, 12)
+        if self.per_chunk == 0:
+            raise MokujiError("payload offset chunks hold no blocks")
+        self.block_count = block_count
+        self.count = -(-block_count // self.per_chunk)
+        if len(index) != 16 + 8 * (self.count + 1):
+            raise MokujiError("payload offset chunk index does not match the number of chunks")
+        # The chunks fill their section, so a chunk the index places is in it.
+        (first,) = struct.unpack_from("<Q", index, 16)
+        (end,) = struct.unpack_from("<Q", index, 16 + 8 * self.count)
+        if first != section.offset or end != section.offset + section.length:
+            raise MokujiError("payload offset chunks do not fill their section")
+        # The payload section, which every block a chunk places has to lie in.
+        self.payload = (payload.offset, payload.offset + payload.length)
+        # For each chunk read, where each of its blocks starts, then where the
+        # last ends.
+        self.held = {}
+
+    def decode(self, c, data):
+        """Chunk `c`, decompressed, as where each of its blocks starts, then
+        where the last ends, each checked to lie in the payload section."""
+        blocks = min(self.per_chunk, self.block_count - c * self.per_chunk)
+        if len(data) < 8:
+            raise MokujiError("payload offset chunk is too short")
+        (at,) = struct.unpack_from("<Q", data, 0)
+        if at < self.payload[0]:
+            raise MokujiError("payload block lies outside the payload section")
+        starts = [at]
+        cursor = _Cursor(data, 8)
+        for _ in range(blocks):
+            length = cursor.varint()
+            if length == 0:
+                raise MokujiError("payload block is empty")
+            at += length
+            if at > self.payload[1]:
+                raise MokujiError("payload block lies outside the payload section")
+            starts.append(at)
+        if cursor.pos != len(data):
+            raise MokujiError("trailing bytes in a payload offset chunk")
+        # The first chunk begins the payload and the last ends it; the rest
+        # are checked against their neighbours as they are held.
+        if (c == 0 and starts[0] != self.payload[0]) or (c == self.count - 1 and at != self.payload[1]):
+            raise MokujiError("payload offset chunks are not contiguous")
+        return starts
 
 
 # --- sources ----------------------------------------------------------------
@@ -774,9 +832,16 @@ class MokujiIndex:
         for section_id in (TERM_BLOCKS, POSTINGS):
             self._section(section_id)
         wanted = [META, TERM_INDEX, TERM_BLOCK_OFFSETS]
+        # Payload offsets are resident, or in chunks with a resident index of
+        # them, never both (SPEC.md §5.5.1a).
+        chunked = PAYLOAD_OFFSET_INDEX in self.sections
         if self.flags & FLAG_HAS_PAYLOAD:
             self._section(PAYLOAD)
-            wanted.append(PAYLOAD_OFFSETS)
+            if chunked and PAYLOAD_OFFSETS in self.sections:
+                raise MokujiError("payload offsets are both resident and in chunks")
+            if chunked and PAYLOAD_OFFSET_CHUNKS not in self.sections:
+                raise MokujiError("payload offset chunk index without the chunks")
+            wanted.append(PAYLOAD_OFFSET_INDEX if chunked else PAYLOAD_OFFSETS)
         if self.flags & FLAG_HAS_POSITIONS:
             self._section(POSITIONS)
         # Both are read in bulk before any payload is, which is what makes them
@@ -873,7 +938,12 @@ class MokujiIndex:
 
         self.term_index = resident(TERM_INDEX)
         self.term_block_offsets = resident(TERM_BLOCK_OFFSETS)
-        self.payload_offsets = resident(PAYLOAD_OFFSETS) if self.flags & FLAG_HAS_PAYLOAD else None
+        # The payload offsets section, or in a file that holds them in chunks,
+        # the chunk index: the two begin alike (SPEC.md §5.5.1a).
+        self.payload_offsets = None
+        self._offset_chunks = None
+        if self.flags & FLAG_HAS_PAYLOAD:
+            self.payload_offsets = resident(PAYLOAD_OFFSET_INDEX if chunked else PAYLOAD_OFFSETS)
 
         # Boundary keys, decoded once. They are what lets a prefix scan know
         # whether the next block can extend the range without fetching it.
@@ -903,7 +973,11 @@ class MokujiIndex:
             self._docs_per_block, self._payload_blocks = struct.unpack_from("<II", header, 4)
             if self._docs_per_block == 0:
                 raise MokujiError("payload blocks hold no documents")
-            if len(header) < 12 + (self._payload_blocks + 1) * 8:
+            if chunked:
+                self._offset_chunks = _OffsetChunks(
+                    header, self._payload_blocks, self._section(PAYLOAD_OFFSET_CHUNKS), self._section(PAYLOAD)
+                )
+            elif len(header) < 12 + (self._payload_blocks + 1) * 8:
                 raise MokujiError("the payload offsets are fewer than the blocks")
 
     def normalize(self, text):
@@ -953,9 +1027,48 @@ class MokujiIndex:
         return self._offset_pair(self.term_block_offsets, 0, ordinal, TERM_BLOCKS)
 
     def _payload_block_location(self, ordinal):
+        """Where a payload block is. In a file with chunked offsets, its chunk
+        has to be held already (`_hold_chunks`)."""
         if ordinal >= self._payload_blocks:
             raise MokujiError("a document lies past the last payload block")
-        return self._offset_pair(self.payload_offsets, 12, ordinal, PAYLOAD)
+        chunks = self._offset_chunks
+        if chunks is None:
+            return self._offset_pair(self.payload_offsets, 12, ordinal, PAYLOAD)
+        c, i = divmod(ordinal, chunks.per_chunk)
+        starts = chunks.held[c]
+        return starts[i], starts[i + 1] - starts[i]
+
+    def _hold_chunks(self, ordinals):
+        """Reads the chunks of payload offsets that place these blocks and are
+        not held yet, and holds them for as long as the index is open (SPEC.md
+        §5.5.1a): a request for each run of neighbouring chunks, as for any
+        block-addressed section. Nothing to do when the offsets are resident."""
+        chunks = self._offset_chunks
+        if chunks is None:
+            return
+        wanted = set()
+        for ordinal in ordinals:
+            # Checked here, before a chunk is looked for: a block past the last
+            # can still fall within the last chunk's span of ordinals.
+            if ordinal >= self._payload_blocks:
+                raise MokujiError("a document lies past the last payload block")
+            c = ordinal // chunks.per_chunk
+            if c not in chunks.held:
+                wanted.add(c)
+        if not wanted:
+            return
+        raw = self._block_runs(wanted, lambda c: self._offset_pair(self.payload_offsets, 16, c, PAYLOAD_OFFSET_CHUNKS))
+        codec = self._section(PAYLOAD_OFFSET_CHUNKS).codec
+        for c, data in raw.items():
+            starts = chunks.decode(c, self._unit(data, codec))
+            # The blocks run on from one chunk to the next (SPEC.md §5.5.1a),
+            # which reading neighbouring blocks in one request relies on:
+            # checked against each neighbour held.
+            before = chunks.held.get(c - 1)
+            after = chunks.held.get(c + 1)
+            if (before is not None and before[-1] != starts[0]) or (after is not None and after[0] != starts[-1]):
+                raise MokujiError("payload offset chunks are not contiguous")
+            chunks.held[c] = starts
 
     def _block_runs(self, ordinals, locate):
         """Blocks of one section by ordinal, a request for each run of neighbours.
@@ -975,9 +1088,15 @@ class MokujiIndex:
         for run in runs:
             start, _ = locate(run[0])
             last_offset, last_length = locate(run[-1])
+            # A run is one range only if its blocks follow one another in the
+            # file; otherwise a slice below would wrap round or come up short.
+            if last_offset + last_length < start:
+                raise MokujiError("blocks are not laid out in order")
             data = self._read_exact(start, last_offset + last_length - start)
             for ordinal in run:
                 offset, length = locate(ordinal)
+                if length < 0 or offset < start or offset + length > start + len(data):
+                    raise MokujiError("blocks are not laid out in order")
                 out[ordinal] = data[offset - start : offset - start + length]
         return out
 
@@ -1308,9 +1427,13 @@ class MokujiIndex:
         if self.payload_offsets is None:
             return ["" for _ in docs]
         per_block = self._docs_per_block
+        ordinals = {doc // per_block for doc in docs}
+        # Where every block lies, read at once before any block is: in a file
+        # with chunked offsets, a read for each chunk not yet held (SPEC.md §4).
+        self._hold_chunks(ordinals)
         # Every block the documents fall in, read once each. Neighbouring
         # blocks are one range of the file and read as one.
-        raw = self._block_runs((doc // per_block for doc in docs), self._payload_block_location)
+        raw = self._block_runs(ordinals, self._payload_block_location)
         codec = self._section(PAYLOAD).codec
         blocks = {ordinal: self._unit(data, codec) for ordinal, data in raw.items()}
 

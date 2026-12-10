@@ -40,6 +40,8 @@ const SECTION = {
   PAYLOAD_OFFSETS: 0x0031,
   DOC_LENGTHS: 0x0032,
   DOC_ATTRIBUTES: 0x0033,
+  PAYLOAD_OFFSET_INDEX: 0x0034,
+  PAYLOAD_OFFSET_CHUNKS: 0x0035,
   POSITIONS: 0x0060,
 } as const;
 
@@ -56,6 +58,8 @@ export const SECTION_PAYLOAD = SECTION.PAYLOAD;
 export const SECTION_PAYLOAD_OFFSETS = SECTION.PAYLOAD_OFFSETS;
 export const SECTION_DOC_LENGTHS = SECTION.DOC_LENGTHS;
 export const SECTION_DOC_ATTRIBUTES = SECTION.DOC_ATTRIBUTES;
+export const SECTION_PAYLOAD_OFFSET_INDEX = SECTION.PAYLOAD_OFFSET_INDEX;
+export const SECTION_PAYLOAD_OFFSET_CHUNKS = SECTION.PAYLOAD_OFFSET_CHUNKS;
 export const SECTION_POSITIONS = SECTION.POSITIONS;
 
 const CODEC_RAW = 0;
@@ -385,6 +389,72 @@ export function decodeCbor(bytes: Uint8Array): CborValue {
   return value;
 }
 
+/**
+ * Payload offsets held in chunks (SPEC.md §5.5.1a): what the resident chunk
+ * index says, and the chunks read so far.
+ */
+class OffsetChunks {
+  readonly perChunk: number;
+  readonly count: number;
+  readonly blockCount: number;
+  readonly codec: number;
+  /** The payload section, which every block a chunk places has to lie in. */
+  private readonly payloadStart: number;
+  private readonly payloadEnd: number;
+  /** For each chunk read, where each of its blocks starts, then where the
+   * last ends. */
+  readonly held = new Map<number, number[]>();
+
+  constructor(index: Uint8Array, section: Section, payload: Section) {
+    if (index.length < 16) throw new MokujiError("payload offset chunk index is too short");
+    const view = new DataView(index.buffer, index.byteOffset, index.length);
+    this.blockCount = view.getUint32(8, true);
+    this.perChunk = view.getUint32(12, true);
+    if (this.perChunk === 0) throw new MokujiError("payload offset chunks hold no blocks");
+    this.count = Math.ceil(this.blockCount / this.perChunk);
+    if (index.length !== 16 + 8 * (this.count + 1)) {
+      throw new MokujiError("payload offset chunk index does not match the number of chunks");
+    }
+    // The chunks fill their section, so a chunk the index places is in it.
+    const at = (i: number) => Number(view.getBigUint64(16 + 8 * i, true));
+    if (at(0) !== section.offset || at(this.count) !== section.offset + section.length) {
+      throw new MokujiError("payload offset chunks do not fill their section");
+    }
+    this.codec = section.codec;
+    this.payloadStart = payload.offset;
+    this.payloadEnd = payload.offset + payload.length;
+  }
+
+  /** Chunk `c`, decompressed, as where each of its blocks starts and then
+   * where the last ends, each checked to lie in the payload section (SPEC.md
+   * §8). */
+  decode(c: number, bytes: Uint8Array): number[] {
+    if (bytes.length < 8) throw new MokujiError("payload offset chunk is too short");
+    let cursor = Number(new DataView(bytes.buffer, bytes.byteOffset, 8).getBigUint64(0, true));
+    if (cursor < this.payloadStart) throw new MokujiError("payload block lies outside the payload section");
+    const blocks = Math.min(this.perChunk, this.blockCount - c * this.perChunk);
+    // Grown as lengths arrive rather than sized by the count: each takes a
+    // byte at least, so a chunk too short for its count runs out first.
+    const starts = [cursor];
+    const lengths = new Cursor(bytes, 8);
+    for (let i = 0; i < blocks; i++) {
+      if (lengths.pos >= bytes.length) throw new MokujiError("payload offset chunk holds too few lengths");
+      const length = lengths.varint();
+      if (length === 0) throw new MokujiError("payload block is empty");
+      cursor += length;
+      if (cursor > this.payloadEnd) throw new MokujiError("payload block lies outside the payload section");
+      starts.push(cursor);
+    }
+    if (lengths.pos !== bytes.length) throw new MokujiError("trailing bytes in a payload offset chunk");
+    // The first chunk begins the payload and the last ends it; the rest are
+    // checked against their neighbours as they are held.
+    if ((c === 0 && starts[0] !== this.payloadStart) || (c === this.count - 1 && cursor !== this.payloadEnd)) {
+      throw new MokujiError("payload offset chunks are not contiguous");
+    }
+    return starts;
+  }
+}
+
 class Cursor {
   constructor(
     public bytes: Uint8Array,
@@ -627,7 +697,12 @@ export class MokujiIndex {
   completions!: Completions | null;
   termIndex!: Uint8Array;
   termBlockOffsets!: Uint8Array;
+  /** The payload offsets section, or in a file that holds them in chunks, the
+   * chunk index (SPEC.md §5.5.1a); the two begin alike. */
   payloadOffsets: Uint8Array | undefined;
+  /** The chunks of payload offsets, in a file that holds them so; null where
+   * they are resident. */
+  private offsetChunks: OffsetChunks | null = null;
   blockCount!: number;
   boundaries!: Uint8Array[];
 
@@ -763,7 +838,19 @@ export class MokujiIndex {
     }
 
     const wanted: number[] = [SECTION.META, SECTION.TERM_INDEX, SECTION.TERM_BLOCK_OFFSETS];
-    if (index.flags & FLAG_HAS_PAYLOAD) wanted.push(SECTION.PAYLOAD_OFFSETS);
+    // Payload offsets are resident, or in chunks with only their index
+    // resident; never both, and never an index without its chunks (SPEC.md
+    // §5.5.1a).
+    const chunked = index.sections.has(SECTION.PAYLOAD_OFFSET_INDEX);
+    if (index.flags & FLAG_HAS_PAYLOAD) {
+      if (chunked && index.sections.has(SECTION.PAYLOAD_OFFSETS)) {
+        throw new MokujiError("payload offsets are both resident and in chunks");
+      }
+      if (chunked && !index.sections.has(SECTION.PAYLOAD_OFFSET_CHUNKS)) {
+        throw new MokujiError("payload offset chunk index without the chunks");
+      }
+      wanted.push(chunked ? SECTION.PAYLOAD_OFFSET_INDEX : SECTION.PAYLOAD_OFFSETS);
+    }
     // Both are read in bulk before any payload is, which is what makes them
     // worth having as sections of their own (SPEC.md §5.7, §5.8). A reader that
     // fetched them per query would pay for the separation twice.
@@ -873,7 +960,14 @@ export class MokujiIndex {
     index.termIndex = await resident(SECTION.TERM_INDEX);
     index.termBlockOffsets = await resident(SECTION.TERM_BLOCK_OFFSETS);
     if (index.flags & FLAG_HAS_PAYLOAD) {
-      index.payloadOffsets = await resident(SECTION.PAYLOAD_OFFSETS);
+      index.payloadOffsets = await resident(chunked ? SECTION.PAYLOAD_OFFSET_INDEX : SECTION.PAYLOAD_OFFSETS);
+      if (chunked) {
+        index.offsetChunks = new OffsetChunks(
+          index.payloadOffsets,
+          index.section(SECTION.PAYLOAD_OFFSET_CHUNKS),
+          index.section(SECTION.PAYLOAD),
+        );
+      }
     }
 
     // Boundary keys, decoded once. They are what lets a prefix scan know
@@ -942,9 +1036,17 @@ export class MokujiIndex {
       runs.map(async (run) => {
         const [start] = locate(run[0]!);
         const [lastOffset, lastLength] = locate(run[run.length - 1]!);
-        const bytes = await this.read(start, lastOffset + lastLength - start);
+        // A run is one range only if its blocks follow one another; a file
+        // that says otherwise is refused rather than sliced at a negative
+        // index (SPEC.md §8).
+        const end = lastOffset + lastLength;
+        if (end < start) throw new MokujiError("blocks are not laid out in order");
+        const bytes = await this.read(start, end - start);
         for (const ordinal of run) {
           const [offset, length] = locate(ordinal);
+          if (offset < start || length < 0 || offset + length > end) {
+            throw new MokujiError("blocks are not laid out in order");
+          }
           out.set(ordinal, bytes.subarray(offset - start, offset - start + length));
         }
       }),
@@ -1272,6 +1374,55 @@ export class MokujiIndex {
     });
   }
 
+  /** Where a payload block lies. In a file with chunked offsets, its chunk has
+   * to be held already (`holdChunks`). */
+  private payloadBounds(ordinal: number): [number, number] {
+    const chunks = this.offsetChunks;
+    if (!chunks) return this.offsetPair(this.payloadOffsets!, 12, ordinal, SECTION.PAYLOAD);
+    const starts = ordinal < chunks.blockCount ? chunks.held.get(Math.floor(ordinal / chunks.perChunk)) : undefined;
+    if (!starts) throw new MokujiError("document has no payload block");
+    const i = ordinal % chunks.perChunk;
+    return [starts[i]!, starts[i + 1]! - starts[i]!];
+  }
+
+  /** Reads the chunks of payload offsets that place these blocks and are not
+   * held yet, and holds them for as long as the index lives (SPEC.md
+   * §5.5.1a). Nothing to do in a file whose offsets are resident. */
+  private async holdChunks(ordinals: Iterable<number>): Promise<void> {
+    const chunks = this.offsetChunks;
+    if (!chunks) return;
+    const wanted: number[] = [];
+    for (const ordinal of ordinals) {
+      // Before anything is read: no chunk places a block past the last.
+      if (ordinal >= chunks.blockCount) throw new MokujiError("document has no payload block");
+      const c = Math.floor(ordinal / chunks.perChunk);
+      if (!chunks.held.has(c)) wanted.push(c);
+    }
+    if (wanted.length === 0) return;
+    // Block-addressed as the term blocks are, so read the same way: a request
+    // for each run of neighbouring chunks, each one unit in the section's codec.
+    const header = this.payloadOffsets!;
+    const raw = await this.blockRuns(wanted, (c) => {
+      if (c >= chunks.count) throw new MokujiError("document has no payload block");
+      return this.offsetPair(header, 16, c, SECTION.PAYLOAD_OFFSET_CHUNKS);
+    });
+    for (const [c, bytes] of raw) {
+      const starts = chunks.decode(c, await this.unit(bytes, chunks.codec));
+      // The blocks run on from one chunk to the next (SPEC.md §5.5.1a), which
+      // reading neighbouring blocks in one request relies on: checked against
+      // each neighbour held.
+      const before = chunks.held.get(c - 1);
+      const after = chunks.held.get(c + 1);
+      if (
+        (before && before[before.length - 1] !== starts[0]) ||
+        (after && after[0] !== starts[starts.length - 1])
+      ) {
+        throw new MokujiError("payload offset chunks are not contiguous");
+      }
+      chunks.held.set(c, starts);
+    }
+  }
+
   /** Payload for documents, as text: opaque bytes decoded, or integers written
    * out against the scale the file declares. */
   async payloadSpan(docs: number[]): Promise<string[]> {
@@ -1288,11 +1439,12 @@ export class MokujiIndex {
     // of each other, so reading them one after another would cost a round
     // trip each for nothing: measured over the network, ten results in eight
     // blocks took 273 ms in sequence against one round trip in parallel.
-    // Neighbouring blocks are one range of the file and read as one.
-    const raw = await this.blockRuns(
-      docs.map((doc) => Math.floor(doc / perBlock)),
-      (i) => this.offsetPair(header, 12, i, SECTION.PAYLOAD),
-    );
+    // Neighbouring blocks are one range of the file and read as one. In a file
+    // with chunked offsets, every chunk placing them is read first, at once:
+    // one round more however many chunks (SPEC.md §4).
+    const ordinals = docs.map((doc) => Math.floor(doc / perBlock));
+    await this.holdChunks(ordinals);
+    const raw = await this.blockRuns(ordinals, (i) => this.payloadBounds(i));
     const blocks = new Map<number, Uint8Array>();
     for (const [ordinal, bytes] of raw) {
       blocks.set(ordinal, await this.unit(bytes, this.section(SECTION.PAYLOAD).codec));

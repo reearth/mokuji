@@ -239,8 +239,9 @@ What that scale taught, beyond this demo:
   neighbouring cells in a block made drives read more, not less.
 - **The payload offsets are the floor.** They are 8 bytes a block, read
   whole at opening: about 3 MB for the drive file's 380,863 cells, before
-  any route. Coarser cells where the data is sparse are the workaround here. A
-  reader that fetched the offsets in chunks would make it unnecessary.
+  any route. Coarser cells where the data is sparse are the workaround here.
+  The format now lets a file hold the offsets in chunks instead, read as a
+  route reaches them (SPEC.md §5.5.1a); this demo's files predate it.
 - **Document IDs carry the graph.** Every edge names the document of its far
   end, so the dictionary is never in the loop. That is why `payload_span` by
   ID is the whole read path.
