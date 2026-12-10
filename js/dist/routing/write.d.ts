@@ -28,6 +28,16 @@ export interface GraphInput {
     cost: CostUnit;
     /** The bits of a key that number a vertex within its cell: 20 unless given. */
     localBits?: number;
+    /** Coarse cells where few vertices are: for each level, a geohash length
+     * from 1 to its precision (the same, for none), and the most vertices of
+     * a level a coarse cell holds. A level's vertices in a cell of its coarse
+     * length are in that one cell where they number `most` or fewer, so that
+     * a sparse place is a few documents and not many. A hierarchy over the
+     * file cannot be written. */
+    coarse?: {
+        precisions: number[];
+        most: number;
+    };
     /** The rest of the metadata. The tokenizer is `identity` and the profile
      * graph-cells, whatever this says. */
     metadata: Omit<Metadata, "tokenizerId" | "profile">;
@@ -42,6 +52,8 @@ export declare function layout(input: GraphInput): {
     members: Map<string, number[]>;
     terms: string[];
     docOf: Map<string, number>;
+    docAt: (lon: number, lat: number, level: number) => number | undefined;
+    cellOf: (v: number, level: number) => string;
     placeAt: Map<string, number>;
     key: (level: number, v: number) => number;
     unit: number;
@@ -49,6 +61,7 @@ export declare function layout(input: GraphInput): {
     vertexWidth: number;
     edgeWidth: number;
     vertexExtra: number[][];
+    coarsePrecisions: number[];
 };
 /** The file, with `cost-per-km` the most the edges allow (PROFILES.md): every
  * edge costs at least its ends' distance times it. Left out when an edge

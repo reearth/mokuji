@@ -132,6 +132,10 @@ export interface RouteEdge {
     /** Its cost as the network has it, not as rules or a hierarchy over
      * weights weighed it. */
     cost: number;
+    /** Where its numbers start in its cell's `e` (as Step's `index`), for an
+     * edge the network was searched by; -1 for one a hierarchy's was unpacked
+     * into. */
+    index: number;
     /** Its numbers past the profile's: in `e` for an edge the network was
      * searched by, in `o` for one a hierarchy's was unpacked into. */
     extra: number[];
@@ -160,6 +164,12 @@ export interface RouteOptions {
     prefetch?: boolean | number[];
     /** The application's rules: see Rules. */
     rules?: Rules<any>;
+    /** The only cells the search may enter, by document, such as those
+     * `cellsAlong` gives for a corridor: a step to a vertex in any other is
+     * not taken, nor are cells outside them read ahead. The cells the ends
+     * snap in are to be among them, at the levels they snap at. Not for a
+     * search through a hierarchy. */
+    within?: ReadonlySet<number> | readonly number[];
     /** The vertices an end may be snapped to: any unless given. */
     snapTo?: (vertex: Vertex) => boolean;
 }
@@ -179,6 +189,12 @@ export interface Route {
     edges?: RouteEdge[];
     /** How far each end is, in metres, from the vertex it was snapped to. */
     snapped?: [number, number];
+    /** The keys (or a hierarchy's names) of the vertices the ends were
+     * snapped to, found or not, once they were. */
+    ends?: [number, number];
+    /** The states the search stepped from: with no rules, its vertices (in a
+     * hierarchy, its vertices and names). */
+    expanded?: number;
     /** Cells read for this graph so far. */
     cellsRead: number;
     /** Rounds of payload reads for this graph so far. */
@@ -196,6 +212,11 @@ export declare class RoutingGraph {
     readonly cells: Map<number, Cell>;
     /** The cells' documents by term, as looked up. */
     private readonly termDocs;
+    /** The documents that are coarse cells (`coarse-precisions`), of those looked up. */
+    private readonly coarse;
+    /** The cells being read, by document: a search that needs one waits for
+     * that read, rather than reading it again. @internal */
+    readonly reading: Map<number, Promise<void>>;
     /** Rounds of payload reads so far. */
     rounds: number;
     /** Opens a graph-cells file. The dictionary is held, so that looking up the
@@ -209,10 +230,24 @@ export declare class RoutingGraph {
     /** The point of a vertex in a cell already read. */
     point(key: number): LonLat;
     /** The documents of the cells of a level around a point (3 × 3), those the
-     * file has. */
+     * file has: where few vertices are, the coarse cells that hold them. */
     cellsAround([lon, lat]: LonLat, level: number): Promise<number[]>;
+    /** The documents of a level's cells named by these geohashes of its
+     * precision, each in the file as itself or in the coarse cell that holds
+     * it. */
+    private cellsOf;
+    /** The documents of the cells within `buffer` metres of a line, at the
+     * levels asked (every level unless given), as a search kept to a corridor
+     * along it takes them (`within`): each cell of a level's precision whose
+     * centre is within the buffer and half the cell's diagonal of a segment,
+     * so a few more than lie within it, and the coarse cells that hold them.
+     * A segment longer than four buffers takes a quarter of its length
+     * instead. A segment is the shorter way round the antimeridian. */
+    cellsAlong(line: LonLat[], buffer: number, levels?: number[]): Promise<number[]>;
+    private cellsAlongAt;
     /** Reads the cells not yet read among `docs`, and those among `extra`
-     * with them, in one round. */
+     * with them, in one round. A cell another search is reading is waited
+     * for, not read again. */
     load(docs: number[], extra?: number[]): Promise<void>;
     private parse;
     /** A vertex's keys, its own then those of the same place at the levels
@@ -222,7 +257,11 @@ export declare class RoutingGraph {
     /** A vertex of a cell read, for the application's rules. @internal */
     vertex(key: number): Vertex;
     /** The vertex of the cells read among `docs` nearest a point, and how far
-     * it is; with `to`, the nearest of those it takes. */
+     * it is; with `to`, the nearest of those it takes. `docs` are as
+     * `cellsAround` gives them for the point: a coarse cell's vertices are
+     * taken only in the 3 × 3 cells of its level's precision around the point,
+     * so that an end snaps no further than it would were every cell of that
+     * precision, and a cell is known to be coarse by that lookup. */
     nearest(p: LonLat, docs: number[], to?: (vertex: Vertex) => boolean): {
         key: number;
         m: number;

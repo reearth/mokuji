@@ -154,6 +154,7 @@ Read by the routing engine, `mokuji/routing` in TypeScript.
 | Key | Type | Required | Meaning |
 |---|---|---|---|
 | `precisions` | array of uint | yes | The geohash length of each level's cells, each 1 to 12; one to ten levels |
+| `coarse-precisions` | array of uint | no | The geohash length of each level's coarse cells, one for each of `precisions`, each 1 to that level's precision; a level's own precision where it has none. Without it, no level has any |
 | `level-starts` | array of uint | yes | Each level's first document, one for each of `precisions`: 0 first, never decreasing |
 | `local-bits` | uint | yes | The bits of a vertex key that number a vertex within its cell, 1 to 32 |
 | `vertex-width` | uint | yes | Numbers a vertex takes in `n`, at least 2 |
@@ -163,7 +164,9 @@ Read by the routing engine, `mokuji/routing` in TypeScript.
 
 A reader ignores a parameter it does not know, and does not search a file
 whose parameters it cannot use: one missing or out of range, `level-starts`
-not as long as `precisions`, or a `cost` it does not know. It treats a
+not as long as `precisions`, `coarse-precisions` not as long as
+`precisions` or one past its level's precision, or a `cost` it does not
+know. It treats a
 `cost-per-km` that is not a uint as not given.
 
 **Levels.** The network is split into levels, each edge into exactly one: level
@@ -172,8 +175,18 @@ level after it the roads below the one before. A level is cut into cells of
 its precision; the geohash is the one `geohash-cover` defines. A vertex
 belongs to each level that has one of its edges, and has a cell at each.
 
+**Coarse cells.** Where a level has few vertices, a cell of its coarse
+precision may hold them instead: every vertex of the level in that coarse
+cell, and then no cell of the level's precision inside it is a document. A
+countryside of a few paths is then a few documents rather than many, and
+opening the file reads fewer offsets. Which coarse cells a writer makes is
+its own choice; a coarse cell's `r` holds the cells all along its sides,
+which a reader reading ahead reads in one round. The cell of the level's precision that holds a point is the
+document of that cell, or else of the coarse cell holding it, or none.
+
 **Terms.** A cell's term is its level, as one decimal digit, then its geohash:
-`0xn7`, `1xn76u`, `2xn76ur`. The documents are the cells, in the order of
+`0xn7`, `1xn76u`, `2xn76ur`; a coarse cell's is its level and its own
+geohash, shorter. The documents are the cells, in the order of
 their terms, so that each level is a run starting at its `level-starts`. The
 tokenizer leaves a term as it is (`identity`, `space-split`). Each payload
 block holds one document, so that reading a cell reads that cell and nothing
@@ -197,8 +210,10 @@ document ID), without the dictionary.
 - `u`: the same vertices at the other levels, two numbers each: a place in
   `n` and the vertex's key at another level. Moving between a vertex's levels
   costs nothing.
-- `r`: the documents of the cells around it at its level, up to eight, for a
-  reader to read ahead.
+- `r`: the documents of the cells around it at its level, for a reader to
+  read ahead: those holding the cells of the level's precision next to it
+  all round, eight for a cell of that precision and more along a coarse
+  cell's sides.
 
 Each is a flat array of integers; `e`, `u` and `r` may be empty. The numbers past
 the first ones in a vertex or an edge, and the object's other keys, are the
@@ -340,6 +355,35 @@ records `index=ivf-pq`, `clusters`, `code-bytes` and `align` in `attrs`.
 
 Open: where the cluster boundaries are (the demo keeps their sizes beside the
 centroids), the layout of the application section, and the distance.
+
+### `cell-terms`
+
+Things near a point, found by completing a prefix: each document is a place
+or a point of interest, and its terms are the geohash cell it is in, at one
+or more precisions, alone or before its names (`<cell>:<name>`). A cell's
+documents are numbered by a coarser cell, then by rank, highest first, so a
+cell's postings, and the completions of `<cell>:<what was typed>`, come best
+first. A reader completes the cells around a point (3 × 3, or the 2 × 2 on
+the point's side of its cell), merges by rank and distance, and has the
+nearest best-ranked things for a few range reads, with no spatial index.
+Written down from Re:Earth Whereabouts' near files:
+`near.mokuji`, the populated places nearest a point, whose only term is a
+place's cell of 5 characters, numbered by its cell of 4; and
+`JP.near.mokuji`, a country's points of interest near a point as a name is
+typed, whose terms are a name keyed by the cell at 5 and 6 characters
+(`xn76f:セブン-イレブン 渋谷店`). The files record `near_precisions`,
+`near_separator` and `near_numbered_by` in `attrs`, and the manifest lists
+where a file has documents as cells of 3 characters (`cover`), so that a
+reader skips a file a point is far from without opening it. `demo/reverse`
+makes cells terms in the same way.
+
+Open: the parameters, as names and CBOR types (the precisions, the
+separator, the precision the documents are numbered by); whether the cells
+a file covers belong in its metadata, where a reader reads them on opening,
+or beside the file as Whereabouts keeps them; how a term's name is
+normalized after the cell, which the tokenizer does today; and the reader's
+query, the cells looked up and how rank and distance are merged, which the
+profile would fix and every library would then read alike.
 
 ### `grid-tiles`
 

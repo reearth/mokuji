@@ -341,7 +341,7 @@ const file = await writeGraph({
 
 const graph = await RoutingGraph.open("https://example.com/roads.mokuji");
 const route = await graph.route([139.70, 35.65], [139.73, 35.68]);
-// { found: true, cost, keys, line: [[lon, lat], …], snapped: [m, m], cellsRead, rounds }
+// { found: true, cost, keys, line: [[lon, lat], …], edges, snapped: [m, m], ends, expanded, cellsRead, rounds }
 ```
 
 Level 0 holds the roads a long route keeps to; each level after it the roads
@@ -350,14 +350,21 @@ least cost a kilometre any edge has, rounded down and a hair below, so that
 every edge still costs at least that by another reader's arithmetic. It is
 left out when that comes to 0, as when an edge between two points costs
 nothing. `vertexExtra` and an edge's `extra` add the application's own
-integers after the profile's, which the search ignores.
+integers after the profile's, which the search ignores. `coarse:
+{ precisions: [5], most: 2000 }` puts a level's vertices in one cell of the
+coarser length wherever there are `most` or fewer of them in it, so that a
+countryside of few paths is a few documents rather than many; a hierarchy
+over such a file is neither written nor searched yet.
 
 Each end is snapped to the nearest vertex in the cells around it, at every
 level unless `snapLevels` says which. The search is A* with `cost-per-km` as
 its bound, or Dijkstra without it, and reads a cell by document ID when an
 edge first reaches it. With those, in the same read, come the cells around
 the cell the search is stepping from (`prefetch: false` to read only what the
-edges reach). Cells read stay read, for the next route.
+edges reach). Cells read stay read, for the next route, and a cell that one
+search is reading is waited for by another that needs it, not read twice. An
+end snaps in a coarse cell only to vertices in the cells of its level's
+precision around it, as it would were there no coarse cells.
 
 By default every level is followed everywhere, and the route is the cheapest
 there is. `radius[level]` gives how far, in metres, from either end (the
@@ -367,6 +374,17 @@ everywhere, whatever `radius[0]` says. `[Infinity, 10000, 3000]` keeps a long
 drive to main roads between the streets at its ends, and reads far fewer
 cells, at the price of a route that may cost a little more. `maxCells` gives
 up after that many cells.
+
+`within` keeps a search to the cells it lists, by document: a step into any
+other is not taken, and no other is read ahead. `graph.cellsAlong(line,
+metres)` gives the cells of a corridor along a line at every level (or at
+the levels given third), those whose centres lie within the metres and half
+a cell's diagonal of it; a segment longer than four times the metres takes
+a quarter of its length instead, so a straight 20 km stretch is 5 km wide
+either side. A long walk can then be searched along a drive found first,
+with the corridor read in one round (`graph.load(docs)`) rather than a round
+each time the search reaches a cell. The cells the ends snap in are to be
+among them (`graph.cellsAround(point, level)`, at each level they snap at).
 
 A file of another profile, or whose parameters the engine cannot use, is
 refused with a `RoutingError` when the graph is made; a cell not in the
@@ -441,7 +459,8 @@ vertices and steps a search gives are read, not copied: their arrays are made
 when read, so a spread or `JSON.stringify` of one leaves them out. A route gives the network's edges
 it took, `edges`, each with its ends' `points` and its numbers past the
 profile's, which `writeGraph` and `writeHierarchy` write from an edge's
-`extra`. A rule that knows a vertex by one key and meets it by another asks
+`extra`, and where its numbers start in its cell's `e`, `index`, for an
+application that keeps more of an edge in a file of its own. A rule that knows a vertex by one key and meets it by another asks
 `graph.keysOf(key)` for its keys at every level, where its cell is read.
 
 Over a hierarchy, a step may be a shortcut, and a rule sees only its ends:

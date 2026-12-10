@@ -5,6 +5,9 @@ export declare class KeyMap {
     private keys;
     private values;
     private used;
+    private mask;
+    /** 32 less the bits of a slot: a slot is the hash's top bits, the best mixed. */
+    private shift;
     constructor(capacity?: number);
     private slot;
     /** The value of `key`, or -1. */
@@ -57,8 +60,11 @@ export declare class StateHeap {
     private g;
     private s;
     push(f: number, g: number, s: number): void;
-    /** The least entry's cost and state, removed: [g, s]. */
-    pop(): [number, number];
+    /** The cost of the entry `pop` last removed. */
+    popped: number;
+    /** The least entry's state, removed; its cost is `popped` then. No pair
+     * is made for it: a search pops hundreds of thousands. */
+    pop(): number;
 }
 /** Lists of numbers by place, 0 to `count` − 1, in two typed arrays: where
  * each place's list starts, and the lists end to end. A cell's edges by the

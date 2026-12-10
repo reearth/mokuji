@@ -1,5 +1,5 @@
 // Writes a graph-cells file (PROFILES.md) from vertices and edges.
-import { cellsAround, geohash } from "../query.js";
+import { geohash } from "../query.js";
 import { MokujiBuilder, encodeMetadata, writeParams } from "../writer.js";
 import { PROFILE, RoutingError, metres } from "./profile.js";
 const isInt = (x) => typeof x === "number" && Number.isSafeInteger(x);
@@ -17,6 +17,13 @@ export function layout(input) {
     }
     if (!isInt(localBits) || localBits < 1 || localBits > 32)
         refuse("localBits is 1 to 32");
+    const coarsePrecisions = input.coarse?.precisions ?? precisions;
+    const most = input.coarse?.most ?? 0;
+    if (coarsePrecisions.length !== precisions.length || !coarsePrecisions.every((c, level) => isInt(c) && c >= 1 && c <= precisions[level])) {
+        refuse("coarse precisions are one for each level, each 1 to its precision");
+    }
+    if (!isInt(most) || most < 0)
+        refuse(`coarse.most is a count: ${most}`);
     if (cost !== "ds" && cost !== "dm")
         refuse(`cost is ds or dm: ${cost}`);
     // A file with no term cannot be written (mokuji builds none).
@@ -54,7 +61,20 @@ export function layout(input) {
         levelsOf[e.from].add(e.level);
         levelsOf[e.to].add(e.level);
     }
-    const cellOf = (v, level) => `${level}${geohash(at(v)[1], at(v)[0], precisions[level])}`;
+    // A level's vertices in each coarse cell, counted where it has coarse cells.
+    const coarseTerm = (v, level) => `${level}${geohash(at(v)[1], at(v)[0], coarsePrecisions[level])}`;
+    const inCoarse = new Map();
+    points.forEach((_, v) => {
+        for (const level of levelsOf[v]) {
+            if (coarsePrecisions[level] !== precisions[level])
+                inCoarse.set(coarseTerm(v, level), (inCoarse.get(coarseTerm(v, level)) ?? 0) + 1);
+        }
+    });
+    const cellOf = (v, level) => {
+        if (coarsePrecisions[level] !== precisions[level] && inCoarse.get(coarseTerm(v, level)) <= most)
+            return coarseTerm(v, level);
+        return `${level}${geohash(at(v)[1], at(v)[0], precisions[level])}`;
+    };
     const members = new Map();
     points.forEach((_, v) => {
         for (const level of [...levelsOf[v]].sort((x, y) => x - y)) {
@@ -76,15 +96,48 @@ export function layout(input) {
     const key = (level, v) => docOf.get(cellOf(v, level)) * unit + placeAt.get(`${level}:${v}`);
     if ((terms.length - 1) * unit + unit - 1 >= 2 ** 53)
         refuse("keys pass 2^53; fewer local bits would do");
-    return { written, at, levelsOf, members, terms, docOf, placeAt, key, unit, localBits, vertexWidth, edgeWidth, vertexExtra };
+    // The document holding a point's cell of a level's precision, if any: its
+    // own, or the coarse cell's.
+    const docAt = (lon, lat, level) => docOf.get(`${level}${geohash(lat, lon, precisions[level])}`) ?? docOf.get(`${level}${geohash(lat, lon, coarsePrecisions[level])}`);
+    return { written, at, levelsOf, members, terms, docOf, docAt, cellOf, placeAt, key, unit, localBits, vertexWidth, edgeWidth, vertexExtra, coarsePrecisions };
+}
+/** A geohash cell's size in degrees, [longitude, latitude]. */
+function sizeOf(precision) {
+    const lonBits = Math.ceil((precision * 5) / 2);
+    return [360 / 2 ** lonBits, 180 / 2 ** (precision * 5 - lonBits)];
+}
+/** A geohash cell's bounds, [west, south, east, north]. */
+function boundsOf(cell) {
+    let x0 = -180, x1 = 180, y0 = -90, y1 = 90, even = true;
+    for (const ch of cell) {
+        const bits = "0123456789bcdefghjkmnpqrstuvwxyz".indexOf(ch);
+        for (let b = 4; b >= 0; b--) {
+            const on = (bits >> b) & 1;
+            if (even) {
+                const mid = (x0 + x1) / 2;
+                if (on)
+                    x0 = mid;
+                else
+                    x1 = mid;
+            }
+            else {
+                const mid = (y0 + y1) / 2;
+                if (on)
+                    y0 = mid;
+                else
+                    y1 = mid;
+            }
+            even = !even;
+        }
+    }
+    return [x0, y0, x1, y1];
 }
 /** The file, with `cost-per-km` the most the edges allow (PROFILES.md): every
  * edge costs at least its ends' distance times it. Left out when an edge
  * between two points costs nothing. Edges keep their order within a cell. */
 export async function writeGraph(input) {
     const { edges, precisions, cost } = input;
-    const { written, at, levelsOf, members, terms, docOf, placeAt, key, localBits, vertexWidth, edgeWidth, vertexExtra } = layout(input);
-    const cellOf = (v, level) => `${level}${geohash(at(v)[1], at(v)[0], precisions[level])}`;
+    const { written, at, levelsOf, members, terms, docAt, cellOf, placeAt, key, localBits, vertexWidth, edgeWidth, vertexExtra, coarsePrecisions } = layout(input);
     // The edges leaving each cell's vertices, at the cell's level.
     const leaving = new Map();
     for (const e of edges) {
@@ -115,13 +168,30 @@ export async function writeGraph(input) {
         const e = [];
         for (const x of leaving.get(t) ?? [])
             e.push(placeAt.get(`${level}:${x.from}`), key(level, x.to), x.cost, ...(x.extra ?? []));
-        const [lon, lat] = at(vs[0]);
-        const r = cellsAround(lat, lon, precisions[level])
-            .slice(1)
-            .flatMap((g) => {
-            const doc = docOf.get(`${level}${g}`);
-            return doc === undefined ? [] : [doc];
-        });
+        // The cells around it: of its level's precision, those holding the
+        // cells next to it all round (for a coarse cell, all along its sides).
+        const [x0, y0, x1, y1] = boundsOf(t.slice(1));
+        const [sizeLon, sizeLat] = sizeOf(precisions[level]);
+        const nx = Math.round((x1 - x0) / sizeLon), ny = Math.round((y1 - y0) / sizeLat);
+        const around = new Set();
+        const ring = (i, j) => {
+            const y = y0 + (j + 0.5) * sizeLat;
+            if (y < -90 || y > 90)
+                return;
+            const doc = docAt(((((x0 + (i + 0.5) * sizeLon + 180) % 360) + 360) % 360) - 180, y, level);
+            if (doc !== undefined && doc !== d)
+                around.add(doc);
+        };
+        // Round the sides only, not across the inside.
+        for (let i = -1; i <= nx; i++) {
+            ring(i, -1);
+            ring(i, ny);
+        }
+        for (let j = 0; j < ny; j++) {
+            ring(-1, j);
+            ring(nx, j);
+        }
+        const r = [...around].sort((a, b) => a - b);
         const id = builder.addDocument(JSON.stringify({ n, e, u, r }));
         if (id !== d)
             throw new Error(`document ${id} written as ${d}`);
@@ -133,6 +203,7 @@ export async function writeGraph(input) {
     });
     const params = {
         precisions,
+        ...(coarsePrecisions.some((c, level) => c !== precisions[level]) ? { "coarse-precisions": coarsePrecisions } : {}),
         "level-starts": levelStarts,
         "local-bits": localBits,
         "vertex-width": vertexWidth,

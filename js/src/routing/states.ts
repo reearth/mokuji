@@ -12,23 +12,30 @@ export class KeyMap {
   private keys: Float64Array;
   private values: Int32Array;
   private used = 0;
+  private mask: number;
+  /** 32 less the bits of a slot: a slot is the hash's top bits, the best mixed. */
+  private shift: number;
 
   constructor(capacity = 1024) {
     let n = 16;
     while (n < capacity * 2) n *= 2;
     this.keys = new Float64Array(n).fill(-1);
     this.values = new Int32Array(n);
+    this.mask = n - 1;
+    this.shift = 32 - Math.log2(n);
   }
 
   private slot(key: number): number {
-    const mask = this.keys.length - 1;
-    // The low and high 32 bits mixed, so that keys of one cell spread out.
-    let h = (key % 4294967296) ^ Math.floor(key / 4294967296);
-    h = Math.imul(h ^ (h >>> 16), 0x45d9f3b);
-    h = Math.imul(h ^ (h >>> 16), 0x45d9f3b);
-    let i = (h ^ (h >>> 16)) & mask;
-    while (this.keys[i] !== -1 && this.keys[i] !== key) i = (i + 1) & mask;
-    return i;
+    const keys = this.keys, mask = this.mask;
+    // The low 32 bits and the rest (`>>> 0` and `| 0` are integer
+    // operations, cheaper than % and Math.floor on a double), mixed by
+    // Fibonacci hashing, so that keys of one cell spread out.
+    let i = Math.imul((key >>> 0) ^ Math.imul((key / 4294967296) | 0, 0x85ebca6b), 0x9e3779b1) >>> this.shift;
+    for (;;) {
+      const k = keys[i];
+      if (k === key || k === -1) return i;
+      i = (i + 1) & mask;
+    }
   }
 
   /** The value of `key`, or -1. */
@@ -55,6 +62,8 @@ export class KeyMap {
     const values = this.values;
     this.keys = new Float64Array(keys.length * 2).fill(-1);
     this.values = new Int32Array(keys.length * 2);
+    this.mask = keys.length * 2 - 1;
+    this.shift--;
     for (let i = 0; i < keys.length; i++) {
       if (keys[i] === -1) continue;
       const j = this.slot(keys[i]!);
@@ -186,9 +195,14 @@ export class StateHeap {
     this.s[i] = s;
   }
 
-  /** The least entry's cost and state, removed: [g, s]. */
-  pop(): [number, number] {
-    const top: [number, number] = [this.g[0]!, this.s[0]!];
+  /** The cost of the entry `pop` last removed. */
+  popped = 0;
+
+  /** The least entry's state, removed; its cost is `popped` then. No pair
+   * is made for it: a search pops hundreds of thousands. */
+  pop(): number {
+    const top = this.s[0]!;
+    this.popped = this.g[0]!;
     const n = --this.size;
     if (n > 0) {
       const f = this.f[n]!;

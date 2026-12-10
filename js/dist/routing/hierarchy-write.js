@@ -75,6 +75,8 @@ export async function writeHierarchy(input, network, options = {}) {
         refuse("precision is 1 to 12");
     if (options.core !== undefined && !(Number.isInteger(options.core) && options.core >= 0))
         refuse(`core is a count of vertices: ${options.core}`);
+    if (input.coarse && input.coarse.precisions.some((c, level) => c !== input.precisions[level]))
+        refuse("a hierarchy over a network with coarse cells is not supported");
     const { at, levelsOf, key } = layout(input);
     // The file given has to be the one this input writes, cell for cell: its
     // keys, points and costs are the ones the hierarchy is built over. Its

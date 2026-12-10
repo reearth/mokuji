@@ -99,6 +99,11 @@ export class RoutingHierarchy {
             throw new RoutingError("the hierarchy is not bound to this network's file");
         if (this.params.levels > graph.params.precisions.length)
             throw new RoutingError("the hierarchy is over more levels than the network has");
+        // Not yet: the hierarchy finds the network's cells by its levels'
+        // precisions alone, and its writer lays no coarse cells out.
+        if (graph.params.coarsePrecisions.some((c, level) => c !== graph.params.precisions[level])) {
+            throw new RoutingError("a hierarchy over a network with coarse cells is not supported");
+        }
         if (this.params.unpackStart > index.numDocs)
             throw new RoutingError("the hierarchy's unpack-start is past its last document");
         this.index = index;
@@ -272,6 +277,8 @@ export class RoutingHierarchy {
     async route(from, to, options = {}) {
         const graph = this.graph;
         const { radius = [], maxCells = Infinity, prefetch = true } = options;
+        if (options.within !== undefined)
+            throw new RangeError("within is for a search of the network, not through a hierarchy");
         const L = this.params.levels;
         const levels = graph.params.precisions.length;
         // The hierarchy follows its levels everywhere, as a search does with no
@@ -465,7 +472,6 @@ export class RoutingHierarchy {
             }
             count++;
         };
-        const better = [];
         // A state is a key or a name, or with rules that and the application's
         // state, by an id: the key or name itself without rules.
         const rules = options.rules;
@@ -487,10 +493,12 @@ export class RoutingHierarchy {
         const heap = new StateHeap();
         heap.push(bound(pointOf(start)), 0, first);
         let found = -1;
+        let expanded = 0;
         let reason = "not connected";
         const ew = this.params.edgeWidth;
         while (heap.size) {
-            const [g, s] = heap.pop();
+            const s = heap.pop();
+            const g = heap.popped;
             if (g > states.best[s])
                 continue;
             const state = states.key[s];
@@ -498,6 +506,7 @@ export class RoutingHierarchy {
                 found = s;
                 break;
             }
+            expanded++;
             const p = pointOf(state);
             count = 0;
             if (upper(state)) {
@@ -548,7 +557,8 @@ export class RoutingHierarchy {
             }
             // Each move as a state, past the application's rules.
             let from;
-            better.length = 0;
+            // A move taken is one given a state (`ns`); the others keep -1.
+            let taken = 0;
             for (let x = 0; x < count; x++) {
                 const m = pool[x];
                 let cost = m.cost;
@@ -583,13 +593,16 @@ export class RoutingHierarchy {
                 }
                 m.cost = cost;
                 m.ns = ns;
-                better.push(m);
+                taken++;
             }
-            if (!better.length)
+            if (!taken)
                 continue;
             const hDocs = [];
             const baseDocs = [];
-            for (const m of better) {
+            for (let x = 0; x < count; x++) {
+                const m = pool[x];
+                if (m.ns < 0)
+                    continue;
                 if (upper(m.next)) {
                     if (m.doc >= 0 && !where.has(m.next))
                         where.set(m.next, m.doc);
@@ -606,7 +619,10 @@ export class RoutingHierarchy {
                 reason = `gave up after ${maxCells} cells`;
                 break;
             }
-            for (const m of better) {
+            for (let x = 0; x < count; x++) {
+                const m = pool[x];
+                if (m.ns < 0)
+                    continue;
                 const ng = g + m.cost;
                 if (ng >= states.best[m.ns])
                     continue;
@@ -627,7 +643,7 @@ export class RoutingHierarchy {
             }
         }
         if (found < 0)
-            return { found: false, reason, snapped: [a.m, b.m], ...tally() };
+            return { found: false, reason, snapped: [a.m, b.m], ends: [a.key, b.key], expanded, ...tally() };
         // The path, its hierarchy edges told as the network's, a round a depth.
         const steps = [];
         for (let x = found; x >= 0; x = states.prev[x]) {
@@ -638,7 +654,7 @@ export class RoutingHierarchy {
                 const c = graph.cells.get(d);
                 const j = states.prevIndex[x];
                 const fromKey = d * unit + c.e[j];
-                edge = { from: fromKey, to: key, level: c.level, points: [graph.point(fromKey), graph.point(key)], cost: c.e[j + 2], extra: numbersOf(c.e, j + 3, j + graph.params.edgeWidth) };
+                edge = { from: fromKey, to: key, level: c.level, points: [graph.point(fromKey), graph.point(key)], cost: c.e[j + 2], index: j, extra: numbersOf(c.e, j + 3, j + graph.params.edgeWidth) };
             }
             const taken = states.takenUnpack[x] >= 0 ? { id: states.takenId[x], unpack: states.takenUnpack[x] } : undefined;
             steps.push({ state: key, ...(taken ? { taken } : {}), ...(edge ? { edge } : {}) });
@@ -688,12 +704,12 @@ export class RoutingHierarchy {
             }
             for (const x of ps) {
                 // Its start is where the route got to: the end of the step before.
-                edges.push({ from: x.from, to: x.to, level: x.level, points: [line[line.length - 1], x.point], cost: x.cost, extra: x.extra });
+                edges.push({ from: x.from, to: x.to, level: x.level, points: [line[line.length - 1], x.point], cost: x.cost, index: -1, extra: x.extra });
                 if (keys[keys.length - 1] !== x.from)
                     keys.push(x.from);
                 visit(x.to, x.point);
             }
         });
-        return { found: true, cost: states.best[found], keys, line, edges, snapped: [a.m, b.m], ...tally() };
+        return { found: true, cost: states.best[found], keys, line, edges, snapped: [a.m, b.m], ends: [a.key, b.key], expanded, ...tally() };
     }
 }

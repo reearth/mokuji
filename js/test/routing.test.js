@@ -772,7 +772,12 @@ test("the search's typed-array maps, states, queue and lists hold what a Map, ob
   const fs = Array.from({ length: 3000 }, (_, i) => (i * 7919) % 3001);
   fs.forEach((f, i) => heap.push(f, f * 2, i));
   const popped = [];
-  while (heap.size) popped.push(heap.pop()[0] / 2);
+  while (heap.size) {
+    const s = heap.pop();
+    // The cost is the one pushed with the state.
+    assert.equal(heap.popped, fs[s] * 2);
+    popped.push(heap.popped / 2);
+  }
   assert.deepEqual(popped, [...fs].sort((x, y) => x - y));
   // Lists in the order their pairs come, empty where a place has none.
   const pairs = [[2, 10], [0, 11], [2, 12], [3, 13]];
@@ -832,4 +837,100 @@ test("hierarchies over one file may share its core, read once, and route as one 
   const key = (await graph.route(points[at(1, 1)], points[at(2, 2)])).keys[0];
   assert.equal(graph.keysOf(key)[0], key);
   assert.equal((await open(file)).keysOf(key), null);
+});
+
+/** A dense grid and, to its east, a sparse one joined to it: one level, by
+ * the metre, so that the sparse grid's cells are coarse. */
+function denseAndSparse() {
+  const points = [];
+  const edges = [];
+  const road = (a, b) => {
+    const dm = Math.ceil(metres(points[a], points[b]) * 10);
+    edges.push({ from: a, to: b, cost: dm, level: 0, extra: [a % 7] }, { from: b, to: a, cost: dm, level: 0, extra: [b % 7] });
+  };
+  const at = (base, size, x, y) => base + y * size + x;
+  for (let y = 0; y < 12; y++) for (let x = 0; x < 12; x++) points.push([139.7 + x * 0.003, 35.65 + y * 0.003]);
+  const sparse = points.length;
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) points.push([139.76 + x * 0.011, 35.65 + y * 0.011]);
+  for (let y = 0; y < 12; y++) for (let x = 0; x < 12; x++) {
+    if (x + 1 < 12) road(at(0, 12, x, y), at(0, 12, x + 1, y));
+    if (y + 1 < 12) road(at(0, 12, x, y), at(0, 12, x, y + 1));
+  }
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+    if (x + 1 < 8) road(at(sparse, 8, x, y), at(sparse, 8, x + 1, y));
+    if (y + 1 < 8) road(at(sparse, 8, x, y), at(sparse, 8, x, y + 1));
+  }
+  road(at(0, 12, 11, 3), at(sparse, 8, 0, 0));
+  return { points, edges, dense: (x, y) => at(0, 12, x, y), sparse: (x, y) => at(sparse, 8, x, y) };
+}
+
+test("coarse cells hold a sparse place's vertices, and a route over them costs the cheapest path's", async () => {
+  const { points, edges, dense, sparse } = denseAndSparse();
+  const input = { points, edges, precisions: [6], cost: "dm", metadata: SOURCE, coarse: { precisions: [5], most: 40 } };
+  const file = await writeGraph(input);
+  const graph = await open(file);
+  assert.deepEqual(graph.params.coarsePrecisions, [5]);
+  assert.equal(graph.params.costPerKm >= 9999, true);
+  const plain = await open(await writeGraph({ ...input, coarse: undefined }));
+  assert.ok(graph.index.numDocs < plain.index.numDocs, `${graph.index.numDocs} documents, ${plain.index.numDocs} without coarse cells`);
+  for (const [a, b] of [
+    [dense(0, 0), sparse(7, 7)],
+    [sparse(1, 6), sparse(6, 1)],
+    [sparse(7, 0), dense(2, 10)],
+  ]) {
+    const route = await graph.route(points[a], points[b]);
+    assert.equal(route.found, true);
+    assert.equal(route.cost, cheapest(points, edges, a, b));
+    assert.equal(route.cost, (await plain.route(points[a], points[b])).cost);
+    // Each edge's numbers where `index` says, in its cell.
+    for (const e of route.edges) {
+      const cell = graph.cells.get(Math.floor(e.from / graph.unit));
+      assert.equal(cell.e[e.index + 1], e.to);
+      assert.equal(cell.e[e.index + 2], e.cost);
+    }
+  }
+  // An end snaps no further than it would without coarse cells: a point
+  // between the sparse grid's vertices, nearer none in its own cells, is
+  // not snapped to a vertex further off in the coarse cell.
+  const p = [139.76 + 0.0055, 35.65 + 0.0055];
+  const q = points[sparse(5, 5)];
+  const [withCoarse, without] = [await graph.route(p, q), await plain.route(p, q)];
+  assert.equal(withCoarse.found, without.found);
+  if (without.found) assert.deepEqual(withCoarse.snapped, without.snapped);
+  else assert.equal(withCoarse.reason, without.reason);
+  // A hierarchy is not written, nor searched, over coarse cells.
+  await assert.rejects(writeHierarchy(input, file, { levels: 1, core: 8 }), RoutingError);
+});
+
+test("a search kept within the cells along a line, and cells read once by searches at once", async () => {
+  const { points, edges, dense, sparse } = denseAndSparse();
+  const file = await writeGraph({ points, edges, precisions: [6], cost: "dm", metadata: SOURCE, coarse: { precisions: [5], most: 40 } });
+  const a = dense(0, 3), b = sparse(7, 0);
+  const free = await (await open(file)).route(points[a], points[b]);
+  const graph = await open(file);
+  const corridor = await graph.cellsAlong(free.line, 500);
+  const along = await graph.route(points[a], points[b], { within: corridor });
+  assert.equal(along.found, true);
+  assert.equal(along.cost, free.cost);
+  for (const k of along.keys) assert.ok(corridor.includes(Math.floor(k / graph.unit)));
+  // A corridor that leaves out the cells between the ends finds no route.
+  const ends = [...new Set([...(await graph.cellsAround(points[a], 0)), ...(await graph.cellsAround(points[b], 0))])];
+  const cut = await graph.route(points[a], points[b], { within: ends });
+  assert.equal(cut.found, false);
+  await assert.rejects(graph.route(points[a], points[b], { within: [graph.index.numDocs] }), RangeError);
+  await assert.rejects(graph.cellsAlong(free.line, -1), RangeError);
+  // Near a pole, and across the antimeridian, a corridor is still a corridor:
+  // once round at most, and the shorter way.
+  assert.deepEqual(await graph.cellsAlong([[0, 89.9999], [10, 90]], 100), []);
+  assert.deepEqual(await graph.cellsAlong([[179.99, 35.65], [-179.99, 35.65]], 100), []);
+  await assert.rejects(graph.cellsAlong(free.line, 100, [1]), RangeError);
+  // A one-shot array or set alike.
+  assert.equal((await graph.route(points[a], points[b], { within: new Set(corridor) })).cost, free.cost);
+  // Two searches at once read each cell once.
+  const fresh = await open(file);
+  const [x, y] = await Promise.all([fresh.route(points[a], points[b]), fresh.route(points[a], points[b])]);
+  assert.equal(x.cost, y.cost);
+  const once = await open(file);
+  await once.route(points[a], points[b]);
+  assert.equal(fresh.index.stats.bytes, once.index.stats.bytes);
 });

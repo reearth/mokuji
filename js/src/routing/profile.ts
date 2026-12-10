@@ -16,6 +16,9 @@ export type CostUnit = "ds" | "dm";
 export interface GraphParams {
   /** The geohash length of each level's cells. */
   precisions: number[];
+  /** The geohash length of each level's coarse cells, where few vertices
+   * are: its precision where the level has none. */
+  coarsePrecisions: number[];
   /** Each level's first document. */
   levelStarts: number[];
   /** The bits of a key that number a vertex within its cell. */
@@ -65,6 +68,10 @@ export function paramsOf(index: MokujiIndex): GraphParams {
   ) {
     refuse("level-starts");
   }
+  const coarse = p["coarse-precisions"] ?? precisions;
+  if (!uints(coarse) || coarse.length !== (precisions as number[]).length || coarse.some((x, i) => x < 1 || x > (precisions as number[])[i]!)) {
+    refuse("coarse-precisions");
+  }
   const localBits = p["local-bits"];
   if (!uint(localBits) || localBits < 1 || localBits > 32) refuse("local-bits");
   const vertexWidth = p["vertex-width"];
@@ -77,6 +84,7 @@ export function paramsOf(index: MokujiIndex): GraphParams {
   const costPerKm = p["cost-per-km"];
   return {
     precisions: precisions as number[],
+    coarsePrecisions: coarse as number[],
     levelStarts: levelStarts as number[],
     localBits: localBits as number,
     vertexWidth: vertexWidth as number,

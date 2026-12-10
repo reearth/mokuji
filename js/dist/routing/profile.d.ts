@@ -9,6 +9,9 @@ export type CostUnit = "ds" | "dm";
 export interface GraphParams {
     /** The geohash length of each level's cells. */
     precisions: number[];
+    /** The geohash length of each level's coarse cells, where few vertices
+     * are: its precision where the level has none. */
+    coarsePrecisions: number[];
     /** Each level's first document. */
     levelStarts: number[];
     /** The bits of a key that number a vertex within its cell. */

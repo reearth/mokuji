@@ -2,7 +2,7 @@
 // up the cells around them, every other cell read by document ID as an edge
 // reaches it, so that a route reads the part of the network it spreads over.
 import { MokujiIndex } from "../mokuji.js";
-import { cellsAround } from "../query.js";
+import { cellsAround, geohash } from "../query.js";
 import { RoutingError, metres, metresBetween, paramsOf, within } from "./profile.js";
 import { Lists, StateHeap, States, TermDocs, numbersOf } from "./states.js";
 /** A Vertex of a cell read, whose arrays (`keys`, `numbers`, `point`) are
@@ -93,6 +93,11 @@ export class RoutingGraph {
     cells = new Map();
     /** The cells' documents by term, as looked up. */
     termDocs;
+    /** The documents that are coarse cells (`coarse-precisions`), of those looked up. */
+    coarse = new Set();
+    /** The cells being read, by document: a search that needs one waits for
+     * that read, rather than reading it again. @internal */
+    reading = new Map();
     /** Rounds of payload reads so far. */
     rounds = 0;
     /** Opens a graph-cells file. The dictionary is held, so that looking up the
@@ -123,23 +128,119 @@ export class RoutingGraph {
         return [cell.n[i] / 1e6, cell.n[i + 1] / 1e6];
     }
     /** The documents of the cells of a level around a point (3 × 3), those the
-     * file has. */
+     * file has: where few vertices are, the coarse cells that hold them. */
     async cellsAround([lon, lat], level) {
-        return this.termDocs.of(cellsAround(lat, lon, this.params.precisions[level]).map((g) => `${level}${g}`));
+        return this.cellsOf(cellsAround(lat, lon, this.params.precisions[level]), level);
+    }
+    /** The documents of a level's cells named by these geohashes of its
+     * precision, each in the file as itself or in the coarse cell that holds
+     * it. */
+    async cellsOf(cells, level) {
+        const fine = this.termDocs.of(cells.map((g) => `${level}${g}`));
+        const c = this.params.coarsePrecisions[level];
+        if (c === this.params.precisions[level])
+            return fine;
+        const coarse = await this.termDocs.of([...new Set(cells.map((g) => `${level}${g.slice(0, c)}`))]);
+        for (const d of coarse)
+            this.coarse.add(d);
+        return [...new Set([...(await fine), ...coarse])];
+    }
+    /** The documents of the cells within `buffer` metres of a line, at the
+     * levels asked (every level unless given), as a search kept to a corridor
+     * along it takes them (`within`): each cell of a level's precision whose
+     * centre is within the buffer and half the cell's diagonal of a segment,
+     * so a few more than lie within it, and the coarse cells that hold them.
+     * A segment longer than four buffers takes a quarter of its length
+     * instead. A segment is the shorter way round the antimeridian. */
+    async cellsAlong(line, buffer, levels) {
+        if (!(buffer >= 0) || !Number.isFinite(buffer))
+            throw new RangeError(`buffer is metres, finite and not negative: ${buffer}`);
+        const all = levels ?? this.params.precisions.map((_, level) => level);
+        for (const level of all) {
+            if (!Number.isInteger(level) || level < 0 || level >= this.params.precisions.length)
+                throw new RangeError(`no level ${level} in the file`);
+        }
+        for (const p of line)
+            if (!(Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90))
+                throw new RangeError(`not a point on the earth: ${p}`);
+        const docs = await Promise.all(all.map((level) => this.cellsAlongAt(line, buffer, level)));
+        return [...new Set(docs.flat())];
+    }
+    async cellsAlongAt(line, buffer, level) {
+        const precision = this.params.precisions[level];
+        const lonBits = Math.ceil((precision * 5) / 2);
+        const sizeLon = 360 / 2 ** lonBits, sizeLat = 180 / 2 ** (precision * 5 - lonBits);
+        const cols = 2 ** lonBits;
+        const seen = new Set();
+        const cells = [];
+        const RAD = Math.PI / 180;
+        for (let i = 0; i < line.length; i++) {
+            const a = line[i], next = line[i + 1] ?? a;
+            // The shorter way round: across the antimeridian, b's longitude past ±180.
+            const b = [next[0] - a[0] > 180 ? next[0] - 360 : next[0] - a[0] < -180 ? next[0] + 360 : next[0], next[1]];
+            // Metres a degree here, on a plane about the segment.
+            const mx = 111320 * Math.cos(a[1] * RAD), my = 110574;
+            const dx = (b[0] - a[0]) * mx, dy = (b[1] - a[1]) * my, len2 = dx * dx + dy * dy;
+            const half = Math.hypot(sizeLon * mx, sizeLat * my) / 2;
+            const reach = Math.max(buffer, Math.sqrt(len2) / 4) + half;
+            let x0 = Math.floor((Math.min(a[0], b[0]) - reach / mx + 180) / sizeLon), x1 = Math.floor((Math.max(a[0], b[0]) + reach / mx + 180) / sizeLon);
+            // Near a pole a metre is many degrees of longitude: no more than once round.
+            if (!(x1 - x0 < cols))
+                [x0, x1] = [0, cols - 1];
+            const y0 = Math.max(0, Math.floor((Math.min(a[1], b[1]) - reach / my + 90) / sizeLat)), y1 = Math.min(2 ** (precision * 5 - lonBits) - 1, Math.floor((Math.max(a[1], b[1]) + reach / my + 90) / sizeLat));
+            for (let x = x0; x <= x1; x++) {
+                for (let y = y0; y <= y1; y++) {
+                    const id = y * cols + (((x % cols) + cols) % cols);
+                    if (seen.has(id))
+                        continue;
+                    const cx = (x + 0.5) * sizeLon - 180, cy = (y + 0.5) * sizeLat - 90;
+                    const px = (cx - a[0]) * mx, py = (cy - a[1]) * my;
+                    const t = len2 ? Math.max(0, Math.min(1, (px * dx + py * dy) / len2)) : 0;
+                    if (Math.hypot(px - t * dx, py - t * dy) > reach)
+                        continue;
+                    seen.add(id);
+                    // Round the antimeridian, the cell of the same place.
+                    cells.push(geohash(cy, ((((cx + 180) % 360) + 360) % 360) - 180, precision));
+                }
+            }
+        }
+        return this.cellsOf(cells, level);
     }
     /** Reads the cells not yet read among `docs`, and those among `extra`
-     * with them, in one round. */
+     * with them, in one round. A cell another search is reading is waited
+     * for, not read again. */
     async load(docs, extra = []) {
         const missing = (ds) => ds.filter((d) => !this.cells.has(d));
-        if (!missing(docs).length)
+        const needed = missing(docs);
+        if (!needed.length)
             return;
-        const want = [...new Set([...missing(docs), ...missing(extra)])];
-        for (const d of want)
-            if (d >= this.index.numDocs)
-                throw new RoutingError(`document ${d} is past the file's last`);
-        this.rounds++;
-        const texts = await this.index.payloadSpan(want);
-        want.forEach((d, i) => this.cells.set(d, this.parse(d, texts[i])));
+        const fresh = [...new Set([...needed, ...missing(extra)])].filter((d) => !this.reading.has(d));
+        for (const d of fresh)
+            if (!(d >= 0 && d < this.index.numDocs))
+                throw new RoutingError(`document ${d} is not in the file`);
+        let read;
+        if (fresh.length) {
+            read = (async () => {
+                this.rounds++;
+                try {
+                    const texts = await this.index.payloadSpan(fresh);
+                    fresh.forEach((d, i) => this.cells.set(d, this.parse(d, texts[i])));
+                }
+                finally {
+                    // A read that failed is tried again by the next search that needs it.
+                    for (const d of fresh)
+                        this.reading.delete(d);
+                }
+            })();
+            for (const d of fresh)
+                this.reading.set(d, read);
+        }
+        // This read too, though it may hold only cells read ahead: a failure is
+        // then this search's, not a rejection no one waits for.
+        const waits = new Set(needed.map((d) => this.reading.get(d)).filter((x) => x !== undefined));
+        if (read)
+            waits.add(read);
+        await Promise.all(waits);
     }
     parse(doc, text) {
         const { vertexWidth, edgeWidth } = this.params;
@@ -214,15 +315,30 @@ export class RoutingGraph {
         return new CellVertex("network", key, cell.level, place, cell.payload, cell.n, this.params.vertexWidth, cell.up);
     }
     /** The vertex of the cells read among `docs` nearest a point, and how far
-     * it is; with `to`, the nearest of those it takes. */
+     * it is; with `to`, the nearest of those it takes. `docs` are as
+     * `cellsAround` gives them for the point: a coarse cell's vertices are
+     * taken only in the 3 × 3 cells of its level's precision around the point,
+     * so that an end snaps no further than it would were every cell of that
+     * precision, and a cell is known to be coarse by that lookup. */
     nearest(p, docs, to) {
         const w = this.params.vertexWidth;
         let best = null;
+        const around = new Map();
         for (const d of docs) {
-            const n = this.cells.get(d).n;
+            const cell = this.cells.get(d);
+            const n = cell.n;
+            let inside;
+            const precision = this.params.precisions[cell.level];
+            if (this.coarse.has(d)) {
+                inside = around.get(cell.level);
+                if (!inside)
+                    around.set(cell.level, (inside = new Set(cellsAround(p[1], p[0], precision))));
+            }
             for (let i = 0; i < n.length; i += w) {
                 const m = metres(p, [n[i] / 1e6, n[i + 1] / 1e6]);
                 if (best && m >= best.m)
+                    continue;
+                if (inside && !inside.has(geohash(n[i + 1] / 1e6, n[i] / 1e6, precision)))
                     continue;
                 const key = d * this.unit + i / w;
                 if (!to || to(this.vertex(key)))
@@ -248,6 +364,10 @@ export class RoutingGraph {
             throw new RangeError(`radius is metres, none negative: ${radius}`);
         if (!(maxCells >= 0))
             throw new RangeError(`maxCells is a count: ${maxCells}`);
+        for (const d of options.within ?? []) {
+            if (!Number.isSafeInteger(d) || d < 0 || d >= this.index.numDocs)
+                throw new RangeError(`within has ${d}, not a document of the file`);
+        }
     }
     /** Checks the options both searches take, and snaps each end to the
      * nearest vertex of the cells around it; null if there is none. @internal */
@@ -289,6 +409,8 @@ export class RoutingGraph {
             const r = level === 0 ? Infinity : (radius[level] ?? Infinity);
             return r === Infinity || ends.some((q) => within(p, q, r));
         };
+        // The levels followed everywhere, whose vertices need no point to say so.
+        const everywhere = this.params.precisions.map((_, level) => level === 0 || (radius[level] ?? Infinity) === Infinity);
         // The goal is reached at any of its keys.
         const goalCell = this.cells.get(Math.floor(b.key / this.unit));
         const goalKeys = new Set([b.key, ...(goalCell.up.get(b.key % this.unit) ?? [])]);
@@ -306,6 +428,7 @@ export class RoutingGraph {
         heap.push(bound(this.point(a.key)), 0, start);
         let found = -1;
         let reason = "not connected";
+        let expanded = 0;
         const pool = [];
         let count = 0;
         const move = (next, cost, kind, index) => {
@@ -321,10 +444,11 @@ export class RoutingGraph {
             }
             count++;
         };
-        const steps = [];
         const ew = this.params.edgeWidth;
+        const inside = options.within ? new Set(options.within) : null;
         while (heap.size) {
-            const [g, s] = heap.pop();
+            const s = heap.pop();
+            const g = heap.popped;
             if (g > states.best[s])
                 continue;
             const key = states.key[s];
@@ -332,28 +456,41 @@ export class RoutingGraph {
                 found = s;
                 break;
             }
+            expanded++;
             const doc = Math.floor(key / this.unit);
             const cell = this.cells.get(doc);
             const i = key % this.unit;
-            const p = this.point(key);
+            // The point only where a radius needs it.
+            let p;
+            const nearHere = (level) => everywhere[level] || near((p ??= this.point(key)), level);
             // Down to a finer level only where that level is followed; the level is
             // the key's document's, known without reading its cell.
             count = 0;
             for (let x = cell.up.start(i), xe = cell.up.end(i); x < xe; x++) {
                 const next = cell.up.at(x);
-                const level = this.levelOf(Math.floor(next / this.unit));
-                if (level < cell.level || near(p, level))
+                const nextDoc = Math.floor(next / this.unit);
+                if (inside && !inside.has(nextDoc))
+                    continue;
+                const level = this.levelOf(nextDoc);
+                if (level < cell.level || nearHere(level))
                     move(next, 0, "level", -1);
             }
-            if (near(p, cell.level)) {
+            if (nearHere(cell.level)) {
                 for (let x = cell.out.start(i), xe = cell.out.end(i); x < xe; x++) {
                     const j = cell.out.at(x);
-                    move(cell.e[j + 1], cell.e[j + 2], "edge", j);
+                    const next = cell.e[j + 1];
+                    if (inside && !inside.has(Math.floor(next / this.unit)))
+                        continue;
+                    move(next, cell.e[j + 2], "edge", j);
                 }
             }
             // Each move as a state, past the application's rules.
             let from;
-            steps.length = 0;
+            // A move taken is one given a state (`ns`); the others keep -1. No
+            // array of them: emptying one for each state expanded costs more than
+            // the search's own work.
+            let taken = 0;
+            let unread = false;
             for (let x = 0; x < count; x++) {
                 const m = pool[x];
                 let cost = m.cost;
@@ -388,19 +525,29 @@ export class RoutingGraph {
                 }
                 m.cost = cost;
                 m.ns = ns;
-                steps.push(m);
+                taken++;
+                if (!unread && !this.cells.has(Math.floor(m.next / this.unit)))
+                    unread = true;
             }
-            if (!steps.length)
+            if (!taken)
                 continue;
             // Most steps have nothing to read: they go on without waiting.
-            if (steps.some((m) => !this.cells.has(Math.floor(m.next / this.unit)))) {
-                await this.load(steps.map((m) => Math.floor(m.next / this.unit)), prefetches(prefetch, cell.level) ? cell.r : []);
+            if (unread) {
+                const docs = [];
+                for (let x = 0; x < count; x++)
+                    if (pool[x].ns >= 0)
+                        docs.push(Math.floor(pool[x].next / this.unit));
+                const ahead = prefetches(prefetch, cell.level) ? (inside ? cell.r.filter((d) => inside.has(d)) : cell.r) : [];
+                await this.load(docs, ahead);
             }
             if (this.cells.size - before > maxCells) {
                 reason = `gave up after ${maxCells} cells`;
                 break;
             }
-            for (const m of steps) {
+            for (let x = 0; x < count; x++) {
+                const m = pool[x];
+                if (m.ns < 0)
+                    continue;
                 const ng = g + m.cost;
                 if (ng >= states.best[m.ns])
                     continue;
@@ -416,7 +563,7 @@ export class RoutingGraph {
             }
         }
         if (found < 0)
-            return { found: false, reason, snapped: [a.m, b.m], ...tally() };
+            return { found: false, reason, snapped: [a.m, b.m], ends: [a.key, b.key], expanded, ...tally() };
         const path = [found];
         for (let x = found; states.prev[x] >= 0;) {
             x = states.prev[x];
@@ -435,7 +582,7 @@ export class RoutingGraph {
                 const c = this.cells.get(d);
                 const j = states.prevIndex[x];
                 const fromKey = d * this.unit + c.e[j];
-                edges.push({ from: fromKey, to: k, level: c.level, points: [this.point(fromKey), this.point(k)], cost: c.e[j + 2], extra: numbersOf(c.e, j + 3, j + ew) });
+                edges.push({ from: fromKey, to: k, level: c.level, points: [this.point(fromKey), this.point(k)], cost: c.e[j + 2], index: j, extra: numbersOf(c.e, j + 3, j + ew) });
             }
             if (keys[keys.length - 1] !== k)
                 keys.push(k);
@@ -444,6 +591,6 @@ export class RoutingGraph {
             if (!last || last[0] !== pt[0] || last[1] !== pt[1])
                 line.push(pt);
         }
-        return { found: true, cost: states.best[found], keys, line, edges, snapped: [a.m, b.m], ...tally() };
+        return { found: true, cost: states.best[found], keys, line, edges, snapped: [a.m, b.m], ends: [a.key, b.key], expanded, ...tally() };
     }
 }

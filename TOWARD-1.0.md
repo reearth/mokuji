@@ -50,3 +50,32 @@ and what has to be true before it is declared. Each condition can be checked;
 3. **Data from another publisher.** A dataset other than Re:Earth Whereabouts is
    published as Mokuji files by its own publisher. A format with one
    publisher has not yet met the questions a second one brings.
+
+## Decided before 1.0
+
+What the conditions above do not cover but 1.0 would fix in place.
+
+- **`ja-address` and `ja-address-bigram`.** They normalize Japanese
+  addresses: NFKC, a table of variant spellings folded (`ノ`, `ケ`, `ヵ`,
+  `之`), and kanji numerals before `丁目` as digits. Every library has them,
+  so that a file written in one language is looked up in another: Re:Earth
+  Whereabouts writes its address files with the Rust command and looks them
+  up with the JavaScript reader. `ja-address` has been redefined in place
+  once already (`TOKENIZERS.md`), and the table of variants is likely to grow (`桧`/`檜`, `渕`/`淵`,
+  `大字` left out). From 1.0 an identifier is never redefined (`TOKENIZERS.md`),
+  so each spelling added after it would be a new identifier, implemented in
+  four languages. One of these is chosen before 1.0:
+
+  - **The table as a parameter.** The variants a file was written with are
+    recorded in its metadata, and a reader folds by the table it finds
+    there. The table grows without a new identifier or new code; the
+    numerals before `丁目` stay in the code. A file written now, without
+    the parameter, is read with today's table.
+  - **Out of the core.** The two leave the tokenizers every library must
+    have, and each library says whether it has them, as an engine says which
+    languages it is in (`CONTRIBUTING.md`, Engines). They may then change
+    with a library's version rather than the registry's, at the price of a
+    file that some libraries cannot look up.
+
+  Either way, normalization for another country or field is not added to
+  the core: it takes a private identifier (`x-`) or a library's engine.

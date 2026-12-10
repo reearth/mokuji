@@ -33,6 +33,10 @@ export function paramsOf(index) {
         levelStarts.some((x, i) => i > 0 && x < levelStarts[i - 1])) {
         refuse("level-starts");
     }
+    const coarse = p["coarse-precisions"] ?? precisions;
+    if (!uints(coarse) || coarse.length !== precisions.length || coarse.some((x, i) => x < 1 || x > precisions[i])) {
+        refuse("coarse-precisions");
+    }
     const localBits = p["local-bits"];
     if (!uint(localBits) || localBits < 1 || localBits > 32)
         refuse("local-bits");
@@ -49,6 +53,7 @@ export function paramsOf(index) {
     const costPerKm = p["cost-per-km"];
     return {
         precisions: precisions,
+        coarsePrecisions: coarse,
         levelStarts: levelStarts,
         localBits: localBits,
         vertexWidth: vertexWidth,
