@@ -12,6 +12,7 @@
 // payload offsets are in chunks, as one of a document a block is, unless
 // they are held (`residentPayloadOffsets`). Pieces read stay read, for the
 // next text, and so do the substrings looked up, up to a bound.
+import { MokujiError } from "../errors.js";
 import { MokujiIndex } from "../mokuji.js";
 import { EmbedError, decodePiece, decodeScores, paramsOf } from "./profile.js";
 /** How many substrings, pieces or not, an embedding keeps between texts. */
@@ -127,7 +128,29 @@ export class StaticEmbedding {
     }
     async fetchHeader() {
         const { pieces, others } = this.params;
-        const [scoresPayload, text] = await this.index.payloadSpan([pieces + others, pieces + others + 1]);
+        // As bytes: the library refuses a file whose payload is not opaque, and
+        // its refusal is this engine's, as any other file it cannot read. The
+        // header is read before any vector, so the vectors' reads need not.
+        let scoresPayload;
+        let headerBytes;
+        try {
+            [scoresPayload, headerBytes] = await this.index.payloadBytes([pieces + others, pieces + others + 1]);
+        }
+        catch (e) {
+            // By its message, which the library's test of it pins: a read that
+            // failed is the library's error still.
+            if (e instanceof MokujiError && e.message === "the payload is not opaque bytes") {
+                throw new EmbedError("the payload is integers, not the profile's bytes");
+            }
+            throw e;
+        }
+        let text;
+        try {
+            text = new TextDecoder("utf-8", { fatal: true }).decode(headerBytes);
+        }
+        catch {
+            text = undefined;
+        }
         const refuse = (what) => {
             throw new EmbedError(`the header is not in the profile's form: ${what}`);
         };
@@ -189,7 +212,7 @@ export class StaticEmbedding {
         const want = [...new Set(docs)].filter((d) => !this.documents.has(d)).sort((a, b) => a - b);
         if (!want.length)
             return;
-        const payloads = await this.index.payloadSpan(want);
+        const payloads = await this.index.payloadBytes(want);
         const { dims, quantization } = this.params;
         want.forEach((d, i) => this.documents.set(d, decodePiece(payloads[i], dims, quantization)));
     }

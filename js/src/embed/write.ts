@@ -5,7 +5,7 @@
 
 import { MokujiBuilder, encodeMetadata, writeParams } from "../writer.js";
 import type { Metadata } from "../writer.js";
-import { EmbedError, MAX_LENGTH, PROFILE, toBase64, vectorBytes } from "./profile.js";
+import { EmbedError, MAX_LENGTH, PROFILE, vectorBytes } from "./profile.js";
 import type { Quantization } from "./profile.js";
 
 /** A piece of the vocabulary. */
@@ -52,7 +52,8 @@ export interface EmbeddingInput {
    * over the file, and a block of more would read its neighbours with each. */
   docsPerPayloadBlock?: number;
   /** The rest of the metadata. The tokenizer is `identity` and the profile
-   * static-embedding. */
+   * `x-static-embedding`, the static-embedding candidate's private
+   * identifier. */
   metadata: Omit<Metadata, "tokenizerId" | "profile">;
 }
 
@@ -131,7 +132,7 @@ export async function writeEmbedding(input: EmbeddingInput): Promise<Uint8Array>
   }
   if (new Set(added.map((a) => a.content)).size !== added.length) refuse("two added tokens have one text");
 
-  const payload = (n: number): string => {
+  const payload = (n: number): Uint8Array => {
     const bytes = new Uint8Array(vectorBytes(dims, quantization));
     const view = new DataView(bytes.buffer);
     view.setUint32(0, n, true);
@@ -145,7 +146,7 @@ export async function writeEmbedding(input: EmbeddingInput): Promise<Uint8Array>
       view.setFloat32(4, scale, true);
       row.forEach((v, d) => view.setInt8(8 + d, Math.round(v / scale)));
     }
-    return toBase64(bytes);
+    return bytes;
   };
 
   // Pieces in the order of their bytes, each one document.
@@ -166,7 +167,7 @@ export async function writeEmbedding(input: EmbeddingInput): Promise<Uint8Array>
   const scores = new Uint8Array(8 * sorted.length);
   const scoreView = new DataView(scores.buffer);
   sorted.forEach(({ p }, i) => scoreView.setFloat64(8 * i, p.score, true));
-  builder.addDocument(toBase64(scores));
+  builder.addDocument(scores);
   builder.addDocument(
     JSON.stringify({
       normalizers,

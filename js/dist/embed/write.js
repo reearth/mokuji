@@ -3,7 +3,7 @@
 // file, a piece a document. Parsing a model's own files is the caller's, so
 // that the engine is bound to no one format.
 import { MokujiBuilder, encodeMetadata, writeParams } from "../writer.js";
-import { EmbedError, MAX_LENGTH, PROFILE, toBase64, vectorBytes } from "./profile.js";
+import { EmbedError, MAX_LENGTH, PROFILE, vectorBytes } from "./profile.js";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 function compareBytes(a, b) {
@@ -99,7 +99,7 @@ export async function writeEmbedding(input) {
             view.setFloat32(4, scale, true);
             row.forEach((v, d) => view.setInt8(8 + d, Math.round(v / scale)));
         }
-        return toBase64(bytes);
+        return bytes;
     };
     // Pieces in the order of their bytes, each one document.
     const sorted = pieces.map((p) => ({ p, bytes: encoder.encode(p.piece) })).sort((a, b) => compareBytes(a.bytes, b.bytes));
@@ -120,7 +120,7 @@ export async function writeEmbedding(input) {
     const scores = new Uint8Array(8 * sorted.length);
     const scoreView = new DataView(scores.buffer);
     sorted.forEach(({ p }, i) => scoreView.setFloat64(8 * i, p.score, true));
-    builder.addDocument(toBase64(scores));
+    builder.addDocument(scores);
     builder.addDocument(JSON.stringify({
         normalizers,
         metaspace: { replacement: metaspace.replacement, prepend: metaspace.prepend },

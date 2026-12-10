@@ -44,7 +44,8 @@ export interface EmbeddingInput {
      * over the file, and a block of more would read its neighbours with each. */
     docsPerPayloadBlock?: number;
     /** The rest of the metadata. The tokenizer is `identity` and the profile
-     * static-embedding. */
+     * `x-static-embedding`, the static-embedding candidate's private
+     * identifier. */
     metadata: Omit<Metadata, "tokenizerId" | "profile">;
 }
 /** A static-embedding file holding `input`'s pieces and vectors. */

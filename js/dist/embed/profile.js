@@ -1,8 +1,9 @@
-// The static-embedding profile (PROFILES.md, Candidates): its parameters, as
-// a reader checks them before reading anything else, and the layout of the
-// payloads.
-/** The profile's identifier. A candidate, not yet registered. */
-export const PROFILE = "static-embedding";
+// The static-embedding profile candidate (PROFILES.md, Candidates): its
+// parameters, as a reader checks them before reading anything else, and the
+// layout of the payloads.
+/** The identifier a file records: private, as a candidate's is until it is
+ * registered (PROFILES.md, What is registered). */
+export const PROFILE = "x-static-embedding";
 /** The most code points a piece may have: SentencePiece's own default is 16. */
 export const MAX_LENGTH = 64;
 /** A file this engine cannot read, or a payload not in the profile's form. */
@@ -54,40 +55,13 @@ export function paramsOf(index) {
 export function vectorBytes(dims, quantization) {
     return 4 + (quantization === "f32" ? 4 * dims : 4 + dims);
 }
-/** `bytes` as base64, as the payload holds them. */
-export function toBase64(bytes) {
-    let s = "";
-    for (let i = 0; i < bytes.length; i += 0x8000)
-        s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    return btoa(s);
-}
-/** Base64 decoded, or an EmbedError naming `what`. */
-// The payload codec is not checked to be opaque: the library does not say
-// which a file has. A payload of integers written out is refused here, as
-// not base64 with padding, or by its length.
-function fromBase64(payload, what) {
-    // `atob` takes whitespace and missing padding; the profile does not.
-    if (payload.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(payload))
-        throw new EmbedError(`${what} is not base64`);
-    let bin;
-    try {
-        bin = atob(payload);
-    }
-    catch {
-        throw new EmbedError(`${what} is not base64`);
-    }
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++)
-        bytes[i] = bin.charCodeAt(i);
-    return bytes;
-}
 /** A vector's payload decoded, or an EmbedError for one not in the
- * profile's form. */
-export function decodePiece(payload, dims, quantization) {
-    const bytes = fromBase64(payload, "a vector's payload");
+ * profile's form. The library reads it as bytes, and refuses a file whose
+ * payload is integers. */
+export function decodePiece(bytes, dims, quantization) {
     if (bytes.length !== vectorBytes(dims, quantization))
         throw new EmbedError("a vector's payload is not the length the parameters give");
-    const view = new DataView(bytes.buffer);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const id = view.getUint32(0, true);
     const vector = new Float32Array(dims);
     if (quantization === "f32") {
@@ -105,11 +79,10 @@ export function decodePiece(payload, dims, quantization) {
 }
 /** The scores' payload decoded: a float64 for each piece, in document
  * order; or an EmbedError for one not in the profile's form. */
-export function decodeScores(payload, pieces) {
-    const bytes = fromBase64(payload, "the scores");
+export function decodeScores(bytes, pieces) {
     if (bytes.length !== 8 * pieces)
         throw new EmbedError("the scores are not a float64 for each piece");
-    const view = new DataView(bytes.buffer);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const scores = new Float64Array(pieces);
     for (let i = 0; i < pieces; i++)
         scores[i] = view.getFloat64(8 * i, true);

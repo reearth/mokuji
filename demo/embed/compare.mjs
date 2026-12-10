@@ -20,7 +20,10 @@ if (!file || !refPath) {
 }
 const bytes = readFileSync(file);
 const stats = { reads: 0, bytes: 0 };
+// Its length known, as a server's answer gives it, so that the opening read
+// is sized to the file.
 const source = {
+  size: bytes.length,
   read(offset, length) {
     stats.reads++;
     stats.bytes += length;

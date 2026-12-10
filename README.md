@@ -82,7 +82,7 @@ languages, with the same API.
 | `mokuji::tokenize` | The tokenizers registered in `TOKENIZERS.md`, which a writer builds with and a reader searches with |
 | `mokuji::manifest` | Collections: a manifest over several files (`MANIFEST.md`) |
 | `mokuji::cli`, `src/main.rs` | The `mokuji` command, with the `cli` feature |
-| `js/` (`mokuji` on npm) | The reader in TypeScript, for browsers, workers and Node, and a writer; and three engines (see [CONTRIBUTING.md](CONTRIBUTING.md#engines)): `mokuji/routing`, routes over a road network in a `graph-cells` file; `mokuji/morph`, Japanese split into words by MeCab's rules, with a dictionary in `morph-dict` and `morph-matrix` files; and `mokuji/embed`, a text's vector from a static embedding model in a `static-embedding` file |
+| `js/` (`mokuji` on npm) | The reader in TypeScript, for browsers, workers and Node, and a writer; and three engines (see [CONTRIBUTING.md](CONTRIBUTING.md#engines)): `mokuji/routing`, routes over a road network in a `graph-cells` file; `mokuji/morph`, Japanese split into words by MeCab's rules, with a dictionary in `morph-dict` and `morph-matrix` files; and `mokuji/embed`, a text's vector from a static embedding model in a file of the `static-embedding` candidate (`x-static-embedding`) |
 | `python/` (`mokuji` on PyPI) | The reader in Python, with no dependencies, and a writer |
 | `go/` (`github.com/reearth/mokuji/go`) | The reader in Go, and a writer |
 
@@ -208,8 +208,8 @@ dictionary.
 [demo/embed](demo/embed) holds the model that makes such vectors. A static
 embedding model is a vector for each piece of its vocabulary, and a text's is
 the mean of its pieces'. A piece is a term, so a page embeds a query by
-reading the pieces the query holds: a Japanese model in 10.1 MB, a query of
-42 characters in 7 KB, the same pieces Hugging Face's tokenizer gives on all
+reading the pieces the query holds: a Japanese model in 9.1 MB, a query of
+42 characters in 6 KB, the same pieces Hugging Face's tokenizer gives on all
 of 10,034 lines.
 
 [demo/reverse](demo/reverse) takes that further and goes the other way round the

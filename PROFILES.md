@@ -627,8 +627,9 @@ Unigram vocabulary, so that a reader with no model of its own can turn a
 text into a vector, as a query to `ivf-pq` or to rank by, by reading only
 the pieces that text could hold. The vector of a text is the mean of its
 pieces' vectors, as sentence-transformers' `StaticEmbedding` computes it
-(model2vec's models are the same kind). To be read by an engine in
-TypeScript, `mokuji/embed`.
+(model2vec's models are the same kind). Read by an engine in TypeScript,
+`mokuji/embed`, whose files follow it under a private identifier,
+`x-static-embedding`, until it is registered.
 
 **Parameters.**
 
@@ -658,12 +659,11 @@ scores, one document; then the header, last. The tokenizer leaves a term
 as it is (`identity`): a reader looks up every substring a piece could be,
 exactly, not a query.
 
-**Payload.** Binary, written as base64 (RFC 4648, with padding), under the
-opaque payload codec; base64, because the libraries give a payload as
-text. All little-endian. A piece's document, and each of the others, holds
-a vector: its ID in the model's vocabulary, a uint32, then `dims` float32s
-for `f32`, or for `int8` a float32 scale and `dims` int8s, each times the
-scale. The scores' document holds a float64 for each piece, in document
+**Payload.** Binary, under the opaque payload codec, read as the bytes
+stored; a file whose payload is integers is refused. All little-endian. A
+piece's document, and each of the others, holds a vector: its ID in the
+model's vocabulary, a uint32, then `dims` float32s for `f32`, or for
+`int8` a float32 scale and `dims` int8s, each times the scale. The scores' document holds a float64 for each piece, in document
 order: the scores are apart from the vectors so that a split weighs every
 piece a text could hold and reads the vectors of only those it chooses.
 Float64, because the scores of a model's `tokenizer.json` are, and in
@@ -727,7 +727,6 @@ with the pieces it has.
 The vocabulary is redistributed, so the model's license and credit go in
 the file's `license` and `attribution` (`SPEC.md` §6).
 
-Open: the quantization; base64, which a way to read a payload as bytes
-would make unnecessary; added tokens the normalizers apply to, which this
-entry does not hold; and whether to hold Unigram models only, or WordPiece
-too.
+Open: the quantization; added tokens the normalizers apply to, which this
+entry does not hold; whether to hold Unigram models only, or WordPiece too;
+and a second model, since only one has been built.

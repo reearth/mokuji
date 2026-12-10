@@ -1,6 +1,7 @@
 import type { MokujiIndex } from "../mokuji.js";
-/** The profile's identifier. A candidate, not yet registered. */
-export declare const PROFILE = "static-embedding";
+/** The identifier a file records: private, as a candidate's is until it is
+ * registered (PROFILES.md, What is registered). */
+export declare const PROFILE = "x-static-embedding";
 /** The most code points a piece may have: SentencePiece's own default is 16. */
 export declare const MAX_LENGTH = 64;
 /** How a vector is stored. */
@@ -34,11 +35,10 @@ export interface Piece {
     id: number;
     vector: Float32Array;
 }
-/** `bytes` as base64, as the payload holds them. */
-export declare function toBase64(bytes: Uint8Array): string;
 /** A vector's payload decoded, or an EmbedError for one not in the
- * profile's form. */
-export declare function decodePiece(payload: string, dims: number, quantization: Quantization): Piece;
+ * profile's form. The library reads it as bytes, and refuses a file whose
+ * payload is integers. */
+export declare function decodePiece(bytes: Uint8Array, dims: number, quantization: Quantization): Piece;
 /** The scores' payload decoded: a float64 for each piece, in document
  * order; or an EmbedError for one not in the profile's form. */
-export declare function decodeScores(payload: string, pieces: number): Float64Array;
+export declare function decodeScores(bytes: Uint8Array, pieces: number): Float64Array;

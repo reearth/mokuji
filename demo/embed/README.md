@@ -10,7 +10,8 @@ its vector. The tokenizer, a SentencePiece Unigram model, needs every
 piece's score to choose a split, and those are one more document, read with
 the header when the file opens. A text then looks up every substring that
 could be a piece, and reads the vectors of the pieces its split chose. That
-layout is the `static-embedding` profile candidate (PROFILES.md), and
+layout is the `static-embedding` profile candidate (PROFILES.md), which
+a file records as `x-static-embedding` until it is registered, and
 `mokuji/embed` (js/README.md) writes and reads it.
 
 The model here is [hotchpotch/static-embedding-japanese][model] (MIT):
@@ -31,8 +32,8 @@ node build.mjs model ja-1024.mokuji --quantization f32
 | | Dimensions | Stored | File |
 |---|---|---|---|
 | The model | 1,024 | float32 | 134 MB |
-| `ja-1024.mokuji` | 1,024 | float32 | 135.0 MB |
-| `ja-256.mokuji` | 256 | int8 | 10.1 MB |
+| `ja-1024.mokuji` | 1,024 | float32 | 126.2 MB |
+| `ja-256.mokuji` | 256 | int8 | 9.1 MB |
 
 `build.mjs` writes a document a payload block (`--block`, 1 by default):
 a vector is a few hundred bytes, and a block of sixteen would read sixteen
@@ -84,15 +85,17 @@ page that embeds one query pays. The lines' median is 42 characters.
 
 | `ja-256.mokuji`, opened | Opening | A text, median | A text, most |
 |---|---|---|---|
-| as it is | 3 reads, 406 KB | 30 reads, 65 KB | 76 reads, 136 KB |
-| dictionary and offsets held (`--resident`) | 4 reads, 529 KB | 23 reads, 7 KB | 72 reads, 22 KB |
+| as it is | 3 reads, 303 KB | 30 reads, 48 KB | 76 reads, 118 KB |
+| dictionary and offsets held (`--resident`) | 4 reads, 409 KB | 23 reads, 6 KB | 72 reads, 20 KB |
 
 The reads of a text are made in rounds, each at once: as it is, the term
 blocks, then the chunks of payload offsets placing the vectors (32,776
 blocks are past the 8,192 above which offsets are chunked), then the
-vectors. Held, the dictionary and the offsets cost 123 KB more to open and
-leave a text one round, its pieces' vectors, 352 bytes each as base64, a
-read each unless they are neighbours in the file. Opening is mostly the scores: 32,702 float64s, 349
-KB as base64.
+vectors. Held, the dictionary and the offsets cost a read and 106 KB more
+to open, and leave a text one round, its pieces' vectors, 264 bytes each,
+a read each unless they are neighbours in the file. Most of opening is the
+scores: 32,702 float64s, 262 KB. The source gives the file's length, as a
+server's answer does, so that the first read is sized to the file; without
+it, the first read is 256 KiB.
 
 [model]: https://huggingface.co/hotchpotch/static-embedding-japanese

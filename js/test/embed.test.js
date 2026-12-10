@@ -160,9 +160,11 @@ test("a split reads the vectors of the pieces it chose, and not of those it weig
   ranges.length = 0;
   // ▁a, b, c are chosen; ▁, a, ab and bc are weighed and not.
   await e.embed("abc");
-  const vector = Math.ceil((4 + 3 * 4) / 3) * 4; // base64 of an ID and three float32s
+  // An ID and three float32s; and a block's two varints, its count and the
+  // payload's length, read with each.
+  const vector = 4 + 3 * 4;
   const read = ranges.reduce((n, [, length]) => n + length, 0);
-  assert.ok(ranges.length <= 3 && read <= 3 * vector, `${ranges.length} reads, ${read} bytes`);
+  assert.ok(ranges.length <= 3 && read <= 3 * (vector + 4), `${ranges.length} reads, ${read} bytes`);
   assert.deepEqual((await e.tokenize("abc")).map((t) => t.piece), ["▁a", "b", "c"]);
 });
 
@@ -205,14 +207,13 @@ async function custom({ params = {}, docs, terms = [] }) {
   const b = new MokujiBuilder({ docsPerPayloadBlock: 1 });
   const ids = docs.map((d) => b.addDocument(d));
   for (const [term, doc] of terms) b.addPosting(new TextEncoder().encode(term), ids[doc]);
-  const profile = { id: "static-embedding", params: { pieces: 1, others: 1, dims: 1, "max-length": 1, quantization: "f32", ...params } };
+  const profile = { id: "x-static-embedding", params: { pieces: 1, others: 1, dims: 1, "max-length": 1, quantization: "f32", ...params } };
   return MokujiIndex.open(new Blob([await b.finish(encodeMetadata({ ...SOURCE, tokenizerId: "identity", profile }))]));
 }
 
 test("a header, scores or terms not in the profile's form are refused", async () => {
-  const b64 = (bytes) => btoa(String.fromCharCode(...bytes));
-  const vector = b64(new Uint8Array(8)); // ID 0, one float32 0
-  const scores = b64(new Uint8Array(8));
+  const vector = new Uint8Array(8); // ID 0, one float32 0
+  const scores = new Uint8Array(8);
   const header = { normalizers: [], metaspace: { replacement: "▁", prepend: "always" }, unknown: { document: 1, score: -10, piece: null }, added: [] };
   const file = (h, extra = {}) => custom({ docs: [vector, vector, scores, JSON.stringify(h)], terms: [["a", 0]], ...extra });
 
@@ -238,7 +239,16 @@ test("a header, scores or terms not in the profile's form are refused", async ()
   await assert.rejects((await withAdded({ ...added, content: "\ud83d" })).embed("a"), /added token/);
   await assert.rejects(custom({ params: { "max-length": 65 }, docs: [vector, vector, scores, JSON.stringify(header)], terms: [["a", 0]] }).then((i) => paramsOf(i)), /max-length/);
   await assert.rejects(new StaticEmbedding(await custom({ docs: [vector, vector, scores, "{"], terms: [["a", 0]] })).embed("a"), /not JSON/);
-  await assert.rejects(new StaticEmbedding(await custom({ docs: [vector, vector, b64(new Uint8Array(4)), JSON.stringify(header)], terms: [["a", 0]] })).embed("a"), /float64/);
+  // A header that is not UTF-8.
+  await assert.rejects(new StaticEmbedding(await custom({ docs: [vector, vector, scores, new Uint8Array([0x7b, 0xff, 0x7d])], terms: [["a", 0]] })).embed("a"), /not JSON/);
+  // Payload of integers, not bytes: this engine's refusal, not the library's.
+  const ints = new MokujiBuilder({ ints: { valuesPerDoc: 1, scaleExponent: 0 } });
+  for (let i = 0; i < 4; i++) ints.addDocumentValues([i]);
+  ints.addPosting("a", 0, 1);
+  const profile = { id: "x-static-embedding", params: { pieces: 1, others: 1, dims: 1, "max-length": 1, quantization: "f32" } };
+  const numbers = await MokujiIndex.open(new Blob([await ints.finish(encodeMetadata({ ...SOURCE, tokenizerId: "identity", profile }))]));
+  await assert.rejects(new StaticEmbedding(numbers).embed("a"), (e) => e instanceof EmbedError && /integers/.test(e.message));
+  await assert.rejects(new StaticEmbedding(await custom({ docs: [vector, vector, new Uint8Array(4), JSON.stringify(header)], terms: [["a", 0]] })).embed("a"), /float64/);
   // A term naming another document than its own.
   await assert.rejects(new StaticEmbedding(await custom({ docs: [vector, vector, scores, JSON.stringify(header)], terms: [["a", 1]] })).embed("a"), /own document/);
   // A document more or less than the parameters say.
@@ -254,15 +264,18 @@ test("a file of another profile, or none, is refused", async () => {
 });
 
 test("a payload not in the profile's form is refused", () => {
-  assert.throws(() => decodePiece("not base64!", 3, "f32"), /base64/);
-  assert.throws(() => decodePiece(btoa("\0".repeat(5)), 3, "f32"), /length/);
+  assert.throws(() => decodePiece(new Uint8Array(5), 3, "f32"), /length/);
   const nan = new Uint8Array(4 + 12);
   new DataView(nan.buffer).setFloat32(4, NaN, true);
-  assert.throws(() => decodePiece(btoa(String.fromCharCode(...nan)), 3, "f32"), /finite/);
-  assert.throws(() => decodeScores(btoa("\0".repeat(12)), 2), /float64 for each piece/);
+  assert.throws(() => decodePiece(nan, 3, "f32"), /finite/);
+  // A payload that is a view into a larger buffer, as a block read is.
+  const inside = new Uint8Array(3 + 16).subarray(3);
+  new DataView(inside.buffer, inside.byteOffset).setFloat32(4, 1.5, true);
+  assert.deepEqual(Array.from(decodePiece(inside, 3, "f32").vector), [1.5, 0, 0]);
+  assert.throws(() => decodeScores(new Uint8Array(12), 2), /float64 for each piece/);
   const inf = new Uint8Array(16);
   new DataView(inf.buffer).setFloat64(8, -Infinity, true);
-  assert.throws(() => decodeScores(btoa(String.fromCharCode(...inf)), 2), /finite/);
+  assert.throws(() => decodeScores(inf, 2), /finite/);
 });
 
 test("the writer refuses what the profile cannot hold", async () => {

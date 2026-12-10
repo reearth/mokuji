@@ -569,8 +569,9 @@ left ID by it before writing both files. `build.mjs` does that with
 ## A text as a vector
 
 `mokuji/embed` is an engine too: it writes and reads files of the
-[`static-embedding`](../PROFILES.md#static-embedding) profile candidate, a
-static embedding model whose tokenizer is a SentencePiece Unigram, a piece
+[`static-embedding`](../PROFILES.md#static-embedding) profile candidate,
+recorded as `x-static-embedding` until it is registered: a static embedding
+model whose tokenizer is a SentencePiece Unigram, a piece
 a document, so that a page turns a query into a vector by reading the
 pieces the query holds, not the model. It gives the vector
 sentence-transformers' `StaticEmbedding` does: the mean of the pieces'
@@ -597,7 +598,7 @@ whose payload offsets are in chunks, a round before that for the chunks,
 unless they are held. With the dictionary and the payload offsets held, as
 above, the lookups cost no read and the vectors one round; with
 `hotchpotch/static-embedding-japanese` at 256 dimensions in int8, opening
-reads 529 KB and a text of 42 characters 7 KB (`demo/embed`). Pieces read
+reads 409 KB and a text of 42 characters 6 KB (`demo/embed`). Pieces read
 stay read, for the next text.
 
 `writeEmbedding` writes such a file from a vocabulary and its vectors,
