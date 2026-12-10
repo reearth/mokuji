@@ -240,7 +240,7 @@ class Reads(unittest.TestCase):
 
     def test_a_resident_set_past_the_opening_read_of_its_file_costs_one_read_more(self):
         # 160 KB of payload offsets in a file of 290 KB: the opening read is a
-        # 64th of a file whose length is known, at least 16 KiB, so this is
+        # 256th of a file whose length is known, at least 16 KiB, so this is
         # the rare file whose resident set is most of it.
         source = CountingSource(one_document_a_block(20_000))
         MokujiIndex.open(source)
@@ -291,6 +291,24 @@ class Reads(unittest.TestCase):
         self.assertEqual((stats.requests, stats.bytes), (1, len(data)))
         with self.assertRaisesRegex(MokujiError, "not the"):
             MokujiCollection.open(_one_segment(data, len(data) - 1), lambda path: Unsized())
+
+    def test_the_opening_read_is_a_256th_of_a_file_whose_length_is_known(self):
+        # A file of 8 MiB, the end of it zeros past its sections: the first
+        # read asks for 32 KiB of it, between the floor of 16 KiB and the cap
+        # of 256 KiB.
+        data = one_document_a_block(1_500)
+        data += bytes(8 * 1024 * 1024 - len(data))
+        asked = []
+
+        class Said:
+            size = len(data)
+
+            def read(self, offset, length):
+                asked.append(length)
+                return data[offset : offset + length]
+
+        MokujiIndex.open(Said())
+        self.assertEqual(asked[0], 32 * 1024)
 
     def test_a_resident_dictionary_past_what_opening_read_costs_one_read_more(self):
         # The 290 KB file again: opening reads its first 16 KiB and then the

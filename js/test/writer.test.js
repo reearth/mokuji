@@ -382,8 +382,22 @@ test("a resident set that fits the opening read costs that read alone", async ()
   assert.equal(unsized.stats.requests, 1);
 });
 
+test("the opening read is a 256th of a file whose length is known", async () => {
+  // A file of 8 MiB, the end of it zeros past its sections: the first read
+  // asks for 32 KiB of it, between the floor of 16 KiB and the cap of 256 KiB.
+  const bytes = new Uint8Array(8 * 1024 * 1024);
+  bytes.set(await oneDocumentABlock(1_500));
+  const asked = [];
+  const source = {
+    size: bytes.length,
+    read: (offset, length) => (asked.push(length), bytes.subarray(offset, offset + length)),
+  };
+  await MokujiIndex.open(source);
+  assert.equal(asked[0], 32 * 1024);
+});
+
 test("a resident set past the opening read of its file costs one read more", async () => {
-  // 160 KB of payload offsets in a file of 290 KB: the opening read is a 64th
+  // 160 KB of payload offsets in a file of 290 KB: the opening read is a 256th
   // of a file whose length is known, at least 16 KiB, so this is the rare file
   // whose resident set is most of it.
   const index = await MokujiIndex.open(sizedSource(await oneDocumentABlock(20_000)));

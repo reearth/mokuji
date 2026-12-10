@@ -83,6 +83,44 @@ Payload codec 1 costs more still: 1.33–1.66 times the whole grid at the sizes
 above, before any padding. It predicts each value only from the row above,
 where the planar prediction uses two directions.
 
+## `opening-read.py`
+
+How much a reader should ask for when it opens a file. Opening reads the
+resident set, and the reader learns how large that is only from the section
+table, so it asks for a guess first and for the rest in a second read when the
+guess falls short. This reads the header and section table of each file given,
+and prints what each rule for the guess would cost over all of them.
+
+```sh
+cd .. && python3 tools/opening-read.py $(find . -name '*.mokuji' \
+  -not -path './.claude/*' -not -path './conformance/*' -not -path '*/node_modules/*')
+```
+
+A file a reader would refuse is left out, and a copy of one is counted once.
+Over the 126 files that leaves in a working copy of this repository, every
+demo's among them, the resident set of a file of a megabyte or more is 0.06%
+of it at the tenth percentile, 0.22% at the median, 7.29% at the ninetieth,
+and 61% at most. Time is a round trip a read plus the bytes over the
+bandwidth, summed over the files:
+
+| First read | Two reads | Read past the resident set | 20 ms, 12 MB/s | 50 ms, 2.5 MB/s | 100 ms, 1 MB/s |
+|---|---|---|---|---|---|
+| 16 KiB | 62 | 0.7 MB | 31.8 s | 144.0 s | 355.4 s |
+| 64 KiB | 51 | 4.0 MB | 31.9 s | 144.8 s | 357.6 s |
+| 256 KiB | 23 | 17.3 MB | 32.4 s | 148.7 s | 368.1 s |
+| a 64th, 16–256 KiB | 26 | 8.0 MB | 31.7 s | 145.2 s | 359.1 s |
+| a 128th, 16–256 KiB | 28 | 5.1 MB | 31.5 s | 144.1 s | 356.4 s |
+| a 256th, 16–256 KiB | 33 | 3.1 MB | 31.4 s | 143.5 s | 354.9 s |
+| a 1024th, 16–256 KiB | 61 | 0.8 MB | 31.8 s | 144.0 s | 355.4 s |
+
+No share fits every file, and the rules differ by 4% at most: most of the
+time is the resident sets themselves, which every rule reads. A 256th takes the
+least time on each link, and is what the readers ask for of a file whose
+length they know. A 64th, the rule before it, read 2.6 times the bytes past
+the resident set for 7 fewer second reads. The files are this repository's,
+many of them variants of one corpus, so the figures say which rule, not how
+much it saves elsewhere.
+
 ## `importance-order`
 
 What `mokuji build --order-by` buys a reader and costs the file. It takes two

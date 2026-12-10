@@ -44,12 +44,12 @@ const (
 	// How much to ask for when opening. The resident set is sized to be
 	// fetched in one request; this is a reader's guess at how large that is,
 	// not a property of the format. Where the file's length is known before
-	// the first read, the guess is a 64th of it, between 16 KiB and 256 KiB.
-	// Of the demos' files measured when this was chosen, every one whose
-	// resident set fit in 256 KiB had it within a 64th; the others are past 256 KiB, and cost a second read
-	// either way. A file whose resident set is a larger share and smaller than
-	// 256 KiB costs a read more than it did. Where the length is not known, as
-	// for a URL before the first response, the guess is 256 KiB.
+	// the first read, the guess is a 256th of it, between 16 KiB and 256 KiB.
+	// No share fits every file: of 126 files measured, the resident set was a
+	// median 0.2% of those of a megabyte or more and over 7% of a tenth of
+	// them. Of the rules compared, a 256th took the least time, modelled on
+	// links of 20 to 100 ms a round trip (tools/opening-read.py). Where the length is not known, as for a URL
+	// before the first response, the guess is 256 KiB.
 	openPrefix    = 256 * 1024
 	openPrefixMin = 16 * 1024
 )
@@ -61,7 +61,7 @@ func openPrefixLength(length int64, known bool) uint64 {
 		return openPrefix
 	}
 	n := uint64(length)
-	return min(n, max(openPrefixMin, min(openPrefix, n/64)))
+	return min(n, max(openPrefixMin, min(openPrefix, n/256)))
 }
 
 // Section identifiers (SPEC.md §5).

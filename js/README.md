@@ -217,7 +217,7 @@ already reached it, after which looking a term up costs no read.
 `residentPayloadOffsets`, in a file whose payload offsets are in chunks, reads
 every chunk at one more read when opening, after which a query reads no chunk.
 `fetch` stands in for the global one, for headers, credentials or a test;
-`MokujiCollection.open` takes it too. Opening asks first for a 64th of the
+`MokujiCollection.open` takes it too. Opening asks first for a 256th of the
 file, between 16 KiB and 256 KiB, where its length is known, and for 256 KiB
 where it is not, as for a URL before it answers. `expectedLength` says how long
 the caller expects the file to be, as a manifest does, and sizes that first
@@ -240,7 +240,7 @@ R2 binding through its own cache, and how the tests read a file on disk.
 `read` returns fewer bytes than asked only at the end of the file: a short
 read when the file is opened is taken to be the whole of it. A source that
 knows the file's length says so as `size`, in bytes. Offsets are then checked
-against it, and opening reads a 64th of the file, between 16 KiB and 256 KiB,
+against it, and opening reads a 256th of the file, between 16 KiB and 256 KiB,
 rather than the 256 KiB asked of a file whose length is not known.
 
 ```ts

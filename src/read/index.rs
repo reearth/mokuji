@@ -24,19 +24,20 @@ use crate::read::{postings, Completions, RangeReader};
 /// a file costs the same reads in each.
 ///
 /// The length of a file is known here before the first read, so the prefix is
-/// a 64th of it, between 16 KiB and 256 KiB. Of the demos' files measured when
-/// this was chosen, every one whose resident set fit in 256 KiB had it within a
-/// 64th; the others are past 256 KiB, and cost a second read either way. A file whose resident set is a
-/// larger share and smaller than 256 KiB costs a read more than it would.
-/// The other readers ask for 256 KiB where they cannot know the length, as
-/// for a URL before the first response.
+/// a 256th of it, between 16 KiB and 256 KiB. No share fits every file: of
+/// 126 files measured, the resident set was a median 0.2% of those of a
+/// megabyte or more and over 7% of a tenth of them. Of the rules compared, a
+/// 256th took the least time, modelled on links of 20 to 100 ms a round trip
+/// (`tools/opening-read.py`). The other readers
+/// ask for 256 KiB where they cannot know the length, as for a URL before the
+/// first response.
 const OPEN_PREFIX: u32 = 256 * 1024;
 const OPEN_PREFIX_MIN: u32 = 16 * 1024;
 
 /// The opening read's length, for a file of `len` bytes.
 fn open_prefix_len(len: u64) -> u32 {
     let len = u32::try_from(len).unwrap_or(u32::MAX);
-    len.min((len / 64).clamp(OPEN_PREFIX_MIN, OPEN_PREFIX))
+    len.min((len / 256).clamp(OPEN_PREFIX_MIN, OPEN_PREFIX))
 }
 
 /// One column of per-document numbers (`SPEC.md` §5.8).
@@ -1676,4 +1677,17 @@ async fn fetch<R: RangeReader>(
         detail: "section is implausibly long",
     })?;
     reader.read_range(offset, length).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_prefix_len;
+
+    #[test]
+    fn the_opening_read_is_a_256th_of_the_file_between_16_and_256_kib() {
+        assert_eq!(open_prefix_len(8 << 20), 32 << 10);
+        assert_eq!(open_prefix_len(1 << 20), 16 << 10);
+        assert_eq!(open_prefix_len(1 << 30), 256 << 10);
+        assert_eq!(open_prefix_len(10_000), 10_000);
+    }
 }

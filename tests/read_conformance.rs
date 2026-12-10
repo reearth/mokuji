@@ -590,7 +590,7 @@ fn a_resident_set_that_fits_the_opening_read_costs_that_read_alone() {
 #[test]
 fn a_resident_set_past_the_opening_read_of_its_file_costs_one_read_more() {
     // 160 KB of payload offsets in a file of 290 KB: the opening read is a
-    // 64th of a file whose length is known, at least 16 KiB, so this is the
+    // 256th of a file whose length is known, at least 16 KiB, so this is the
     // rare file whose resident set is most of it.
     let reader = CountingReader::new(SliceReader::new(one_document_a_block(20_000)));
     block_on(Index::open(&reader)).unwrap();

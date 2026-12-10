@@ -219,7 +219,7 @@ request at all. `ResidentPayloadOffsets: true` does the same for a file whose
 payload offsets are in chunks (SPEC.md §5.5.1a): every chunk at one more
 request at open, and then a query reads no chunk.
 
-Opening asks first for a 64th of the file, between 16 KiB and 256 KiB, where
+Opening asks first for a 256th of the file, between 16 KiB and 256 KiB, where
 its length is known, and for 256 KiB where it is not, as for a URL before it
 answers. `ExpectedLength` says how long the caller expects the file to be, as
 a manifest does, and sizes that first read to it; nothing else trusts it.

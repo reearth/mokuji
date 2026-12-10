@@ -49,10 +49,10 @@ nothing held from the point before. KB is a thousand bytes:
 
 | File | Size | Published | Open | A point with a value, p50 | max | Points without one | Tiles checked | Points checked |
 |---|---|---|---|---|---|---|---|---|
-| geoid2024.mokuji | 3179.9 KB | 3778.8 KB | 1 read, 49.7 KB | 1 read, 3.8 KB | 1 read, 6.1 KB | 0 of 2000 | 858 of 858 | 3001 of 3001 |
+| geoid2024.mokuji | 3179.9 KB | 3778.8 KB | 1 read, 16.4 KB | 1 read, 3.8 KB | 1 read, 6.1 KB | 0 of 2000 | 858 of 858 | 3001 of 3001 |
 | geoid2024-hrefconv.mokuji | 294.7 KB | 396.3 KB | 1 read, 16.4 KB | 1 read, 4.6 KB | 1 read, 6.1 KB | 1859 of 2000, 5 B p50 | 858 of 858 | 3001 of 3001 |
 | geoid2011.mokuji | 223.1 KB | 294.8 KB | 1 read, 16.4 KB | 1 read, 4.7 KB | 1 read, 5.7 KB | 1838 of 2000, 5 B p50 | 551 of 551 | 3001 of 3001 |
-| egm2008-2_5.mokuji | 14777.3 KB | 34927.3 KB | 1 read, 230.9 KB | 1 read, 6.6 KB | 1 read, 11.8 KB | 0 of 2000 | 2312 of 2312 | 3201 of 3201 |
+| egm2008-2_5.mokuji | 14777.3 KB | 34927.3 KB | 1 read, 57.7 KB | 1 read, 6.6 KB | 1 read, 11.8 KB | 0 of 2000 | 2312 of 2312 | 3201 of 3201 |
 
 Every Japanese file is 16–26% smaller than the grid as published, and EGM2008
 is 58% smaller than GeographicLib's bzip2 archive of it. The Japanese grids
@@ -117,14 +117,14 @@ the record `fetch-grids.sh` leaves beside it.
 **Over a bare URL, opening reads up to 262 KB.** A reader opens a file with one
 request, guessing how large the resident set is, which here is about 8 KB: the
 metadata, and the offsets of 858 payload blocks. Where it knows the file's
-length, as `height.mjs` does from a local file, it asks for a 64th of it, at
+length, as `height.mjs` does from a local file, it asks for a 256th of it, at
 least 16 KiB, which is the Open column above. A URL says its length only in the
 first response, so a page asks for 256 KiB, unless it is told the length to
 expect (`expectedLength`), as a collection's manifest tells it. That is 262 KB
 once for `geoid2024.mokuji`, against 3.78 MB for the whole grid. A file smaller
-than that, like `geoid2011.mokuji`, is read whole on open. The 64th is too much
-for EGM2008: its resident set is 20 KB, the offsets of 2,312 tiles and the
-metadata, and opening reads 231 KB.
+than that, like `geoid2011.mokuji`, is read whole on open. For EGM2008 the
+256th is 58 KB, where its resident set is 20 KB: the offsets of 2,312 tiles
+and the metadata.
 
 **Bilinear, not the cubic GeographicLib uses by default.** A tile holds the
 four points around a cell and no more, so a value is interpolated from them.

@@ -160,7 +160,7 @@ func TestAResidentSetThatFitsTheOpeningReadCostsThatReadAlone(t *testing.T) {
 
 func TestAResidentSetPastTheOpeningReadOfItsFileCostsOneReadMore(t *testing.T) {
 	// 160 KB of payload offsets in a file of 290 KB: the opening read is a
-	// 64th of a file whose length is known, at least 16 KiB, so this is the
+	// 256th of a file whose length is known, at least 16 KiB, so this is the
 	// rare file whose resident set is most of it.
 	source := &countingSource{Source: BytesSource(oneDocumentABlock(t, 20_000))}
 	must(Open(context.Background(), source))
@@ -238,6 +238,33 @@ func TestACollectionChecksASourceThatCannotSayItsLengthAgainstItsManifest(t *tes
 	wrong := oneSegment(data, int64(len(data))-1)
 	if _, err := NewCollection(ctx, &wrong, "collection.json", options); err == nil || !strings.Contains(err.Error(), "not the") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// askedOf is a source that records what is asked of it.
+type askedOf struct {
+	Source
+	size  int64
+	asked []int64
+}
+
+func (s *askedOf) Size() int64 { return s.size }
+
+func (s *askedOf) ReadRange(ctx context.Context, offset, length int64) ([]byte, error) {
+	s.asked = append(s.asked, length)
+	return s.Source.ReadRange(ctx, offset, length)
+}
+
+func TestTheOpeningReadIsA256thOfAFileWhoseLengthIsKnown(t *testing.T) {
+	// A file of 8 MiB, the end of it zeros past its sections: the first read
+	// asks for 32 KiB of it, between the floor of 16 KiB and the cap of 256
+	// KiB.
+	data := make([]byte, 8<<20)
+	copy(data, oneDocumentABlock(t, 1_500))
+	src := &askedOf{Source: BytesSource(data), size: int64(len(data))}
+	must(Open(context.Background(), src))
+	if src.asked[0] != 32<<10 {
+		t.Fatalf("asked %v", src.asked)
 	}
 }
 
