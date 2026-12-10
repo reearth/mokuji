@@ -41,6 +41,34 @@ A profile whose question the core libraries answer — `locate` for
 `geohash-cover` — is implemented in all four, with conformance cases. One read
 by an engine is implemented where the engine is.
 
+### What is registered
+
+An identifier, once registered, is kept for good, so the registry takes few,
+and only conventions that many files can share. An entry is registered when
+it meets all of these:
+
+- **It is named for the shape of its data and its question**, not for a
+  product, a dataset or a publisher: `grid-tiles`, not `geoid-tiles`. Its
+  description reads without naming the application it came from, which may be
+  given as an example.
+- **It is general.** Either it has been built for at least two kinds of data
+  and read the same way for each, or its question is one that applications at
+  large ask, such as which polygon holds a point or the route between two
+  points. That a convention might serve elsewhere is not enough on its own.
+- **It carries nothing only one use needs.** Its parameters are what a reader
+  needs to answer its question. What one application wants beside that goes
+  in `attrs`, or in a private profile.
+- **No registered entry already answers it.** Where the question and the
+  reading are the same, a difference is a parameter of that entry; a new
+  identifier is for a new question or a new way of reading.
+- **It has come up through the stages below.**
+
+A convention starts under a private identifier (`x-`), in the files of the
+application or demo that needs it. Once it is worth sharing, it is written
+down under [Candidates](#candidates), with what is still open. It is
+registered when nothing is open, when it meets the points above, and when it
+is implemented, with conformance cases, as the paragraph before them says.
+
 ## Registered
 
 ### `geohash-cover`
@@ -299,7 +327,8 @@ edges it took say their costs.
 ## Candidates
 
 Written down from what a demo already does, and not registered until what is
-listed as open is settled.
+listed as open is settled and it meets
+[What is registered](#what-is-registered).
 
 ### `ivf-pq`
 
