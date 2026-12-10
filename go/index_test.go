@@ -146,11 +146,22 @@ func oneDocumentABlockWith(t *testing.T, docs int, chunks *OffsetChunkOptions) [
 }
 
 func TestAResidentSetThatFitsTheOpeningReadCostsThatReadAlone(t *testing.T) {
-	// 160 KB of payload offsets: past 64 KiB, within the 256 KiB every reader
-	// asks for first.
-	source := &countingSource{Source: BytesSource(oneDocumentABlock(t, 20_000))}
+	// 12 KB of payload offsets, within the 16 KiB a reader asks for first of
+	// a file whose length it knows.
+	source := &countingSource{Source: BytesSource(oneDocumentABlock(t, 1_500))}
 	must(Open(context.Background(), source))
 	if source.reads != 1 {
+		t.Fatalf("%d reads", source.reads)
+	}
+}
+
+func TestAResidentSetPastTheOpeningReadOfItsFileCostsOneReadMore(t *testing.T) {
+	// 160 KB of payload offsets in a file of 290 KB: the opening read is a
+	// 64th of a file whose length is known, at least 16 KiB, so this is the
+	// rare file whose resident set is most of it.
+	source := &countingSource{Source: BytesSource(oneDocumentABlock(t, 20_000))}
+	must(Open(context.Background(), source))
+	if source.reads != 2 {
 		t.Fatalf("%d reads", source.reads)
 	}
 }

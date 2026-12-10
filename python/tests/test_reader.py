@@ -232,11 +232,19 @@ def one_document_a_block(docs, above=sys.maxsize):
 
 class Reads(unittest.TestCase):
     def test_a_resident_set_that_fits_the_opening_read_costs_that_read_alone(self):
-        # 160 KB of payload offsets: past 64 KiB, within the 256 KiB every
-        # reader asks for first.
-        source = CountingSource(one_document_a_block(20_000))
+        # 12 KB of payload offsets, within the 16 KiB a reader asks for first of
+        # a file whose length it knows.
+        source = CountingSource(one_document_a_block(1_500))
         MokujiIndex.open(source)
         self.assertEqual(source.reads, 1)
+
+    def test_a_resident_set_past_the_opening_read_of_its_file_costs_one_read_more(self):
+        # 160 KB of payload offsets in a file of 290 KB: the opening read is a
+        # 64th of a file whose length is known, at least 16 KiB, so this is
+        # the rare file whose resident set is most of it.
+        source = CountingSource(one_document_a_block(20_000))
+        MokujiIndex.open(source)
+        self.assertEqual(source.reads, 2)
 
     def test_a_resident_set_of_megabytes_costs_one_read_more(self):
         # 9.6 MB of payload offsets, read in one span after the opening read,

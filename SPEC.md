@@ -1691,9 +1691,9 @@ totalling eight tokens; the section table is 0xf0 bytes at offset 0x40.
 | `0x0032` | document lengths | 769 | 2 |
 | `0x0060` | positions | 775 | 12 |
 
-Everything from 0 to 771 is the resident set (§4), so an opening read that
-asks for more than the file holds gets all of it at once, and none of the rest
-is read until a query asks.
+Everything from 0 to 771 is the resident set (§4), so an opening read of the
+whole file, which is what a reader asks for of a file this small, gets all of
+it at once, and none of the rest is read until a query asks.
 
 **Metadata** (`0x0001`), 337 bytes of CBOR: the source corpus and its hash, the
 generator and its parameters, the tokenizer `space-split`, generation 1.

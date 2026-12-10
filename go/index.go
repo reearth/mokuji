@@ -43,9 +43,26 @@ const (
 
 	// How much to ask for when opening. The resident set is sized to be
 	// fetched in one request; this is a reader's guess at how large that is,
-	// not a property of the format.
-	openPrefix = 256 * 1024
+	// not a property of the format. Where the file's length is known before
+	// the first read, the guess is a 64th of it, between 16 KiB and 256 KiB.
+	// Of the demos' files measured when this was chosen, every one whose
+	// resident set fit in 256 KiB had it within a 64th; the others are past 256 KiB, and cost a second read
+	// either way. A file whose resident set is a larger share and smaller than
+	// 256 KiB costs a read more than it did. Where the length is not known, as
+	// for a URL before the first response, the guess is 256 KiB.
+	openPrefix    = 256 * 1024
+	openPrefixMin = 16 * 1024
 )
+
+// openPrefixLength is the opening read's length, for a file of `length`
+// bytes if `known`.
+func openPrefixLength(length int64, known bool) uint64 {
+	if !known || length < 0 {
+		return openPrefix
+	}
+	n := uint64(length)
+	return min(n, max(openPrefixMin, min(openPrefix, n/64)))
+}
 
 // Section identifiers (SPEC.md §5).
 const (
@@ -496,12 +513,13 @@ func (ix *Index) section(id uint16) (Section, error) {
 func (ix *Index) open(ctx context.Context) error {
 	// One request for the resident set, optimistically. SPEC.md §5 recommends
 	// a layout that puts all of it at the head of the file for exactly this.
-	prefix, err := ix.read(ctx, 0, openPrefix)
+	asked := openPrefixLength(ix.FileLength())
+	prefix, err := ix.read(ctx, 0, asked)
 	if err != nil {
 		return err
 	}
 	// Fewer bytes than asked for is the whole file.
-	if len(prefix) < openPrefix {
+	if uint64(len(prefix)) < asked {
 		ix.shortLength = int64(len(prefix))
 	}
 	if len(prefix) < headerLen || string(prefix[:8]) != magic && string(prefix[:8]) != magicV0 {

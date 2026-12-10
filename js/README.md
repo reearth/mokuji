@@ -226,7 +226,10 @@ Give `open` a `Source` instead: anything with
 `read(offset, length)` returning the bytes. That is how a Worker reads from an
 R2 binding through its own cache, and how the tests read a file on disk.
 `read` returns fewer bytes than asked only at the end of the file: a short
-read when the file is opened is taken to be the whole of it.
+read when the file is opened is taken to be the whole of it. A source that
+knows the file's length says so as `size`, in bytes. Offsets are then checked
+against it, and opening reads a 64th of the file, between 16 KiB and 256 KiB,
+rather than the 256 KiB asked of a file whose length is not known.
 
 ```ts
 const source = {

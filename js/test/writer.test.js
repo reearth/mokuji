@@ -366,10 +366,29 @@ async function oneDocumentABlock(docs, chunks = { chunkPayloadOffsetsAbove: Infi
   return builder.finish(encodeMetadata({ sources: [], tokenizerId: "identity" }));
 }
 
+/** A source that says the file's length, as a Blob does and as Go's Sizer and Python's `size` do. */
+const sizedSource = (bytes) => ({ ...bytesSource(bytes), size: bytes.length });
+
 test("a resident set that fits the opening read costs that read alone", async () => {
-  // 160 KB of payload offsets: past 64 KiB, within the 256 KiB every reader asks for first.
-  const index = await open(await oneDocumentABlock(20_000));
-  assert.equal(index.stats.requests, 1);
+  // 12 KB of payload offsets, within the 16 KiB a reader asks for first of a
+  // file whose length it knows.
+  const small = await MokujiIndex.open(sizedSource(await oneDocumentABlock(1_500)));
+  assert.equal(small.stats.requests, 1);
+  // 160 KB, within the 256 KiB it asks for first of a file whose length it
+  // does not know, as from a source that does not say it.
+  const unsized = await open(await oneDocumentABlock(20_000));
+  assert.equal(unsized.stats.requests, 1);
+});
+
+test("a resident set past the opening read of its file costs one read more", async () => {
+  // 160 KB of payload offsets in a file of 290 KB: the opening read is a 64th
+  // of a file whose length is known, at least 16 KiB, so this is the rare file
+  // whose resident set is most of it.
+  const index = await MokujiIndex.open(sizedSource(await oneDocumentABlock(20_000)));
+  assert.equal(index.stats.requests, 2);
+  // A Blob says its length too.
+  const blob = await MokujiIndex.open(new Blob([await oneDocumentABlock(20_000)]));
+  assert.equal(blob.stats.requests, 2);
 });
 
 test("a resident set of megabytes costs one read more", async () => {

@@ -574,11 +574,21 @@ fn one_document_a_block_with(docs: u64, above: usize) -> Vec<u8> {
 
 #[test]
 fn a_resident_set_that_fits_the_opening_read_costs_that_read_alone() {
-    // 160 KB of payload offsets: past 64 KiB, within the 256 KiB every reader
-    // asks for first.
-    let reader = CountingReader::new(SliceReader::new(one_document_a_block(20_000)));
+    // 12 KB of payload offsets, within the 16 KiB a reader asks for first of
+    // a file whose length it knows.
+    let reader = CountingReader::new(SliceReader::new(one_document_a_block(1_500)));
     block_on(Index::open(&reader)).unwrap();
     assert_eq!(reader.reads(), 1);
+}
+
+#[test]
+fn a_resident_set_past_the_opening_read_of_its_file_costs_one_read_more() {
+    // 160 KB of payload offsets in a file of 290 KB: the opening read is a
+    // 64th of a file whose length is known, at least 16 KiB, so this is the
+    // rare file whose resident set is most of it.
+    let reader = CountingReader::new(SliceReader::new(one_document_a_block(20_000)));
+    block_on(Index::open(&reader)).unwrap();
+    assert_eq!(reader.reads(), 2);
 }
 
 #[test]

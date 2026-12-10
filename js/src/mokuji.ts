@@ -86,6 +86,9 @@ const PAYLOAD_DELTA_INTS = 1;
  */
 export interface Source {
   read(offset: number, length: number): Promise<Uint8Array> | Uint8Array;
+  /** The file's length in bytes, if the source knows it: offsets are then
+   * checked against it, and the opening read is sized to the file. */
+  size?: number;
 }
 
 /** Whether `source` is a Blob, in a runtime that has them (every current one). */
@@ -283,8 +286,22 @@ function scaled(value: number, exponent: number): string {
 
 // How much to ask for when opening. The resident set is sized to be fetched in
 // one request; this is a reader's guess at how large that is, not a property of
-// the format.
+// the format. Where the file's length is known before the first read, the guess
+// is a 64th of it, between 16 KiB and 256 KiB. Of the demos' files measured
+// when this was chosen, every one whose resident set fit in 256 KiB had it
+// within a 64th; the others are past 256 KiB, and cost a second read either
+// way. A file whose resident set is a
+// larger share and smaller than 256 KiB costs a read more than it did. Where
+// the length is not known, as for a URL before the first response, the guess
+// is 256 KiB.
 const OPEN_PREFIX = 256 * 1024;
+const OPEN_PREFIX_MIN = 16 * 1024;
+
+/** The opening read's length, for a file of `length` bytes if it is known. */
+function openPrefixLength(length: number | undefined): number {
+  if (length === undefined) return OPEN_PREFIX;
+  return Math.min(length, Math.max(OPEN_PREFIX_MIN, Math.min(OPEN_PREFIX, Math.floor(length / 64))));
+}
 
 const utf8 = new TextDecoder();
 const encoder = new TextEncoder();
@@ -747,6 +764,11 @@ export class MokujiIndex {
       this.fileLength = source.size;
     } else {
       this.source = source;
+      // As the other languages take a source's size (Go's Sizer, Python's
+      // `size`): only a whole, non-negative number of bytes is a length.
+      if (typeof source !== "string" && Number.isSafeInteger(source.size) && source.size! >= 0) {
+        this.fileLength = source.size;
+      }
     }
   }
 
@@ -819,9 +841,10 @@ export class MokujiIndex {
     const index = new MokujiIndex(source, options);
     // One request for the resident set, optimistically. SPEC.md §5 recommends
     // a layout that puts all of it at the head of the file for exactly this.
-    const prefix = await index.read(0, OPEN_PREFIX, true);
+    const asked = openPrefixLength(index.fileLength);
+    const prefix = await index.read(0, asked, true);
     // Fewer bytes than asked for is the whole file.
-    if (prefix.length < OPEN_PREFIX) index.fileLength ??= prefix.length;
+    if (prefix.length < asked) index.fileLength ??= prefix.length;
     if (prefix.length < HEADER_LEN) throw new MokujiError("not a Mokuji file");
 
     const view = new DataView(prefix.buffer, prefix.byteOffset);

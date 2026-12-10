@@ -19,9 +19,25 @@ use crate::read::{postings, Completions, RangeReader};
 /// but its size is only known after the section table has been parsed — which
 /// is itself part of it. Reading a prefix optimistically resolves that: for any
 /// file whose resident set fits, opening costs exactly one read. The value is a
-/// reader's choice, not a property of the format; it is the one the readers in
-/// the other languages make, so that a file costs the same reads in each.
+/// reader's choice, not a property of the format. The readers in the other
+/// languages make the same one for a file whose length they know, so that such
+/// a file costs the same reads in each.
+///
+/// The length of a file is known here before the first read, so the prefix is
+/// a 64th of it, between 16 KiB and 256 KiB. Of the demos' files measured when
+/// this was chosen, every one whose resident set fit in 256 KiB had it within a
+/// 64th; the others are past 256 KiB, and cost a second read either way. A file whose resident set is a
+/// larger share and smaller than 256 KiB costs a read more than it would.
+/// The other readers ask for 256 KiB where they cannot know the length, as
+/// for a URL before the first response.
 const OPEN_PREFIX: u32 = 256 * 1024;
+const OPEN_PREFIX_MIN: u32 = 16 * 1024;
+
+/// The opening read's length, for a file of `len` bytes.
+fn open_prefix_len(len: u64) -> u32 {
+    let len = u32::try_from(len).unwrap_or(u32::MAX);
+    len.min((len / 64).clamp(OPEN_PREFIX_MIN, OPEN_PREFIX))
+}
 
 /// One column of per-document numbers (`SPEC.md` §5.8).
 ///
@@ -269,7 +285,7 @@ impl<R: RangeReader> Index<R> {
 
     /// Opens a file, choosing how much of it to hold.
     pub async fn open_with(reader: R, options: OpenOptions) -> Result<Self> {
-        let prefix_len = OPEN_PREFIX.min(u32::try_from(reader.file_len()).unwrap_or(u32::MAX));
+        let prefix_len = open_prefix_len(reader.file_len());
         let prefix = reader.read_range(0, prefix_len).await?;
 
         let header = Header::parse(&prefix)?;

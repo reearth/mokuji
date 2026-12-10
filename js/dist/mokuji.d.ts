@@ -25,6 +25,9 @@ export declare const SECTION_POSITIONS: 96;
  */
 export interface Source {
     read(offset: number, length: number): Promise<Uint8Array> | Uint8Array;
+    /** The file's length in bytes, if the source knows it: offsets are then
+     * checked against it, and the opening read is sized to the file. */
+    size?: number;
 }
 /** How to open a file. */
 export interface OpenOptions {
