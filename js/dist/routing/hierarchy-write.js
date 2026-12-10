@@ -127,8 +127,14 @@ export async function writeHierarchy(input, network, options = {}) {
     };
     input.edges.forEach((e, j) => {
         // A loop is never on a cheapest path.
-        if (e.level < levels && e.from !== e.to)
-            add(index.get(e.from), index.get(e.to), e.cost, -1, -1, -1, e.level, j);
+        if (e.level >= levels || e.from === e.to)
+            return;
+        const w = options.weigh ? options.weigh(e, j) : e.cost;
+        if (w === null)
+            return;
+        if (!(Number.isSafeInteger(w) && w >= e.cost))
+            refuse(`edge ${j} weighed ${w}, not an integer no less than its cost ${e.cost}`);
+        add(index.get(e.from), index.get(e.to), w, -1, -1, -1, e.level, j);
     });
     const contracted = new Uint8Array(n);
     const rank = new Float64Array(n).fill(Infinity);
@@ -322,7 +328,7 @@ export async function writeHierarchy(input, network, options = {}) {
                     const edge = input.edges[original[id]];
                     const [lon, lat] = at(edge.to);
                     // The edge's extra numbers after the profile's, as the network has them.
-                    o.push(id, level[id], key(level[id], edge.from), key(level[id], edge.to), Math.round(lon * 1e6), Math.round(lat * 1e6), ...(edge.extra ?? []));
+                    o.push(id, level[id], key(level[id], edge.from), key(level[id], edge.to), Math.round(lon * 1e6), Math.round(lat * 1e6), edge.cost, ...(edge.extra ?? []));
                 }
             }
         }
@@ -339,7 +345,7 @@ export async function writeHierarchy(input, network, options = {}) {
         tokenizerId: "identity",
         profile: {
             id: HIERARCHY_PROFILE,
-            params: { levels, precision, "unpack-start": unpackStart, "vertex-width": 3, "edge-width": 6, "original-width": 6 + (input.edges[0]?.extra?.length ?? 0) },
+            params: { levels, precision, "unpack-start": unpackStart, "vertex-width": 3, "edge-width": 6, "original-width": 7 + (input.edges[0]?.extra?.length ?? 0), ...(options.weigh ? { costs: "weighed" } : {}) },
         },
     }));
 }

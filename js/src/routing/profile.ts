@@ -113,6 +113,9 @@ export interface HierarchyParams {
   edgeWidth: number;
   /** Numbers an original edge takes in `o`. */
   originalWidth: number;
+  /** What the hierarchy's costs are: the network's own, or the
+   * application's weights of them (`weighed`). */
+  costs: "network" | "weighed";
 }
 
 /** The parameters of a file that follows graph-ch, or a RoutingError saying
@@ -137,6 +140,7 @@ export function hierarchyParamsOf(index: MokujiIndex): HierarchyParams {
     unpackStart: at("unpack-start", 1),
     vertexWidth: at("vertex-width", 3),
     edgeWidth: at("edge-width", 6),
-    originalWidth: at("original-width", 6),
+    originalWidth: at("original-width", 7),
+    costs: p.costs === undefined || p.costs === "network" ? "network" : p.costs === "weighed" ? "weighed" : refuse("costs"),
   };
 }

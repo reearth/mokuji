@@ -34,10 +34,13 @@ export interface HierarchyCell {
 interface Unpack {
   /** A shortcut's id → the ids of the two edges it joins, and their unpack document. */
   s: Map<number, [number, number, number]>;
-  /** An original edge's id → its level, its ends' keys there, and its end's point. */
-  /** …and the numbers past the profile's. */
-  o: Map<number, { level: number; from: number; to: number; point: LonLat; extra: number[] }>;
+  /** An original edge's id → the edge (Original). */
+  o: Map<number, Original>;
 }
+
+/** An original edge, unpacked: its network level, its ends' keys there, its
+ * end's point, its cost as the network has it, and the application's numbers. */
+type Original = { level: number; from: number; to: number; point: LonLat; cost: number; extra: number[] };
 
 /** An edge of the hierarchy a search took, and where to unpack it. */
 interface Taken {
@@ -199,10 +202,11 @@ export class RoutingHierarchy {
         if (c1 < 0 || c2 < 0 || c1 >= id || c2 >= id) refuse("s");
         shortcuts.set(id, [c1, c2, at]);
       }
-      const originals = new Map<number, { level: number; from: number; to: number; point: LonLat; extra: number[] }>();
+      const originals = new Map<number, Original>();
       for (let j = 0; j < (o as number[]).length; j += ow) {
-        const [id, level, from, to, lon, lat] = (o as number[]).slice(j, j + 6) as [number, number, number, number, number, number];
-        originals.set(id, { level, from, to, point: [lon / 1e6, lat / 1e6], extra: (o as number[]).slice(j + 6, j + ow) });
+        const [id, level, from, to, lon, lat, cost] = (o as number[]).slice(j, j + 7) as [number, number, number, number, number, number, number];
+        if (cost! < 0) refuse("o");
+        originals.set(id, { level, from, to, point: [lon / 1e6, lat / 1e6], cost, extra: (o as number[]).slice(j + 7, j + ow) });
       }
       this.unpacks.set(d, { s: shortcuts, o: originals });
     });
@@ -310,6 +314,12 @@ export class RoutingHierarchy {
       if (Number.isFinite(radius[level] ?? Infinity)) {
         throw new RangeError(`the hierarchy is over levels 0 to ${L - 1}, which a search through it follows everywhere: radius[${level}] has to be Infinity`);
       }
+    }
+    // Over weights, the levels below are the network's own costs but as the
+    // application's rules weigh them alike: without rules, a route through
+    // both would be the cheapest of neither.
+    if (this.params.costs === "weighed" && L < levels && !options.rules) {
+      throw new RoutingError("the hierarchy is over weighed costs: a search through it, with levels below it, needs the rules that weigh them alike");
     }
     let reach = 0;
     for (let level = L; level < levels; level++) reach = Math.max(reach, radius[level] ?? Infinity);
@@ -606,7 +616,6 @@ export class RoutingHierarchy {
       steps.push({ state: key, ...(taken ? { taken } : {}), ...(edge ? { edge } : {}) });
     }
     steps.reverse();
-    type Original = { level: number; from: number; to: number; point: LonLat; extra: number[] };
     type Piece = { taken: Taken } | Original;
     const pieces: (Piece[] | null)[] = steps.map((s) => (s.taken ? [{ taken: s.taken }] : null));
     for (;;) {
@@ -644,7 +653,7 @@ export class RoutingHierarchy {
       }
       for (const x of ps as Original[]) {
         // Its start is where the route got to: the end of the step before.
-        edges.push({ from: x.from, to: x.to, level: x.level, points: [line[line.length - 1]!, x.point], extra: x.extra });
+        edges.push({ from: x.from, to: x.to, level: x.level, points: [line[line.length - 1]!, x.point], cost: x.cost, extra: x.extra });
         if (keys[keys.length - 1] !== x.from) keys.push(x.from);
         visit(x.to, x.point);
       }

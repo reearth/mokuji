@@ -87,9 +87,9 @@ export interface RouteEdge {
   level: number;
   /** Its ends' points. */
   points: [LonLat, LonLat];
-  /** Its cost as the network has it, not as rules weighed it; for an edge
-   * a hierarchy's was unpacked into, which `o` does not say, none. */
-  cost?: number;
+  /** Its cost as the network has it, not as rules or a hierarchy over
+   * weights weighed it. */
+  cost: number;
   /** Its numbers past the profile's: in `e` for an edge the network was
    * searched by, in `o` for one a hierarchy's was unpacked into. */
   extra: number[];

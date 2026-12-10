@@ -206,7 +206,10 @@ in TypeScript.
 §6.1): a source with its digest. The hierarchy is over that network's levels
 0 to `levels` − 1, its *upper levels*: their edges, and the vertices that
 have one. A vertex there is named by its key at the first upper level it is
-at. The hierarchy is built over the edges' costs as the network has them.
+at. The hierarchy is built over the edges' costs as the network has them,
+or, with `costs` `weighed`, over the application's weights of them: each
+edge's weight an integer no less than its cost, or the edge left out, so
+that `cost-per-km` stays a bound.
 
 **Parameters.**
 
@@ -217,7 +220,8 @@ at. The hierarchy is built over the edges' costs as the network has them.
 | `unpack-start` | uint | yes | The first unpack document |
 | `vertex-width` | uint | yes | Numbers a vertex takes in `p`, at least 3 |
 | `edge-width` | uint | yes | Numbers an edge takes in `e`, at least 6 |
-| `original-width` | uint | yes | Numbers an original edge takes in `o`, at least 6 |
+| `original-width` | uint | yes | Numbers an original edge takes in `o`, at least 7 |
+| `costs` | text | no | What the hierarchy's costs are: `network`, the network's own, unless given; or `weighed`. In the profile from its first release, so a reader knows it and refuses another value |
 
 A reader ignores a parameter it does not know, and does not search a file
 whose parameters it cannot use, or that is not bound to the network it is
@@ -264,8 +268,9 @@ for, so that a path found in the hierarchy is told as the network's edges:
   edges it joins in order, and the unpack document of their owner, which is
   the vertex the shortcut passes.
 - `o`: the original edges, `original-width` numbers each: the `id`, the
-  network level it is at, its start's key and its end's at that level, and
-  its end's longitude and latitude as the network writes them.
+  network level it is at, its start's key and its end's at that level, its
+  end's longitude and latitude as the network writes them, and its cost as
+  the network has it, whatever the hierarchy weighed it.
 
 As in `graph-cells`, each is a flat array of integers and may be empty,
 numbers past the profile's and other keys are the application's, and a
@@ -283,6 +288,13 @@ into the vertices those come from, by climbing from them by document ID;
 then searches forward, up, across the core, down those edges, and off the
 upper levels near an end; and reads the unpack documents of the edges it
 took, a round for each depth of shortcuts.
+
+Over weights, the question is the route cheapest by them: the levels below
+the upper ones are weighed as the hierarchy weighed its edges, which only
+the application can do (in the routing engine, by its rules). A reader that
+cannot does not search such a file with levels below it; over every level,
+it searches it as any other. A route's cost is then its weight, and the
+edges it took say their costs.
 
 ## Candidates
 

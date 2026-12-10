@@ -428,7 +428,7 @@ test("a shortcut unpacked into itself is an error, not a loop", async () => {
   const ch = await builder.finish(encodeMetadata({
     sources: [{ contentHash: SOURCE.sources[0].contentHash, bound: { digest: network.digest, length: file.length } }],
     tokenizerId: "identity",
-    profile: { id: "graph-ch", params: { levels: 1, precision: 5, "unpack-start": 1, "vertex-width": 3, "edge-width": 6, "original-width": 6 } },
+    profile: { id: "graph-ch", params: { levels: 1, precision: 5, "unpack-start": 1, "vertex-width": 3, "edge-width": 6, "original-width": 7 } },
   }));
   const hierarchy = await RoutingHierarchy.open(new Blob([ch]), graph);
   await assert.rejects(hierarchy.route(points[0], points[1]), RoutingError);
@@ -625,6 +625,63 @@ test("over a hierarchy of the upper levels and the streets near the ends, rules 
   const hierarchy = await RoutingHierarchy.open(new Blob([ch]), await open(file));
   const route = await hierarchy.route(points[at(0, 0)], points[at(9, 9)], { rules: none, radius: [Infinity, Infinity, 100_000] });
   assert.equal(route.found, false);
+});
+
+test("a hierarchy over weights finds the route cheapest by them, with rules weighing the levels below alike, and edges keep their network costs", async () => {
+  const { points, edges, at } = grid(10);
+  const named = edges.map((e, i) => ({ ...e, extra: [i] }));
+  const input = { points, edges: named, precisions: [4, 5, 6], cost: "ds", metadata: SOURCE };
+  const file = await writeGraph(input);
+  // The trunk road (level 0) weighed at 4 times, one of its edges left out,
+  // and the streets of one row (level 2) weighed at 3 times.
+  const out = named.findIndex((e) => e.level === 0 && e.from === at(5, 3) && e.to === at(5, 4));
+  const weight = (e, i) => (i === out ? null : e.level === 0 ? e.cost * 4 : e.level === 2 && points[e.from][1] === points[at(0, 2)][1] && points[e.to][1] === points[e.from][1] ? e.cost * 3 : e.cost);
+  const weighed = named.flatMap((e, i) => (weight(e, i) === null ? [] : [{ ...e, cost: weight(e, i) }]));
+  // The weights change the cheapest route of each pair.
+  for (const [a, b] of [[at(5, 0), at(5, 9)], [at(0, 2), at(9, 2)], [at(1, 1), at(8, 8)], [at(9, 9), at(0, 0)]]) {
+    assert.ok(cheapest(points, weighed, a, b) > cheapest(points, named, a, b), `${a} → ${b}`);
+  }
+  for (const levels of [1, 2]) {
+    const ch = await writeHierarchy(input, file, { levels, core: 8, weigh: weight });
+    const index = await MokujiIndex.open(new Blob([ch]));
+    assert.equal(index.profile.params.costs, "weighed");
+    // Below the hierarchy, the network's edges as the hierarchy weighs them.
+    const rules = {
+      start: () => 0,
+      id: () => 0,
+      step: (state, step) => {
+        if (step.kind !== "edge" || step.from.source !== "network") return { state };
+        const w = weight(named[step.numbers[3]], step.numbers[3]);
+        return w === null ? null : { state, cost: w };
+      },
+    };
+    const radius = levels === 1 ? [Infinity, 100_000, 100_000] : [Infinity, Infinity, 100_000];
+    for (const [a, b] of [
+      [at(5, 0), at(5, 9)],
+      [at(0, 2), at(9, 2)],
+      [at(1, 1), at(8, 8)],
+      [at(9, 9), at(0, 0)],
+    ]) {
+      const hierarchy = await RoutingHierarchy.open(new Blob([ch]), await open(file));
+      const route = await hierarchy.route(points[a], points[b], { rules, radius });
+      assert.equal(route.found, true);
+      assert.equal(route.cost, cheapest(points, weighed, a, b), `${levels}: ${a} → ${b}`);
+      // Each edge's cost is the network's, and their weights add up to the route's.
+      for (const e of route.edges) assert.equal(e.cost, named[e.extra[0]].cost);
+      assert.equal(route.edges.reduce((sum, e) => sum + weight(named[e.extra[0]], e.extra[0]), 0), route.cost);
+      assert.ok(route.edges.every((e) => e.extra[0] !== out));
+    }
+    // Without rules, the levels below would be searched by their own costs.
+    const hierarchy = await RoutingHierarchy.open(new Blob([ch]), await open(file));
+    await assert.rejects(hierarchy.route(points[at(0, 0)], points[at(9, 9)], { radius }), /weighed costs/);
+  }
+  // Over every level, no level is below: no rules are needed.
+  const all = await writeHierarchy(input, file, { levels: 3, core: 8, weigh: weight });
+  const route = await (await RoutingHierarchy.open(new Blob([all]), await open(file))).route(points[at(1, 1)], points[at(8, 8)]);
+  assert.equal(route.cost, cheapest(points, weighed, at(1, 1), at(8, 8)));
+  // A weight below the cost, or not an integer, is refused.
+  await assert.rejects(writeHierarchy(input, file, { weigh: (e) => e.cost - 1 }), /no less than its cost/);
+  await assert.rejects(writeHierarchy(input, file, { weigh: (e) => e.cost + 0.5 }), /no less than its cost/);
 });
 
 test("snapTo keeps an end off a vertex over a hierarchy that snaps in its own cells", async () => {

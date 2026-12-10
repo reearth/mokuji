@@ -90,6 +90,7 @@ export function hierarchyParamsOf(index) {
         unpackStart: at("unpack-start", 1),
         vertexWidth: at("vertex-width", 3),
         edgeWidth: at("edge-width", 6),
-        originalWidth: at("original-width", 6),
+        originalWidth: at("original-width", 7),
+        costs: p.costs === undefined || p.costs === "network" ? "network" : p.costs === "weighed" ? "weighed" : refuse("costs"),
     };
 }

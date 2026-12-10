@@ -1,5 +1,5 @@
 import type { Metadata } from "../writer.js";
-import type { GraphInput } from "./write.js";
+import type { EdgeInput, GraphInput } from "./write.js";
 /** How a hierarchy is built. */
 export interface HierarchyOptions {
     /** How many of the network's levels, from 0, it is over: 1 unless given. */
@@ -14,6 +14,11 @@ export interface HierarchyOptions {
     metadata?: Omit<Metadata, "tokenizerId" | "profile" | "sources"> & {
         sources?: Metadata["sources"];
     };
+    /** The application's weight of an edge of the upper levels, its place in
+     * `input.edges` given: an integer no less than its cost, or null to leave
+     * it out. With it, the hierarchy is over weights (`costs: weighed`), and a
+     * search through it needs rules that weigh the levels below alike. */
+    weigh?: (edge: EdgeInput, index: number) => number | null;
 }
 /** A hierarchy over the network `input` describes, bound to `network`, the
  * graph-cells file `writeGraph` wrote from the same input. */

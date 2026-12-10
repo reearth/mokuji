@@ -422,6 +422,13 @@ gives each edge, in numbers of its own, what a rule asks of its ends (Re:Earth
 Whereabouts' drive hierarchy gives its first and last segment, and the
 vertices after its start and before its end).
 
+A hierarchy may be built over the application's weights instead of the
+network's costs (`writeHierarchy(input, file, { weigh })`: an integer no
+less than an edge's cost, or null to leave it out), as a drive off
+motorways leaves motorways out and weighs toll roads at five times. A search through it with levels
+below needs rules that weigh those alike, and refuses without; the route's
+`cost` is its weight, and each of its `edges` says its own cost.
+
 A server answering many routes over one hierarchy reads its core once,
 `await RoutingHierarchy.readCore(index)`, and gives it to each
 `new RoutingHierarchy(index, graph, core)`, which then reads it neither from

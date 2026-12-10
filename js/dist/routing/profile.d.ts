@@ -49,6 +49,9 @@ export interface HierarchyParams {
     edgeWidth: number;
     /** Numbers an original edge takes in `o`. */
     originalWidth: number;
+    /** What the hierarchy's costs are: the network's own, or the
+     * application's weights of them (`weighed`). */
+    costs: "network" | "weighed";
 }
 /** The parameters of a file that follows graph-ch, or a RoutingError saying
  * why it cannot be searched. Parameters the profile does not name are

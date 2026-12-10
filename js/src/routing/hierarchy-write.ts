@@ -7,7 +7,7 @@ import { MokujiBuilder, encodeMetadata, writeParams } from "../writer.js";
 import type { Metadata } from "../writer.js";
 import { HIERARCHY_PROFILE, RoutingError, paramsOf } from "./profile.js";
 import { layout, writeGraph } from "./write.js";
-import type { GraphInput } from "./write.js";
+import type { EdgeInput, GraphInput } from "./write.js";
 
 /** How a hierarchy is built. */
 export interface HierarchyOptions {
@@ -21,6 +21,11 @@ export interface HierarchyOptions {
   /** The metadata, but for the source the network is, which is added. The
    * tokenizer is `identity` and the profile graph-ch, whatever this says. */
   metadata?: Omit<Metadata, "tokenizerId" | "profile" | "sources"> & { sources?: Metadata["sources"] };
+  /** The application's weight of an edge of the upper levels, its place in
+   * `input.edges` given: an integer no less than its cost, or null to leave
+   * it out. With it, the hierarchy is over weights (`costs: weighed`), and a
+   * search through it needs rules that weigh the levels below alike. */
+  weigh?: (edge: EdgeInput, index: number) => number | null;
 }
 
 /** Records an unpack document holds before the next is begun; a vertex's are
@@ -142,7 +147,11 @@ export async function writeHierarchy(input: GraphInput, network: Uint8Array, opt
   };
   input.edges.forEach((e, j) => {
     // A loop is never on a cheapest path.
-    if (e.level < levels && e.from !== e.to) add(index.get(e.from)!, index.get(e.to)!, e.cost, -1, -1, -1, e.level, j);
+    if (e.level >= levels || e.from === e.to) return;
+    const w = options.weigh ? options.weigh(e, j) : e.cost;
+    if (w === null) return;
+    if (!(Number.isSafeInteger(w) && w >= e.cost)) refuse(`edge ${j} weighed ${w}, not an integer no less than its cost ${e.cost}`);
+    add(index.get(e.from)!, index.get(e.to)!, w, -1, -1, -1, e.level, j);
   });
 
   const contracted = new Uint8Array(n);
@@ -316,7 +325,7 @@ export async function writeHierarchy(input: GraphInput, network: Uint8Array, opt
           const edge = input.edges[original[id]!]!;
           const [lon, lat] = at(edge.to);
           // The edge's extra numbers after the profile's, as the network has them.
-          o.push(id, level[id]!, key(level[id]!, edge.from), key(level[id]!, edge.to), Math.round(lon * 1e6), Math.round(lat * 1e6), ...(edge.extra ?? []));
+          o.push(id, level[id]!, key(level[id]!, edge.from), key(level[id]!, edge.to), Math.round(lon * 1e6), Math.round(lat * 1e6), edge.cost, ...(edge.extra ?? []));
         }
       }
     }
@@ -335,7 +344,7 @@ export async function writeHierarchy(input: GraphInput, network: Uint8Array, opt
       tokenizerId: "identity",
       profile: {
         id: HIERARCHY_PROFILE,
-        params: { levels, precision, "unpack-start": unpackStart, "vertex-width": 3, "edge-width": 6, "original-width": 6 + (input.edges[0]?.extra?.length ?? 0) },
+        params: { levels, precision, "unpack-start": unpackStart, "vertex-width": 3, "edge-width": 6, "original-width": 7 + (input.edges[0]?.extra?.length ?? 0), ...(options.weigh ? { costs: "weighed" } : {}) },
       },
     }),
   );

@@ -64,7 +64,7 @@ and the route with levels is compared against it.
 | Vertices | 120,264 |
 | Edges | 277,056, one a direction; 22,465 of them on main roads |
 | `roads.mokuji` | 2.3 MB: 29 cells of main roads (level 0, precision 5), 576 of the rest (level 1, precision 6) |
-| `roads-ch.mokuji` | 11.7 MB, bound to `roads.mokuji`, written in about 10 s |
+| `roads-ch.mokuji` | 12.1 MB, bound to `roads.mokuji`, written in about 10 s |
 
 A search is A\*. Its bound is the straight line at the fastest speed. When
 an edge that would improve on the best time known leads into a cell not read
@@ -73,12 +73,12 @@ waiting costs rounds × the round trip. The routes run between stations.
 
 | Route | Straight line | Quickest | Cells only: rounds, cells, KB | With the ring | With levels | Levels and the ring | Levels' route | Hierarchy: rounds, cells, KB |
 |---|---|---|---|---|---|---|---|---|
-| 和光市 → 成増 | 2.1 km | 4.6 min | 2, 30, 242 | 2, 31, 242 | 2, 30, 242 | 2, 31, 242 | 4.6 min | 6, 18, 384 |
-| 和光市 → 朝霞台 | 3.7 km | 10.4 min | 65, 91, 404 | 33, 117, 523 | 18, 44, 244 | 10, 50, 257 | 10.4 min | 7, 19, 431 |
-| 和光市 → 志木 | 6.1 km | 12.2 min | 97, 126, 506 | 48, 147, 603 | 15, 44, 249 | 9, 54, 283 | 12.2 min | 6, 19, 482 |
-| 和光市 → 練馬 | 6.8 km | 13.0 min | 98, 129, 699 | 49, 151, 811 | 18, 49, 322 | 8, 57, 362 | 13.0 min (+0.1%) | 7, 19, 520 |
-| 和光市 → 赤羽 | 9.9 km | 18.4 min | 245, 277, 1221 | 121, 303, 1328 | 18, 50, 315 | 9, 59, 351 | 18.4 min | 7, 19, 470 |
-| 志木 → 赤羽 | 14.2 km | 24.0 min | 336, 368, 1352 | 155, 389, 1442 | 22, 54, 322 | 15, 70, 376 | 24.0 min | 7, 19, 506 |
+| 和光市 → 成増 | 2.1 km | 4.6 min | 2, 30, 242 | 2, 31, 242 | 2, 30, 242 | 2, 31, 242 | 4.6 min | 6, 18, 386 |
+| 和光市 → 朝霞台 | 3.7 km | 10.4 min | 65, 91, 404 | 33, 117, 523 | 18, 44, 244 | 9, 51, 260 | 10.4 min | 7, 19, 437 |
+| 和光市 → 志木 | 6.1 km | 12.2 min | 97, 126, 506 | 48, 147, 603 | 16, 45, 252 | 9, 57, 292 | 12.2 min | 6, 19, 490 |
+| 和光市 → 練馬 | 6.8 km | 13.0 min | 98, 129, 699 | 49, 151, 811 | 19, 50, 326 | 9, 61, 376 | 13.0 min (+0.1%) | 7, 19, 528 |
+| 和光市 → 赤羽 | 9.9 km | 18.4 min | 245, 277, 1221 | 121, 303, 1328 | 19, 51, 319 | 10, 63, 364 | 18.4 min | 7, 19, 478 |
+| 志木 → 赤羽 | 14.2 km | 24.0 min | 336, 368, 1352 | 155, 389, 1442 | 22, 54, 322 | 15, 70, 376 | 24.0 min | 7, 19, 517 |
 
 Opening a file reads 256 KB more, in 2 reads: the first read of 256 KiB,
 then what is left of the table of contents, if anything.
@@ -171,8 +171,8 @@ is the first round alone. The rounds after it unpack the route, a round for
 each depth of shortcuts, and give its points.
 
 Over the 60 random pairs, all 60 routes are the quickest, in 5 to 12 rounds
-(median 8) and 246 to 715 KB (median 505). The core costs bytes on a short
-route: 384 KB from 和光市 to 成増, where the cells alone read 242.
+(median 8) and 247 to 732 KB (median 515). The core costs bytes on a short
+route: 386 KB from 和光市 to 成増, where the cells alone read 242.
 
 The core's size is the trade. With 1,000 vertices, the six routes take 8
 to 13 rounds for 335 to 478 KB; with 4,000, 5 to 7 rounds for 512 to 654
