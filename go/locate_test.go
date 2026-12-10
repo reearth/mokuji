@@ -77,6 +77,25 @@ func TestGeohashAgreesWithThePublishedExample(t *testing.T) {
 	}
 }
 
+func TestCellsAroundPutsThePointFirstThenWrapsAndStopsAtTheEdges(t *testing.T) {
+	cases := []struct {
+		lat, lon  float64
+		precision int
+		nearest   bool
+		want      []string
+	}{
+		{35.6812, 139.7671, 5, false, []string{"xn76u", "xn76e", "xn76s", "xn76t", "xn76g", "xn76v", "xn775", "xn77h", "xn77j"}},
+		{35.6812, 139.7671, 5, true, []string{"xn76u", "xn76g", "xn77h", "xn775"}},
+		{0, 179.99, 3, false, []string{"xbp", "rzy", "rzz", "2pb", "xbn", "800", "xbq", "xbr", "802"}},
+		{89.99, 0, 2, false, []string{"up", "gy", "un", "uq", "gz", "ur"}},
+	}
+	for _, c := range cases {
+		if got := CellsAround(c.lat, c.lon, c.precision, c.nearest); !slices.Equal(got, c.want) {
+			t.Errorf("CellsAround(%v, %v, %d, %v) = %v, want %v", c.lat, c.lon, c.precision, c.nearest, got, c.want)
+		}
+	}
+}
+
 func TestDecodeRingsClosesEachRingAndContainsIsEvenOdd(t *testing.T) {
 	rings := must(DecodeRings("0,0,10,0,0,10,-10,0;3,3,4,0,0,4,-4,0", 1))
 	if want := [][2]float64{{0, 0}, {10, 0}, {10, 10}, {0, 10}, {0, 0}}; !reflect.DeepEqual(rings[0], want) {

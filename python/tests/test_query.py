@@ -12,6 +12,7 @@ from mokuji import (
     MokujiIndex,
     Provenance,
     WriteOptions,
+    cells_around,
     contains,
     decode_rings,
     geohash,
@@ -100,6 +101,18 @@ class LookupPrefixTest(unittest.TestCase):
 class CoveringsTest(unittest.TestCase):
     def test_geohash_agrees_with_the_published_example(self):
         self.assertEqual(geohash(57.64911, 10.40744, 11), "u4pruydqqvj")
+
+    def test_cells_around_puts_the_point_first_then_wraps_and_stops_at_the_edges(self):
+        self.assertEqual(
+            cells_around(35.6812, 139.7671, 5),
+            ["xn76u", "xn76e", "xn76s", "xn76t", "xn76g", "xn76v", "xn775", "xn77h", "xn77j"],
+        )
+        self.assertEqual(cells_around(35.6812, 139.7671, 5, nearest=True), ["xn76u", "xn76g", "xn77h", "xn775"])
+        self.assertEqual(
+            cells_around(0.0, 179.99, 3),
+            ["xbp", "rzy", "rzz", "2pb", "xbn", "800", "xbq", "xbr", "802"],
+        )
+        self.assertEqual(cells_around(89.99, 0.0, 2), ["up", "gy", "un", "uq", "gz", "ur"])
 
     def test_decode_rings_closes_each_ring_and_contains_is_even_odd(self):
         rings = decode_rings("0,0,10,0,0,10,-10,0;3,3,4,0,0,4,-4,0", 1)

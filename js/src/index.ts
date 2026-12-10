@@ -43,6 +43,7 @@ export type {
   TermEntry,
 } from "./mokuji.js";
 export {
+  cellsAround,
   contains,
   decodeRings,
   fieldsOf,

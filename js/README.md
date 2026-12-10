@@ -171,6 +171,19 @@ the origin private file system.
 ```ts
 import { openAsBlob } from "node:fs";
 
+A file keyed by geohash cells of one precision, the places in each cell say,
+is asked about a point by looking in its cell and the ones around it, since a
+point near an edge has neighbours across it. `cellsAround` gives those cells,
+the point's own first: its cell and the eight around it, or with `nearest`
+the cell and the three on the point's side of it.
+
+```ts
+import { cellsAround } from "mokuji";
+
+cellsAround(35.6812, 139.7671, 5);       // ["xn76u", "xn76e", … 9 cells]
+cellsAround(35.6812, 139.7671, 5, true); // ["xn76u", "xn76g", "xn77h", "xn775"]
+```
+
 const index = await MokujiIndex.open(await openAsBlob("./postal.mokuji"));
 ```
 

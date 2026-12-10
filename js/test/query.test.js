@@ -10,6 +10,7 @@ import {
   MokujiBuilder,
   MokujiError,
   MokujiIndex,
+  cellsAround,
   contains,
   decodeRings,
   encodeMetadata,
@@ -58,6 +59,13 @@ test("lookupPrefix: the limit counts documents", async () => {
 
 test("geohash agrees with the published example", () => {
   assert.equal(geohash(57.64911, 10.40744, 11), "u4pruydqqvj");
+});
+
+test("cellsAround: the point's cell first, then its neighbours, wrapping and stopping at the edges", () => {
+  assert.deepEqual(cellsAround(35.6812, 139.7671, 5), ["xn76u", "xn76e", "xn76s", "xn76t", "xn76g", "xn76v", "xn775", "xn77h", "xn77j"]);
+  assert.deepEqual(cellsAround(35.6812, 139.7671, 5, true), ["xn76u", "xn76g", "xn77h", "xn775"]);
+  assert.deepEqual(cellsAround(0, 179.99, 3), ["xbp", "rzy", "rzz", "2pb", "xbn", "800", "xbq", "xbr", "802"]);
+  assert.deepEqual(cellsAround(89.99, 0, 2), ["up", "gy", "un", "uq", "gz", "ur"]);
 });
 
 test("decodeRings closes each ring; contains is even-odd, so a hole is outside", () => {

@@ -4,6 +4,6 @@
 export { MokujiIndex, MokujiCollection, SECTION_COMPLETIONS, SECTION_DIGEST, SECTION_DOC_ATTRIBUTES, SECTION_DOC_LENGTHS, SECTION_META, SECTION_PAYLOAD, SECTION_PAYLOAD_OFFSETS, SECTION_POSITIONS, SECTION_POSTINGS, SECTION_TERM_BLOCKS, SECTION_TERM_BLOCK_OFFSETS, SECTION_TERM_INDEX, decodeCbor, } from "./mokuji.js";
 export { BuildError, MokujiError, NoColumnError } from "./errors.js";
 export { MANIFEST_VERSION, checkManifest, manifestToJson, parseManifest, within } from "./manifest.js";
-export { contains, decodeRings, fieldsOf, geohash, locate, lookupPrefix, precisionsOf, scaleOf, } from "./query.js";
+export { cellsAround, contains, decodeRings, fieldsOf, geohash, locate, lookupPrefix, precisionsOf, scaleOf, } from "./query.js";
 export { SPLITTERS, TOKENIZERS, bigram, jaAddress, nameList } from "./tokenizers.js";
 export { GENERATOR_NAME, MokujiBuilder, SECTION_APPLICATION_MIN, VERSION, encodeCbor, encodeMetadata, split, writeParams, } from "./writer.js";

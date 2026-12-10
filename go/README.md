@@ -172,6 +172,17 @@ defer func() { _ = postal.Close() }()
 postal.Lookup(ctx, "1000005", 10)
 ```
 
+A file keyed by geohash cells of one precision, the places in each cell say,
+is asked about a point by looking in its cell and the ones around it, since a
+point near an edge has neighbours across it. `CellsAround` gives those cells,
+the point's own first: its cell and the eight around it, or with `nearest`
+the cell and the three on the point's side of it.
+
+```go
+mokuji.CellsAround(35.6812, 139.7671, 5, false) // [xn76u xn76e … 9 cells]
+mokuji.CellsAround(35.6812, 139.7671, 5, true)  // [xn76u xn76g xn77h xn775]
+```
+
 `OpenWith` with `OpenOptions{ResidentDictionary: true}` holds the whole term
 dictionary: one more request at open and its stored size in memory, and then
 a term lookup costs no request at all.

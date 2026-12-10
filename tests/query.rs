@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mokuji::meta::{cbor_map, ContentHash, Generator, Meta, Source, Tokenizer, Value};
 use mokuji::query::{
-    contains, decode_rings, geohash, locate, lookup_prefix, LocateOptions, PrefixMatch,
+    cells_around, contains, decode_rings, geohash, locate, lookup_prefix, LocateOptions,
+    PrefixMatch,
 };
 use mokuji::write::{Builder, Options};
 use mokuji::{block_on, Error, MokujiIndex, SliceReader};
@@ -97,6 +98,26 @@ fn lookup_prefix_limit_counts_documents() {
 #[test]
 fn geohash_agrees_with_the_published_example() {
     assert_eq!(geohash(57.64911, 10.40744, 11), "u4pruydqqvj");
+}
+
+#[test]
+fn cells_around_puts_the_point_first_then_wraps_and_stops_at_the_edges() {
+    assert_eq!(
+        cells_around(35.6812, 139.7671, 5, false),
+        ["xn76u", "xn76e", "xn76s", "xn76t", "xn76g", "xn76v", "xn775", "xn77h", "xn77j"]
+    );
+    assert_eq!(
+        cells_around(35.6812, 139.7671, 5, true),
+        ["xn76u", "xn76g", "xn77h", "xn775"]
+    );
+    assert_eq!(
+        cells_around(0.0, 179.99, 3, false),
+        ["xbp", "rzy", "rzz", "2pb", "xbn", "800", "xbq", "xbr", "802"]
+    );
+    assert_eq!(
+        cells_around(89.99, 0.0, 2, false),
+        ["up", "gy", "un", "uq", "gz", "ur"]
+    );
 }
 
 #[test]

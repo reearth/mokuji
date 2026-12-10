@@ -96,6 +96,39 @@ def geohash(lat, lon, precision):
     return "".join(out)
 
 
+def cells_around(lat, lon, precision, nearest=False):
+    """The cells to look in around a point, the point's own first, for a file
+    keyed by geohash cells of one precision: a point near its cell's edge has
+    neighbours across it. The cell and the eight around it; or, `nearest`, the
+    cell and the three on the side of the point within it, which still reach
+    half a cell in every direction. Longitude wraps at the antimeridian; past a
+    pole there are no cells, and fewer come back."""
+    # Coordinates are taken to be finite and the precision one a geohash has;
+    # past those the four readers part, as `geohash` lets them, unchecked.
+    # A cell's size: 5 bits a character, longitude taking the odd one.
+    bits = 5 * precision
+    lon_bits = (bits + 1) // 2
+    h = 180 / 2 ** (bits - lon_bits)
+    w = 360 / 2 ** lon_bits
+    # The centre of the point's cell. A neighbour is a whole cell from it, so
+    # its point lands mid-cell, never on a boundary.
+    c_lat = (math.floor((lat + 90) / h) + 0.5) * h - 90
+    c_lon = (math.floor((lon + 180) / w) + 0.5) * w - 180
+    rows = [0, 1 if lat >= c_lat else -1] if nearest else [-1, 0, 1]
+    cols = [0, 1 if lon >= c_lon else -1] if nearest else [-1, 0, 1]
+    out = [geohash(lat, lon, precision)]
+    for dy in rows:
+        for dx in cols:
+            y = c_lat + dy * h
+            if y < -90 or y > 90:
+                continue
+            x = math.fmod(c_lon + dx * w + 540, 360) - 180
+            cell = geohash(y, x, precision)
+            if cell not in out:
+                out.append(cell)
+    return out
+
+
 def _attr(index, name):
     value = _field(_field(index.meta, "attrs"), name)
     return value if isinstance(value, str) else None

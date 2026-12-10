@@ -24,6 +24,15 @@ export interface PrefixHit {
 export declare function lookupPrefix(index: MokujiIndex, normalized: string, limit?: number, readings?: string[]): Promise<PrefixHit[]>;
 /** The geohash cell of `precision` characters holding (lat, lon). */
 export declare function geohash(lat: number, lon: number, precision: number): string;
+/**
+ * The cells to look in around a point, the point's own first, for a file
+ * keyed by geohash cells of one precision: a point near its cell's edge has
+ * neighbours across it. The cell and the eight around it; or, `nearest`, the
+ * cell and the three on the side of the point within it, which still reach
+ * half a cell in every direction. Longitude wraps at the antimeridian; past a
+ * pole there are no cells, and fewer come back.
+ */
+export declare function cellsAround(lat: number, lon: number, precision: number, nearest?: boolean): string[];
 /** The geohash precisions the file is keyed at (`geohash-precisions`, such
  * as `5,6,7`), or null when it does not say. */
 export declare function precisionsOf(index: MokujiIndex): number[] | null;

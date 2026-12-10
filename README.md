@@ -70,7 +70,7 @@ languages, with the same API.
 | | Contents |
 |---|---|
 | `mokuji` (`src/lib.rs`) | Search a file in what a person types: `lookup`, `complete`, `search`, `rank`; and `MokujiCollection`, a manifest's segments asked as one |
-| `mokuji::query` | Questions of more than one lookup: `lookup_prefix`, which falls back to the term a query runs past, and `locate`, the polygons holding a point in a file of geohash coverings |
+| `mokuji::query` | Questions of more than one lookup: `lookup_prefix`, which falls back to the term a query runs past, and `locate`, the polygons holding a point in a file of geohash coverings; `cells_around`, the cells to look in around a point |
 | `mokuji::format` | Byte layout: header, section table, codec identifiers. No I/O |
 | `mokuji::codec` | Integer and string codecs used inside blocks |
 | `mokuji::read` | `RangeReader` and `BlockingRangeReader`, the two ways to hand the reader bytes (an HTTP client is the caller's: see the crate docs), a `FileReader` that reads a file on disk a range at a time, and the reader for each section |

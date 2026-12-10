@@ -166,6 +166,51 @@ func Geohash(lat, lon float64, precision int) string {
 	return string(out)
 }
 
+// CellsAround is the cells to look in around a point, the point's own first,
+// for a file keyed by geohash cells of one precision: a point near its cell's
+// edge has neighbours across it. The cell and the eight around it; or,
+// nearest, the cell and the three on the side of the point within it, which
+// still reach half a cell in every direction. Longitude wraps at the
+// antimeridian; past a pole there are no cells, and fewer come back.
+func CellsAround(lat, lon float64, precision int, nearest bool) []string {
+	// Coordinates are taken to be finite and the precision one a geohash has;
+	// past those the four readers part, as Geohash lets them, unchecked.
+	// A cell's size: 5 bits a character, longitude taking the odd one.
+	bits := 5 * precision
+	lonBits := (bits + 1) / 2
+	h := 180 / math.Pow(2, float64(bits-lonBits))
+	w := 360 / math.Pow(2, float64(lonBits))
+	// The centre of the point's cell. A neighbour is a whole cell from it, so
+	// its point lands mid-cell, never on a boundary.
+	cLat := (math.Floor((lat+90)/h)+0.5)*h - 90
+	cLon := (math.Floor((lon+180)/w)+0.5)*w - 180
+	rows, cols := []float64{-1, 0, 1}, []float64{-1, 0, 1}
+	if nearest {
+		rows, cols = []float64{0, -1}, []float64{0, -1}
+		if lat >= cLat {
+			rows[1] = 1
+		}
+		if lon >= cLon {
+			cols[1] = 1
+		}
+	}
+	out := []string{Geohash(lat, lon, precision)}
+	for _, dy := range rows {
+		for _, dx := range cols {
+			y := cLat + dy*h
+			if y < -90 || y > 90 {
+				continue
+			}
+			x := math.Mod(cLon+dx*w+540, 360) - 180
+			cell := Geohash(y, x, precision)
+			if !slices.Contains(out, cell) {
+				out = append(out, cell)
+			}
+		}
+	}
+	return out
+}
+
 func attr(ix *Index, name string) (string, bool) {
 	text, ok := field(field(ix.Meta, "attrs"), name).(string)
 	return text, ok

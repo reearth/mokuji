@@ -175,6 +175,19 @@ with MokujiIndex.open("postal.mokuji") as postal:
     postal.lookup("1000005", 10)
 ```
 
+A file keyed by geohash cells of one precision, the places in each cell say,
+is asked about a point by looking in its cell and the ones around it, since a
+point near an edge has neighbours across it. `cells_around` gives those cells,
+the point's own first: its cell and the eight around it, or with `nearest`
+the cell and the three on the point's side of it.
+
+```python
+from mokuji import cells_around
+
+cells_around(35.6812, 139.7671, 5)                # ["xn76u", "xn76e", … 9 cells]
+cells_around(35.6812, 139.7671, 5, nearest=True)  # ["xn76u", "xn76g", "xn77h", "xn775"]
+```
+
 A file already in memory is a `BytesSource`. `resident_dictionary=True` holds
 the whole term dictionary as stored, at one more read when opening, and then
 a term lookup costs no read at all (SPEC.md §4.2):

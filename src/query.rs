@@ -155,6 +155,47 @@ pub fn geohash(lat: f64, lon: f64, precision: usize) -> String {
     out
 }
 
+/// The cells to look in around a point, the point's own first, for a file
+/// keyed by geohash cells of one precision: a point near its cell's edge has
+/// neighbours across it. The cell and the eight around it; or, `nearest`, the
+/// cell and the three on the side of the point within it, which still reach
+/// half a cell in every direction. Longitude wraps at the antimeridian; past a
+/// pole there are no cells, and fewer come back.
+pub fn cells_around(lat: f64, lon: f64, precision: usize, nearest: bool) -> Vec<String> {
+    // Coordinates are taken to be finite and the precision one a geohash has;
+    // past those the four readers part, as `geohash` lets them, unchecked.
+    // A cell's size: 5 bits a character, longitude taking the odd one.
+    let bits = 5 * precision as i32;
+    let lon_bits = (bits + 1) / 2;
+    let h = 180.0 / 2f64.powi(bits - lon_bits);
+    let w = 360.0 / 2f64.powi(lon_bits);
+    // The centre of the point's cell. A neighbour is a whole cell from it, so
+    // its point lands mid-cell, never on a boundary.
+    let c_lat = (((lat + 90.0) / h).floor() + 0.5) * h - 90.0;
+    let c_lon = (((lon + 180.0) / w).floor() + 0.5) * w - 180.0;
+    let side = |at: f64, centre: f64| if at >= centre { 1.0 } else { -1.0 };
+    let (rows, cols): (Vec<f64>, Vec<f64>) = if nearest {
+        (vec![0.0, side(lat, c_lat)], vec![0.0, side(lon, c_lon)])
+    } else {
+        (vec![-1.0, 0.0, 1.0], vec![-1.0, 0.0, 1.0])
+    };
+    let mut out = vec![geohash(lat, lon, precision)];
+    for dy in &rows {
+        for dx in &cols {
+            let y = c_lat + dy * h;
+            if !(-90.0..=90.0).contains(&y) {
+                continue;
+            }
+            let x = (c_lon + dx * w + 540.0) % 360.0 - 180.0;
+            let cell = geohash(y, x, precision);
+            if !out.contains(&cell) {
+                out.push(cell);
+            }
+        }
+    }
+    out
+}
+
 fn attr<'a, R: RangeReader>(index: &'a MokujiIndex<R>, name: &str) -> Option<&'a str> {
     index
         .meta()

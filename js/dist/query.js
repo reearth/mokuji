@@ -90,6 +90,42 @@ export function geohash(lat, lon, precision) {
     }
     return out;
 }
+/**
+ * The cells to look in around a point, the point's own first, for a file
+ * keyed by geohash cells of one precision: a point near its cell's edge has
+ * neighbours across it. The cell and the eight around it; or, `nearest`, the
+ * cell and the three on the side of the point within it, which still reach
+ * half a cell in every direction. Longitude wraps at the antimeridian; past a
+ * pole there are no cells, and fewer come back.
+ */
+export function cellsAround(lat, lon, precision, nearest = false) {
+    // Coordinates are taken to be finite and the precision one a geohash has;
+    // past those the four readers part, as `geohash` lets them, unchecked.
+    // A cell's size: 5 bits a character, longitude taking the odd one.
+    const bits = 5 * precision;
+    const lonBits = Math.ceil(bits / 2);
+    const h = 180 / 2 ** (bits - lonBits);
+    const w = 360 / 2 ** lonBits;
+    // The centre of the point's cell. A neighbour is a whole cell from it, so
+    // its point lands mid-cell, never on a boundary.
+    const cLat = (Math.floor((lat + 90) / h) + 0.5) * h - 90;
+    const cLon = (Math.floor((lon + 180) / w) + 0.5) * w - 180;
+    const rows = nearest ? [0, lat >= cLat ? 1 : -1] : [-1, 0, 1];
+    const cols = nearest ? [0, lon >= cLon ? 1 : -1] : [-1, 0, 1];
+    const out = [geohash(lat, lon, precision)];
+    for (const dy of rows) {
+        for (const dx of cols) {
+            const y = cLat + dy * h;
+            if (y < -90 || y > 90)
+                continue;
+            const x = ((cLon + dx * w + 540) % 360) - 180;
+            const cell = geohash(y, x, precision);
+            if (!out.includes(cell))
+                out.push(cell);
+        }
+    }
+    return out;
+}
 function attr(index, name) {
     const meta = index.meta;
     if (!meta || typeof meta !== "object" || Array.isArray(meta) || meta instanceof Uint8Array)
