@@ -152,8 +152,9 @@ func TestACollectionSearchIsInCollectionOrder(t *testing.T) {
 			}
 		}
 		return must(b.Finish(must((&Metadata{
-			Sources:     []Provenance{{ContentHash: "sha2-256:" + strings.Repeat("0", 64)}},
-			TokenizerID: "identity",
+			GeneratorName: GeneratorName,
+			Sources:       []Provenance{{ContentHash: "sha2-256:" + strings.Repeat("0", 64)}},
+			TokenizerID:   "identity",
 		}).Encode())))
 	}
 	files := map[string][]byte{"a": segment("a0", "a1", "a2"), "b": segment("b0", "b1")}
@@ -272,6 +273,7 @@ func TestWithinKeepsWhatHasNoRegionAndWhatIncludesThePlace(t *testing.T) {
 
 func TestTheMetadataReadsAsItWasWritten(t *testing.T) {
 	meta := must((&Metadata{
+		GeneratorName:   GeneratorName,
 		Generation:      7,
 		Sources:         []Provenance{{ContentHash: "sha2-256:" + strings.Repeat("0", 64)}},
 		TokenizerID:     "identity",
@@ -493,8 +495,9 @@ func TestASearchThatMatchesNothingEarlyIsNotScored(t *testing.T) {
 		t.Fatal(err)
 	}
 	index := must(Open(ctx, BytesSource(must(b.Finish(must((&Metadata{
-		Sources:     []Provenance{{ContentHash: "sha2-256:" + strings.Repeat("0", 64)}},
-		TokenizerID: "space-split",
+		GeneratorName: GeneratorName,
+		Sources:       []Provenance{{ContentHash: "sha2-256:" + strings.Repeat("0", 64)}},
+		TokenizerID:   "space-split",
 	}).Encode()))))))
 	if index.DocLengths == nil {
 		t.Skip("the builder wrote no document lengths")
@@ -638,8 +641,9 @@ func TestABoundSourceIsWrittenAndReadBack(t *testing.T) {
 	digest, _ := names.Digest()
 	length, _ := names.FileLength()
 	bound := build(must((&Metadata{
-		Sources:     []Provenance{{ContentHash: hash}, {ContentHash: hash, Digest: digest, Length: uint64(length)}},
-		TokenizerID: "identity",
+		GeneratorName: GeneratorName,
+		Sources:       []Provenance{{ContentHash: hash}, {ContentHash: hash, Digest: digest, Length: uint64(length)}},
+		TokenizerID:   "identity",
 	}).Encode()))
 	if holds := must(bound.BoundTo(names)); !holds {
 		t.Fatal("not bound to the source it names")
@@ -656,7 +660,7 @@ func TestABoundSourceIsWrittenAndReadBack(t *testing.T) {
 		"a length without a digest": {ContentHash: hash, Length: 1},
 		"a digest not in hex":       {ContentHash: hash, Digest: "sha2-256:XYZ", Length: 1},
 	} {
-		if _, err := (&Metadata{Sources: []Provenance{source}, TokenizerID: "identity"}).Encode(); err == nil {
+		if _, err := (&Metadata{GeneratorName: GeneratorName, Sources: []Provenance{source}, TokenizerID: "identity"}).Encode(); err == nil {
 			t.Errorf("%s: written", name)
 		}
 	}

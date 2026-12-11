@@ -281,7 +281,7 @@ fn coverings_declared(profile: Option<Profile>, attrs: Option<Value>) -> MokujiI
         license: None,
         attribution: None,
     };
-    let bytes = builder.finish(&meta.encode()).unwrap();
+    let bytes = builder.finish(&meta.encode().unwrap()).unwrap();
     block_on(MokujiIndex::open(SliceReader::new(bytes))).unwrap()
 }
 

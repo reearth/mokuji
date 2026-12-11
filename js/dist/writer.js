@@ -97,7 +97,14 @@ export function writeParams(options = {}) {
 // --- encoders ---------------------------------------------------------------
 const encoder = new TextEncoder();
 const MASK64 = (1n << 64n) - 1n;
-const bytesOf = (value) => typeof value === "string" ? encoder.encode(value) : value;
+/** Text as UTF-8, or bytes as they are; anything else is refused at the call that gives it. */
+function bytesOf(value, what) {
+    if (typeof value === "string")
+        return encoder.encode(value);
+    if (value instanceof Uint8Array)
+        return value;
+    throw new BuildError(`${what} is neither text nor a Uint8Array`);
+}
 /** Bytes, growing as they are appended to. */
 class Out {
     bytes = new Uint8Array(64);
@@ -266,13 +273,32 @@ function writeCbor(value, out) {
         throw new BuildError(`metadata cannot hold ${String(value)}`);
     }
 }
+/**
+ * `<algorithm>:<lowercase hex>`, as the Rust library's `ContentHash::parse`
+ * takes it: a non-empty algorithm up to the first colon, then a non-empty run
+ * of lowercase hexadecimal digits and nothing else.
+ */
+const CONTENT_HASH = /^[^:]+:[0-9a-f]+$/;
 /** The metadata section, as canonical CBOR. */
 export function encodeMetadata(meta) {
+    // Keys SPEC.md §6 requires, in the form it gives them: the Rust library
+    // refuses to open a file whose content hash is otherwise, and the readers
+    // disagree on an empty tokenizer ID (the Go and Python ones take it as
+    // identity, this one and Rust's as unknown). Refused here rather than
+    // written into a file its readers fail or read differently.
+    const generatorName = meta.generatorName ?? GENERATOR_NAME;
+    if (typeof generatorName !== "string" || generatorName === "")
+        throw new BuildError("the generator has no name");
+    if (typeof meta.tokenizerId !== "string" || meta.tokenizerId === "")
+        throw new BuildError("the tokenizer has no id");
     const root = {
         generation: meta.generation ?? 1,
         source: meta.sources.map((s) => {
             if (!s.contentHash)
                 throw new BuildError("a source has no content hash");
+            if (!(typeof s.contentHash === "string" && CONTENT_HASH.test(s.contentHash))) {
+                throw new BuildError(`a source's content hash '${String(s.contentHash)}' is not <algorithm>:<lowercase hex>`);
+            }
             const entry = { content_hash: s.contentHash };
             if (s.uri)
                 entry.uri = s.uri;
@@ -281,7 +307,7 @@ export function encodeMetadata(meta) {
             if (s.modified)
                 entry.modified = s.modified;
             if (s.bound) {
-                if (!/^[^:]+:[0-9a-f]+$/.test(s.bound.digest)) {
+                if (!(typeof s.bound.digest === "string" && CONTENT_HASH.test(s.bound.digest))) {
                     throw new BuildError("a bound source's digest is not <algorithm>:<lowercase hex>");
                 }
                 entry.digest = s.bound.digest;
@@ -290,7 +316,7 @@ export function encodeMetadata(meta) {
             return entry;
         }),
         generator: {
-            name: meta.generatorName ?? GENERATOR_NAME,
+            name: generatorName,
             version: meta.generatorVersion ?? VERSION,
             params: meta.generatorParams ?? {},
         },
@@ -393,7 +419,7 @@ export class MokujiBuilder {
     addDocument(payload) {
         if (this.options.ints)
             throw new BuildError("this index encodes payload as integers");
-        this.payloads.push(typeof payload === "string" ? encoder.encode(payload) : payload.slice());
+        this.payloads.push(bytesOf(payload, "a document's payload").slice());
         return this.documents - 1;
     }
     /** Appends a document whose payload is a fixed row of integers, returning its ID. */
@@ -414,15 +440,35 @@ export class MokujiBuilder {
         if (this.columns.some((c) => c.name === column.name)) {
             throw new BuildError("two document attribute columns share a name");
         }
-        column.values.forEach(toI64);
+        // A column is stored zigzagged (SPEC.md §5.8), and this library's reader
+        // holds a stored value in a number, exact below 2^53, so it refuses a
+        // file holding one at or past that. A value from -2^52 up to 2^52 - 1
+        // zigzags below it; one outside would make a file this library cannot
+        // open, so it is refused here, where it is given. The format allows the
+        // full 64 bits, and the other libraries write and read them.
+        for (const value of column.values) {
+            const v = toI64(value);
+            if (!(v >= -(2n ** 52n) && v < 2n ** 52n)) {
+                throw new BuildError(`a column value ${v} is outside -2^52 to 2^52 - 1, which this library's reader cannot hold exactly`);
+            }
+        }
         this.columns.push({ ...column, values: column.values.slice() });
     }
     /**
      * Records that `term` occurs `freq` times in `doc`. Terms ascend by their
-     * UTF-8 bytes; within a term, documents ascend.
+     * UTF-8 bytes; within a term, documents ascend. A build that stores
+     * positions refuses this: a posting in it carries its positions, through
+     * `addPostingAt`, since any the writer made up would be matched by a phrase
+     * query as if they were the document's own.
      */
     addPosting(term, doc, freq = 1) {
-        const key = bytesOf(term);
+        if (this.options.positions) {
+            throw new BuildError("this index stores positions, so a posting is added with them (addPostingAt)");
+        }
+        this.pushPosting(term, doc, freq);
+    }
+    pushPosting(term, doc, freq) {
+        const key = bytesOf(term, "a term");
         if (!(Number.isSafeInteger(freq) && freq >= 1))
             throw new BuildError("a posting with zero frequency is not a posting");
         if (!(Number.isInteger(doc) && doc >= 0 && doc < this.documents)) {
@@ -451,15 +497,24 @@ export class MokujiBuilder {
             this.lengths[doc] += freq;
         }
     }
-    /** Records that `term` occurs in `doc` at exactly these ascending positions. */
+    /**
+     * Records that `term` occurs in `doc` at exactly these ascending positions,
+     * each a non-negative integer below 2^53, past which a number is not exact
+     * and the reader refuses a value.
+     */
     addPostingAt(term, doc, positions) {
         if (positions.length === 0)
             throw new BuildError("a posting with no positions is not a posting");
+        for (const at of positions) {
+            if (!(Number.isSafeInteger(at) && at >= 0)) {
+                throw new BuildError(`position ${String(at)} is not a non-negative integer below 2^53`);
+            }
+        }
         for (let i = 1; i < positions.length; i++) {
             if (positions[i] <= positions[i - 1])
                 throw new BuildError("positions within a document are not ascending");
         }
-        this.addPosting(term, doc, positions.length);
+        this.pushPosting(term, doc, positions.length);
         this.open.positions[this.open.positions.length - 1] = positions.slice();
     }
     /**
@@ -470,6 +525,8 @@ export class MokujiBuilder {
         if (!(Number.isInteger(id) && id >= SECTION_APPLICATION_MIN && id <= 0xffff)) {
             throw new BuildError("a section this specification defines cannot be supplied by an application");
         }
+        if (!(bytes instanceof Uint8Array))
+            throw new BuildError("a section is not a Uint8Array");
         this.sections.set(id, bytes.slice());
     }
     closeTerm() {
@@ -481,14 +538,11 @@ export class MokujiBuilder {
         // Positions, in the same document order the postings run uses.
         const positions = new Out();
         if (this.options.positions) {
-            open.positions.forEach((row, i) => {
-                const values = (row ?? []).map((at, j, all) => (j === 0 ? at : at - all[j - 1] - 1));
-                // A posting recorded without positions still needs its share of the
-                // run, or the frequencies stop lining up.
-                while (values.length < freqs[i])
-                    values.push(0);
-                positions.values(values);
-            });
+            // addPosting refuses a posting without positions here, so every row is
+            // there and holds exactly its frequency's worth.
+            for (const row of open.positions) {
+                positions.values(row.map((at, j, all) => (j === 0 ? at : at - all[j - 1] - 1)));
+            }
         }
         const c = this.options.completions;
         const head = c ? docs.slice(0, c.docsPerEntry) : [];

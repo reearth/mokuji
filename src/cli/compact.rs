@@ -152,7 +152,7 @@ pub fn run(manifest_path: &Path, output: &Path) -> Result<(), Error> {
         license: base_meta.license.clone(),
         attribution: base_meta.attribution.clone(),
     };
-    let bytes = builder.finish(&meta.encode())?;
+    let bytes = builder.finish(&meta.encode()?)?;
     std::fs::write(output, &bytes)?;
 
     let deleted: usize = manifest.segments.iter().map(|s| s.deletes.len()).sum();

@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { deflateRawSync } from "node:zlib";
 
 import {
+  BuildError,
   MokujiBuilder,
   MokujiCollection,
   MokujiIndex,
@@ -392,6 +393,24 @@ test("integers past 2^53 are written exactly", async () => {
   }
   assert.deepEqual(read, values);
   assert.throws(() => new MokujiBuilder({ ints: { valuesPerDoc: 1, scaleExponent: 0 } }).addDocumentValues([2 ** 60]));
+});
+
+test("a column holds what this library's reader can hold exactly, -2^52 to 2^52 - 1", async () => {
+  // Zigzagged, these are the largest values below 2^53.
+  const edge = [-(2 ** 52), 2 ** 52 - 1];
+  for (const value of [2 ** 52, -(2 ** 52) - 1, 2n ** 63n - 1n, -(2n ** 63n)]) {
+    assert.throws(
+      () => new MokujiBuilder().addColumn({ name: "n", scaleExponent: 0, values: [value] }),
+      (error) => error instanceof BuildError && error.message.includes("2^52"),
+      String(value),
+    );
+  }
+  const builder = new MokujiBuilder();
+  edge.forEach((_, doc) => builder.addDocument(`d${doc}`));
+  edge.forEach((_, doc) => builder.addPosting(`k${doc}`, doc));
+  builder.addColumn({ name: "n", scaleExponent: 0, values: edge });
+  const index = await open(await builder.finish(encodeMetadata({ sources: [], tokenizerId: "identity" })));
+  assert.deepEqual(index.column("n").values, edge);
 });
 
 test("random corpora read back as they were written", async () => {

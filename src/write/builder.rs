@@ -358,8 +358,21 @@ impl Builder {
     /// Records that `term` occurs `freq` times in `doc`.
     ///
     /// Terms must be pushed in ascending order and, within a term, documents
-    /// must ascend too.
+    /// must ascend too. A build that stores positions refuses this: a posting
+    /// in it carries its positions, through [`Builder::add_posting_at`], since
+    /// any the writer made up would be matched by a phrase query as if they
+    /// were the document's own.
     pub fn add_posting(&mut self, term: &[u8], doc: u64, freq: u64) -> Result<()> {
+        if self.options.positions {
+            return Err(Error::Malformed {
+                detail:
+                    "this index stores positions, so a posting is added with them (add_posting_at)",
+            });
+        }
+        self.push_posting(term, doc, freq)
+    }
+
+    fn push_posting(&mut self, term: &[u8], doc: u64, freq: u64) -> Result<()> {
         if freq == 0 {
             return Err(Error::Malformed {
                 detail: "a posting with zero frequency is not a posting",
@@ -423,8 +436,8 @@ impl Builder {
                 detail: "positions within a document are not ascending",
             });
         }
-        self.add_posting(term, doc, positions.len() as u64)?;
-        let open = self.open.as_mut().expect("add_posting opened a term");
+        self.push_posting(term, doc, positions.len() as u64)?;
+        let open = self.open.as_mut().expect("push_posting opened a term");
         *open.positions.last_mut().expect("one per document") = positions.to_vec();
         Ok(())
     }
@@ -923,9 +936,9 @@ impl Builder {
                     });
                     previous = Some(at);
                 }
-                // A posting recorded without positions still needs its share of
-                // the run, or the frequencies stop lining up.
-                values.resize(freq as usize, 0);
+                // add_posting refuses a posting without positions here, so
+                // every row holds exactly its frequency's worth.
+                debug_assert_eq!(values.len() as u64, freq);
                 bitpack::encode(&values, &mut positions);
             }
         }

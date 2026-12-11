@@ -159,7 +159,7 @@ func oneDocumentABlockWith(t *testing.T, docs int, chunks *OffsetChunkOptions) [
 			t.Fatal(err)
 		}
 	}
-	meta := must((&Metadata{TokenizerID: "identity"}).Encode())
+	meta := must((&Metadata{GeneratorName: GeneratorName, TokenizerID: "identity"}).Encode())
 	return must(b.Finish(meta))
 }
 
@@ -454,7 +454,7 @@ func TestAResidentDictionaryPastWhatOpeningReadCostsOneReadMore(t *testing.T) {
 
 func TestAnApplicationsSectionReadsBackAsWrittenRawOrDeflated(t *testing.T) {
 	ctx := context.Background()
-	meta := must((&Metadata{TokenizerID: "identity"}).Encode())
+	meta := must((&Metadata{GeneratorName: GeneratorName, TokenizerID: "identity"}).Encode())
 	b := must(NewBuilder(DefaultWriteOptions()))
 	if err := b.AddPosting([]byte("a"), must(b.AddDocument([]byte("x"))), 1); err != nil {
 		t.Fatal(err)
@@ -533,7 +533,7 @@ func TestAnApplicationsSectionReadsBackAsWrittenRawOrDeflated(t *testing.T) {
 
 func TestPayloadBytesIsOpaquePayloadAsStoredWherePayloadSpanDecodesItAsText(t *testing.T) {
 	ctx := context.Background()
-	meta := must((&Metadata{TokenizerID: "identity"}).Encode())
+	meta := must((&Metadata{GeneratorName: GeneratorName, TokenizerID: "identity"}).Encode())
 	// Bytes that are not UTF-8: text would turn them into replacement
 	// characters.
 	stored := [][]byte{{0xff, 0x00, 0xc3}, {0x80}}
@@ -1289,7 +1289,7 @@ func TestDeltaCodedSumsWrapAt64BitsAndReadBackAsWritten(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	meta := must((&Metadata{TokenizerID: "identity"}).Encode())
+	meta := must((&Metadata{GeneratorName: GeneratorName, TokenizerID: "identity"}).Encode())
 	index := must(Open(context.Background(), BytesSource(must(b.Finish(meta)))))
 	got := must(index.PayloadSpan(context.Background(), []int{0, 1, 2, 3}))
 	want := []string{"9223372036854775807", "-9223372036854775808", "9223372036854775807", "0"}

@@ -32,7 +32,7 @@ fn re_encoding_the_fixture_metadata_reproduces_it_byte_for_byte() {
     let bytes = fixture_meta();
     let meta = Meta::parse(&bytes).expect("fixture metadata");
 
-    let rebuilt = meta.encode();
+    let rebuilt = meta.encode().unwrap();
     assert_eq!(
         rebuilt.len(),
         bytes.len(),

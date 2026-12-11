@@ -154,8 +154,8 @@ fn building_twice_produces_identical_bytes() {
 fn rejects_terms_out_of_order() {
     let mut builder = Builder::new(options()).unwrap();
     builder.add_document(b"payload".to_vec()).unwrap();
-    builder.add_posting(b"tokyo", 0, 1).unwrap();
-    assert!(builder.add_posting(b"osaka", 0, 1).is_err());
+    builder.add_posting_at(b"tokyo", 0, &[0]).unwrap();
+    assert!(builder.add_posting_at(b"osaka", 0, &[0]).is_err());
 }
 
 #[test]
@@ -163,20 +163,35 @@ fn rejects_documents_out_of_order_within_a_term() {
     let mut builder = Builder::new(options()).unwrap();
     builder.add_document(b"a".to_vec()).unwrap();
     builder.add_document(b"b".to_vec()).unwrap();
-    builder.add_posting(b"tokyo", 1, 1).unwrap();
-    assert!(builder.add_posting(b"tokyo", 0, 1).is_err());
+    builder.add_posting_at(b"tokyo", 1, &[0]).unwrap();
+    assert!(builder.add_posting_at(b"tokyo", 0, &[0]).is_err());
 }
 
 #[test]
 fn rejects_a_posting_for_a_document_that_does_not_exist() {
     let mut builder = Builder::new(options()).unwrap();
     builder.add_document(b"a".to_vec()).unwrap();
-    assert!(builder.add_posting(b"tokyo", 7, 1).is_err());
+    assert!(builder.add_posting_at(b"tokyo", 7, &[0]).is_err());
+}
+
+/// Positions the writer made up would be matched by a phrase query as if they
+/// were the document's own.
+#[test]
+fn rejects_a_posting_without_positions_when_the_build_stores_them() {
+    let mut builder = Builder::new(options()).unwrap();
+    builder.add_document(b"a".to_vec()).unwrap();
+    assert!(builder.add_posting(b"tokyo", 0, 1).is_err());
+    // Nothing was recorded by the refused call.
+    builder.add_posting_at(b"tokyo", 0, &[3]).unwrap();
 }
 
 #[test]
 fn rejects_a_zero_frequency() {
-    let mut builder = Builder::new(options()).unwrap();
+    let options = Options {
+        positions: false,
+        ..options()
+    };
+    let mut builder = Builder::new(options).unwrap();
     builder.add_document(b"a".to_vec()).unwrap();
     assert!(builder.add_posting(b"tokyo", 0, 0).is_err());
 }

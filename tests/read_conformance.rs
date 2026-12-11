@@ -704,7 +704,7 @@ fn identity_meta() -> Vec<u8> {
         license: None,
         attribution: None,
     };
-    meta.encode()
+    meta.encode().unwrap()
 }
 
 #[test]

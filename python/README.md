@@ -327,6 +327,17 @@ meta = Metadata(
 
 Every file gets a digest section (SPEC.md §5.9), written after the metadata.
 
+The builder raises `BuildError` for what it is given wrongly at the call that
+gives it, not at `finish`: a payload or a term that is neither text nor
+bytes-like (`bytes()` would take an integer as that many zero bytes), a
+position that is not an integer from 0 to 2^64 - 1, and, with
+`positions=True`, a posting added by `add_posting`, without its positions,
+which `add_posting_at` gives. Positions the writer made up would be matched by
+a phrase query as if they were the document's own. `Metadata.encode` raises it
+for a source whose `content_hash` is not `<algorithm>:<lowercase hex>`, which
+the Rust reader would refuse to open, and for an empty `tokenizer_id` or
+`generator_name`, keys SPEC.md §6 requires.
+
 Payload is stored `docs_per_payload_block` documents to a block (64 by
 default). A file of more than `chunk_payload_offsets_above` blocks (8,192 by
 default) holds where its blocks are in chunks of `blocks_per_offset_chunk`

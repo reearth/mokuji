@@ -325,6 +325,15 @@ derived from, which the writer never sees (SPEC.md §6). `ExampleBuilder` in
 names that file's `Digest()` and `FileLength()` in the source's `Digest` and
 `Length`, and is then bound to it. The writer writes every file's own digest.
 
+Some of what a writer is given wrongly is a `*BuildError` from the call that
+gives it, not from `Finish`. With `Positions` on, a posting is added with its
+positions by `AddPostingAt`, and `AddPosting` is refused: positions the writer
+made up would be matched by a phrase query as if they were the document's
+own. `Encode` refuses a source whose `ContentHash` is not
+`<algorithm>:<lowercase hex>`, which the Rust reader would refuse to open,
+and an empty `TokenizerID` or `GeneratorName`, keys SPEC.md §6 requires; the
+zero value is no default for either.
+
 Stored raw (`Compress: false`), a file is the Rust writer's byte for byte, and
 the tests rebuild the conformance fixtures to show it. Compressed, it is not:
 Go's deflate is not the Rust crate's, and no specification of deflate fixes

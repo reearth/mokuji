@@ -112,4 +112,9 @@ What the conditions above do not cover but 1.0 would fix in place.
   to be a `u64`. Values are the same question: the JavaScript reader refuses
   a bit-packed value of 2^53 or more rather than round it, so an attribute
   column of 64-bit identifiers or nanosecond times opens in the other three
-  and not in it.
+  and not in it. Its writer refuses a column value outside -2^52 to
+  2^52 - 1, which zigzags to 2^53 or more, so that it does not write a file
+  its own reader refuses; the other writers write the full 64 bits.
+  Positions are the same question: the other writers take a position up to
+  2^64 - 1, and the JavaScript reader refuses a file with one at 2^53 or
+  more.

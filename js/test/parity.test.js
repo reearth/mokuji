@@ -495,6 +495,57 @@ test("a resident dictionary the opening read holds costs no read more, and none 
   assert.ok(fetched.stats.requests > 0);
 });
 
+// --- what a writer is given ------------------------------------------------------
+//
+// Refused at the call that gives it, not at finish, and not written into a file
+// that fails its reader.
+
+test("a build that stores positions refuses a posting without them", async () => {
+  const builder = new MokujiBuilder({ positions: true });
+  builder.addDocument("a");
+  assert.throws(() => builder.addPosting("tokyo", 0), BuildError);
+  // The refused call recorded nothing.
+  builder.addPostingAt("tokyo", 0, [3]);
+  const index = await MokujiIndex.open(
+    bytesSource(await builder.finish(encodeMetadata({ sources: [], tokenizerId: "identity" }))),
+  );
+  assert.deepEqual(docs(await index.search("tokyo")), [0]);
+});
+
+test("positions are non-negative integers", () => {
+  const builder = new MokujiBuilder({ positions: true });
+  builder.addDocument("a");
+  for (const positions of [[-1], [0, 1.5], [2 ** 53], [NaN]]) {
+    assert.throws(() => builder.addPostingAt("tokyo", 0, positions), BuildError, String(positions));
+  }
+  builder.addPostingAt("tokyo", 0, [0, 2 ** 53 - 1]);
+});
+
+test("a document's payload is bytes or text", () => {
+  const builder = new MokujiBuilder();
+  for (const payload of [5, [1, 2], null, undefined, {}]) {
+    assert.throws(() => builder.addDocument(payload), BuildError, String(payload));
+  }
+  assert.equal(builder.documents, 0);
+  builder.addDocument(new Uint8Array([1]));
+  builder.addDocument("a");
+  assert.throws(() => builder.addPosting(5, 0), BuildError);
+  assert.throws(() => builder.addSection(0x8000, "abc"), BuildError);
+});
+
+test("metadata refuses a content hash not in its form, and an empty tokenizer or generator", () => {
+  const encode = (change) =>
+    encodeMetadata({ sources: [{ contentHash: "sha2-256:00ff" }], tokenizerId: "identity", ...change });
+  encode({});
+  encode({ sources: [{ contentHash: "x:0" }] });
+  for (const contentHash of ["abcd", "sha2-256:EF", ":00", "sha2-256:", "sha2-256:00:ff", "sha2-256:00 "]) {
+    assert.throws(() => encode({ sources: [{ contentHash }] }), BuildError, contentHash);
+  }
+  assert.throws(() => encode({ tokenizerId: "" }), BuildError);
+  assert.throws(() => encode({ tokenizerId: undefined }), BuildError);
+  assert.throws(() => encode({ generatorName: "" }), BuildError);
+});
+
 test("a URL is fetched with the fetch it is given", async () => {
   const bytes = await fixtureBytes("tiny");
   const asked = [];
