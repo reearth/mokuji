@@ -13,10 +13,11 @@ pub const GROUP_LEN: usize = 128;
 
 /// Decodes one group of `count` values, returning them and the position after.
 ///
-/// Rejects a width larger than necessary and non-zero padding, because
-/// `SPEC.md` §3.4 requires that an input have exactly one valid encoding. A
-/// reader that accepted a wider-than-needed field would make a byte-identical
-/// rebuild unverifiable.
+/// Rejects only what decoding needs: a group cut short, or a width over 64. A
+/// width wider than the values need and non-zero padding are the writer's
+/// rules (`SPEC.md` §5.4.1), for a verifier to check rather than a reader: a
+/// reader that refused them would refuse files the other readers read, and
+/// the values are the same either way.
 pub fn decode_group(buf: &[u8], pos: usize, count: usize) -> Result<(Vec<u64>, usize)> {
     debug_assert!(count <= GROUP_LEN);
     let width = *buf.get(pos).ok_or(Error::Truncated {
@@ -40,24 +41,44 @@ pub fn decode_group(buf: &[u8], pos: usize, count: usize) -> Result<(Vec<u64>, u
     // The count is bounded by the caller here, but the group is decoded from
     // file bytes either way, so the reservation stays bounded.
     let mut values = Vec::with_capacity(count.min(GROUP_LEN));
-    let mut widest = 0;
     for i in 0..count {
-        let value = get_bits(packed, i * width as usize, width);
-        widest = widest.max(u8::try_from(64 - value.leading_zeros()).expect("at most 64"));
-        values.push(value);
-    }
-    if widest != width {
-        return Err(Error::Malformed {
-            detail: "bit width is not the smallest that fits the group",
-        });
-    }
-    if bits % 8 != 0 && packed[nbytes - 1] >> (bits % 8) != 0 {
-        return Err(Error::Malformed {
-            detail: "padding bits are not zero",
-        });
+        values.push(get_bits(packed, i * width as usize, width));
     }
 
     Ok((values, start + nbytes))
+}
+
+/// Checks `count` values across their groups for the writer's rules a reader
+/// leaves alone (`SPEC.md` §5.4.1): each group at the smallest width its
+/// values need, and zero padding. Returns the position after the last group.
+/// For a verifier: two writers that encode one list alike is what lets a
+/// rebuild be compared byte for byte (§3.4).
+pub fn check_canonical(buf: &[u8], mut pos: usize, count: usize) -> Result<usize> {
+    let mut left = count;
+    while left > 0 {
+        let n = left.min(GROUP_LEN);
+        let (values, next) = decode_group(buf, pos, n)?;
+        let width = u32::from(buf[pos]);
+        let needed = values
+            .iter()
+            .map(|v| u64::BITS - v.leading_zeros())
+            .max()
+            .unwrap_or(0);
+        if width != needed {
+            return Err(Error::Malformed {
+                detail: "a bit-packed group is wider than its values need",
+            });
+        }
+        let used = (n as u32 * width) % 8;
+        if used != 0 && buf[next - 1] >> used != 0 {
+            return Err(Error::Malformed {
+                detail: "a bit-packed group's padding bits are not zero",
+            });
+        }
+        pos = next;
+        left -= n;
+    }
+    Ok(pos)
 }
 
 /// Decodes `count` values across as many groups as they occupy.
@@ -174,25 +195,33 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_wider_than_necessary_width() {
+    fn accepts_a_wider_than_necessary_width() {
         // Two values needing three bits, declared as four.
-        let buf = [4u8, 0x57];
-        assert!(matches!(
-            decode_group(&buf, 0, 2),
-            Err(Error::Malformed { .. })
-        ));
+        let buf = [4u8, 0x37];
+        assert_eq!(decode_group(&buf, 0, 2).unwrap(), (vec![7, 3], 2));
     }
 
     #[test]
-    fn rejects_non_zero_padding() {
+    fn accepts_non_zero_padding() {
         let mut buf = Vec::new();
         encode_group(&[7, 3], &mut buf);
         let last = buf.len() - 1;
         buf[last] |= 0b1100_0000;
-        assert!(matches!(
-            decode_group(&buf, 0, 2),
-            Err(Error::Malformed { .. })
-        ));
+        assert_eq!(decode_group(&buf, 0, 2).unwrap(), (vec![7, 3], 2));
+    }
+
+    #[test]
+    fn a_verifier_holds_the_writer_to_minimal_width_and_zero_padding() {
+        let mut buf = Vec::new();
+        encode(&[7, 3, 0, 1], &mut buf);
+        assert_eq!(check_canonical(&buf, 0, 4).unwrap(), buf.len());
+        assert!(check_canonical(&[4u8, 0x37], 0, 2).is_err());
+        let mut padded = Vec::new();
+        encode_group(&[7, 3], &mut padded);
+        let last = padded.len() - 1;
+        padded[last] |= 0b1100_0000;
+        assert!(check_canonical(&padded, 0, 2).is_err());
+        assert_eq!(check_canonical(&[], 0, 0).unwrap(), 0);
     }
 
     #[test]

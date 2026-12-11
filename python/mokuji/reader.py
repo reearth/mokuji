@@ -514,7 +514,9 @@ class _Cursor:
         return previous[:shared] + self.take(length)
 
     def group(self, count):
-        """One bit-packed group: minimal width, least significant bit first."""
+        """One bit-packed group, least significant bit first. Read at whatever
+        width it has, and whatever its padding: those are the writer's rules,
+        for a verifier (SPEC.md §5.4.1)."""
         width = self.byte()
         if width > 64:
             raise MokujiError(f"bit width {width} exceeds 64")
@@ -547,7 +549,30 @@ def _inflate(unit):
         raise MokujiError(f"a unit does not decompress: {e}") from None
     if len(out) != length or not inflater.eof:
         raise MokujiError("unit does not match its declared length")
+    # A unit is its stream and nothing after it (SPEC.md §5.6). zlib stops at
+    # the end of the stream and keeps what follows aside, where it would
+    # otherwise go unnoticed.
+    if inflater.unused_data or inflater.unconsumed_tail:
+        raise MokujiError("bytes follow a unit's deflate stream")
     return out
+
+
+def _check_offsets(data, base, count, what, section):
+    """`count` u64 offsets at `base`, filling `data` exactly and strictly
+    increasing (SPEC.md §5.3.3, §5.5.1). Checked once, at open, so that every
+    block is known to be non-empty before any is asked for."""
+    if len(data) != base + count * 8:
+        raise MokujiError(f"the {what} section is not as long as its count makes it")
+    previous = None
+    for (value,) in struct.iter_unpack("<Q", data[base:]):
+        if previous is not None and value <= previous:
+            raise MokujiError(f"the {what} are not strictly increasing")
+        previous = value
+    # The first and the last within the section, so that every block is, at
+    # open as the other readers check it, and not only once it is looked up.
+    first, last = struct.unpack_from("<Q", data, base)[0], struct.unpack_from("<Q", data, len(data) - 8)[0]
+    if first < section.offset or last > section.offset + section.length:
+        raise MokujiError(f"the {what} place a block outside its section")
 
 
 def _cbor(data, pos=0, depth=0):
@@ -672,7 +697,12 @@ def _decode_columns(data, num_docs):
     count = cursor.varint()
     headers = []
     for _ in range(count):
-        name = cursor.take(cursor.varint()).decode("utf-8", "replace")
+        # UTF-8 or refused (SPEC.md §5.8): decoded lossily, two names that
+        # differ in their bytes could come out as one string.
+        try:
+            name = bytes(cursor.take(cursor.varint())).decode("utf-8")
+        except UnicodeDecodeError:
+            raise MokujiError("an attribute column's name is not UTF-8") from None
         raw = cursor.byte()
         if any(taken == name for taken, _ in headers):
             raise MokujiError("two attribute columns share a name")
@@ -908,6 +938,14 @@ class MokujiIndex:
 
         for section_id in (TERM_BLOCKS, POSTINGS):
             self._section(section_id)
+        # Runs in both are addressed a term at a time and read as they lie
+        # (SPEC.md §5.6), so a codec there is a malformed file, not one to
+        # decompress. Checked wherever the table has them, since SPEC.md §5.2
+        # makes a table that says otherwise malformed for either.
+        for section_id in (POSTINGS, POSITIONS):
+            section = self.sections.get(section_id)
+            if section is not None and section.codec != CODEC_RAW:
+                raise MokujiError(f"section {section_id:#06x} is not stored raw")
         wanted = [META, TERM_INDEX, TERM_BLOCK_OFFSETS]
         # Payload offsets are resident, or in chunks with a resident index of
         # them, never both (SPEC.md §5.5.1a).
@@ -1019,9 +1057,13 @@ class MokujiIndex:
             warnings.warn(f"unknown tokenizer '{self.tokenizer_id}'; queries used as typed")
             self._normalize = lambda q: q
 
-        self.doc_lengths = (
-            _Cursor(resident(DOC_LENGTHS)).values(self.num_docs) if DOC_LENGTHS in self.sections else None
-        )
+        self.doc_lengths = None
+        if DOC_LENGTHS in self.sections:
+            cursor = _Cursor(resident(DOC_LENGTHS))
+            self.doc_lengths = cursor.values(self.num_docs)
+            # Exactly num_docs values and nothing after them (SPEC.md §5.7).
+            if cursor.pos != len(cursor.data):
+                raise MokujiError("trailing bytes in the document lengths section")
         self.columns = (
             _decode_columns(resident(DOC_ATTRIBUTES), self.num_docs) if DOC_ATTRIBUTES in self.sections else {}
         )
@@ -1052,8 +1094,7 @@ class MokujiIndex:
                 raise MokujiError("the term index is not strictly increasing")
             self.boundaries.append(key)
             previous = key
-        if len(self.term_block_offsets) < (self.block_count + 1) * 8:
-            raise MokujiError("the term block offsets are fewer than the blocks")
+        _check_offsets(self.term_block_offsets, 0, self.block_count + 1, "term block offsets", self._section(TERM_BLOCKS))
 
         if self.payload_offsets is not None:
             header = self.payload_offsets
@@ -1070,8 +1111,8 @@ class MokujiIndex:
                 self._offset_chunks = _OffsetChunks(
                     header, self._payload_blocks, self._section(PAYLOAD_OFFSET_CHUNKS), self._section(PAYLOAD)
                 )
-            elif len(header) < 12 + (self._payload_blocks + 1) * 8:
-                raise MokujiError("the payload offsets are fewer than the blocks")
+            else:
+                _check_offsets(header, 12, self._payload_blocks + 1, "payload offsets", self._section(PAYLOAD))
 
     def normalize(self, text):
         """What a query goes through before it is looked up as a prefix."""

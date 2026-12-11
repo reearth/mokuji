@@ -275,6 +275,11 @@ pub struct Index<R> {
     payload_codec: SectionCodec,
     /// The whole term blocks section, if it is being held rather than fetched.
     term_blocks: Option<(u64, Vec<u8>)>,
+    /// Where the postings section begins and ends, which every run has to lie
+    /// in (`SPEC.md` §8).
+    postings_section: (u64, u64),
+    /// The same for the positions section, in a file that has one.
+    positions_section: (u64, u64),
     coalesce: bool,
 }
 
@@ -397,12 +402,30 @@ impl<R: RangeReader> Index<R> {
 
         // Postings are addressed one run at a time, and a run is a handful of
         // bytes; compressing each would grow the section and would break the
-        // single request that covers a contiguous range of them.
-        if find(&sections, SectionId::POSTINGS)?.codec != SectionCodec::Raw {
+        // single request that covers a contiguous range of them. Positions are
+        // addressed the same way, so the same holds of them, and the table is
+        // checked for both whether or not a query would read them
+        // (SPEC.md §5.2), so that every reader refuses the same files.
+        let postings_entry = find(&sections, SectionId::POSTINGS)?;
+        if postings_entry.codec != SectionCodec::Raw {
             return Err(Error::Malformed {
                 detail: "the postings section must be stored raw",
             });
         }
+        let positions_entry = sections.iter().find(|s| s.id == SectionId::POSITIONS);
+        if positions_entry.is_some_and(|s| s.codec != SectionCodec::Raw) {
+            return Err(Error::Malformed {
+                detail: "the positions section must be stored raw",
+            });
+        }
+        if header.flags.contains(Flags::HAS_POSITIONS) && positions_entry.is_none() {
+            return Err(Error::Malformed {
+                detail: "a required section is missing",
+            });
+        }
+        let span = |s: &SectionEntry| (s.offset, s.offset + s.length);
+        let postings_section = span(postings_entry);
+        let positions_section = positions_entry.map(span).unwrap_or_default();
         // Optional, and read whole: scoring wants many documents' lengths at
         // once, so fetching them one at a time would cost more than holding
         // them all.
@@ -458,17 +481,77 @@ impl<R: RangeReader> Index<R> {
             None => None,
         };
 
-        let term_blocks_codec = find(&sections, SectionId::TERM_BLOCKS)?.codec;
+        let term_blocks_section = find(&sections, SectionId::TERM_BLOCKS)?;
+        let term_blocks_codec = term_blocks_section.codec;
         let payload_codec = if header.flags.contains(Flags::HAS_PAYLOAD) {
             find(&sections, SectionId::PAYLOAD)?.codec
         } else {
             SectionCodec::Raw
         };
 
+        // Both offset tables are checked whole now rather than an entry at a
+        // time when a query reaches it, so that a file is refused when it is
+        // opened whichever blocks are asked for, as every reader refuses it.
+        let term_block_offsets = resident
+            .remove(&SectionId::TERM_BLOCK_OFFSETS)
+            .expect("required above");
+        let block_count = TermIndex::new(
+            resident
+                .get(&SectionId::TERM_INDEX)
+                .expect("required above"),
+        )?
+        .block_count();
+        if term_block_offsets.len() as u64 != 8 * (u64::from(block_count) + 1) {
+            return Err(Error::Malformed {
+                detail: "term block offsets do not match the number of blocks",
+            });
+        }
+        check_offsets(&term_block_offsets, span(term_blocks_section), || {
+            Error::Malformed {
+                detail: "term block lies outside the section",
+            }
+        })?;
+
         let payload_offsets = resident
             .remove(&SectionId::PAYLOAD_OFFSETS)
             .or_else(|| resident.remove(&SectionId::PAYLOAD_OFFSET_INDEX))
             .unwrap_or_default();
+        if header.flags.contains(Flags::HAS_PAYLOAD) {
+            // The chunk index begins as the offsets do, with the same block
+            // size, which the arithmetic from a document to its block divides
+            // by in either form.
+            let per_block = payload_offsets.get(4..8).ok_or(Error::Malformed {
+                detail: "payload offsets section is too short",
+            })?;
+            if per_block == [0; 4] {
+                return Err(Error::Malformed {
+                    detail: "payload block size is zero",
+                });
+            }
+        }
+        if header.flags.contains(Flags::HAS_PAYLOAD) && !chunked {
+            let block_count = u32::from_le_bytes(
+                payload_offsets
+                    .get(8..12)
+                    .ok_or(Error::Malformed {
+                        detail: "payload offsets section is too short",
+                    })?
+                    .try_into()
+                    .expect("length"),
+            );
+            if payload_offsets.len() as u64 != 12 + 8 * (u64::from(block_count) + 1) {
+                return Err(Error::Malformed {
+                    detail: "payload offsets do not match the number of blocks",
+                });
+            }
+            check_offsets(
+                &payload_offsets[12..],
+                span(find(&sections, SectionId::PAYLOAD)?),
+                || Error::Malformed {
+                    detail: "payload block lies outside the payload section",
+                },
+            )?;
+        }
         let offset_chunks = if header.flags.contains(Flags::HAS_PAYLOAD) && chunked {
             Some(OffsetChunks::new(
                 &payload_offsets,
@@ -520,15 +603,15 @@ impl<R: RangeReader> Index<R> {
             term_index: resident
                 .remove(&SectionId::TERM_INDEX)
                 .expect("required above"),
-            term_block_offsets: resident
-                .remove(&SectionId::TERM_BLOCK_OFFSETS)
-                .expect("required above"),
+            term_block_offsets,
             payload_offsets,
             offset_chunks,
             digest,
             term_blocks_codec,
             payload_codec,
             term_blocks,
+            postings_section,
+            positions_section,
             coalesce: options.coalesce,
             doc_lengths,
             columns,
@@ -609,6 +692,12 @@ impl<R: RangeReader> Index<R> {
         let len = u32::try_from(entry.positions_len).map_err(|_| Error::Malformed {
             detail: "positions run is implausibly long",
         })?;
+        within(
+            self.positions_section,
+            entry.positions_offset,
+            entry.positions_len,
+            "a positions run lies outside its section",
+        )?;
         let run = self.reader.read_range(entry.positions_offset, len).await?;
 
         // A run is decoded from the front: the frequencies say how many values
@@ -729,7 +818,7 @@ impl<R: RangeReader> Index<R> {
         };
         // Refused before the read, as the other readers refuse it, so that a
         // codec this reader cannot decode costs nothing.
-        if section.codec == SectionCodec::Zstd {
+        if !implemented(section.codec) {
             return decode_unit(section.codec, Vec::new()).map(Some);
         }
         // No request for no bytes: a range of none cannot be asked of a
@@ -936,6 +1025,12 @@ impl<R: RangeReader> Index<R> {
         let len = u32::try_from(entry.postings_len).map_err(|_| Error::Malformed {
             detail: "postings run is implausibly long",
         })?;
+        within(
+            self.postings_section,
+            entry.postings_offset,
+            entry.postings_len,
+            "a postings run lies outside its section",
+        )?;
         let run = self.reader.read_range(entry.postings_offset, len).await?;
         let decoded = postings::decode(
             &run,
@@ -1142,6 +1237,14 @@ impl<R: RangeReader> Index<R> {
         // no bytes, so an index of a dictionary — where every entry is
         // implied — spends no read here at all.
         let stored: Vec<&TermEntry> = entries.iter().filter(|e| e.run_len() > 0).collect();
+        for entry in &stored {
+            within(
+                self.postings_section,
+                entry.postings_offset,
+                entry.postings_len,
+                "a postings run lies outside its section",
+            )?;
+        }
         for pair in stored.windows(2) {
             if pair[1].postings_offset < pair[0].postings_offset {
                 return Err(Error::Malformed {
@@ -1358,11 +1461,7 @@ impl<R: RangeReader> Index<R> {
             detail: "payload offsets section is too short",
         })?;
         let codec = PayloadCodec::from_byte(head[0])?;
-        if head[3] != 0 {
-            return Err(Error::Malformed {
-                detail: "reserved payload offset bytes are non-zero",
-            });
-        }
+        // Byte 3 is reserved, and ignored on read (SPEC.md §2).
         let per_block = u64::from(u32::from_le_bytes(head[4..8].try_into().expect("length")));
         if per_block == 0 {
             return Err(Error::Malformed {
@@ -1384,11 +1483,7 @@ impl<R: RangeReader> Index<R> {
                 detail: "term block ordinal is out of range",
             });
         }
-        if self.term_block_offsets.len() as u64 != 8 * (u64::from(block_count) + 1) {
-            return Err(Error::Malformed {
-                detail: "term block offsets do not match the number of blocks",
-            });
-        }
+        // The table's length, order and place were checked at open.
         bounds(&self.term_block_offsets, 0, ordinal as usize)
     }
 }
@@ -1669,6 +1764,47 @@ fn decode_unit(codec: SectionCodec, bytes: Vec<u8>) -> Result<Vec<u8>> {
         SectionCodec::Zstd => Err(Error::Malformed {
             detail: "zstd is registered but not implemented by this reader",
         }),
+        SectionCodec::Unknown(_) => Err(Error::Malformed {
+            detail: "unknown section codec",
+        }),
+    }
+}
+
+/// Whether [`decode_unit`] can decode a codec.
+fn implemented(codec: SectionCodec) -> bool {
+    matches!(codec, SectionCodec::Raw | SectionCodec::Deflate)
+}
+
+/// Checks a table of `u64` boundaries: strictly increasing, since two equal
+/// would be an empty block, and inside the section the blocks belong to.
+fn check_offsets(
+    table: &[u8],
+    (start, end): (u64, u64),
+    outside: impl Fn() -> Error,
+) -> Result<()> {
+    let mut previous: Option<u64> = None;
+    for raw in table.chunks_exact(8) {
+        let offset = u64::from_le_bytes(raw.try_into().expect("chunks of 8"));
+        if previous.is_some_and(|p| offset <= p) {
+            return Err(Error::Malformed {
+                detail: "offset table is not strictly increasing",
+            });
+        }
+        if offset < start || offset > end {
+            return Err(outside());
+        }
+        previous = Some(offset);
+    }
+    Ok(())
+}
+
+/// Checks that a run of `len` bytes at `offset` lies in a section, given as
+/// where it begins and ends: inside the file is not enough, since a run that
+/// strays into the next section would be decoded from another's bytes.
+fn within((start, end): (u64, u64), offset: u64, len: u64, detail: &'static str) -> Result<()> {
+    match offset.checked_add(len) {
+        Some(run_end) if offset >= start && run_end <= end => Ok(()),
+        _ => Err(Error::Malformed { detail }),
     }
 }
 

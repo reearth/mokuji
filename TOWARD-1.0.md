@@ -79,3 +79,24 @@ What the conditions above do not cover but 1.0 would fix in place.
 
   Either way, normalization for another country or field is not added to
   the core: it takes a private identifier (`x-`) or a library's engine.
+
+- **How strict a reader is with metadata.** The Rust reader requires
+  canonical CBOR of only the types §6 uses, and the keys a writer MUST write.
+  The other three read any CBOR item and default a missing key. Each refuses
+  a file the others read, as the readers' other refusals did before they were
+  settled (Appendix A of `SPEC.md`). One rule is chosen before 1.0, with a
+  case for each side of it.
+- **When a reader refuses.** The conformance suite accepts a refusal at open
+  or at the question that meets the fault, and readers differ in which they
+  do: an unknown codec on a block section, an unknown payload codec, a term
+  index out of order. The file is refused either way, so this is about cost,
+  not about which files are read. It is written down, or left open on
+  purpose, before 1.0.
+- **Counts past what a language holds.** The Go reader refuses `num_docs`
+  over 2^62, and the JavaScript reader holds a count in a number, exact to
+  2^53. The others hold a `u64`. A file that large is not one anyone has
+  written, but the limit of a conformant reader is either stated or required
+  to be a `u64`. Values are the same question: the JavaScript reader refuses
+  a bit-packed value of 2^53 or more rather than round it, so an attribute
+  column of 64-bit identifiers or nanosecond times opens in the other three
+  and not in it.

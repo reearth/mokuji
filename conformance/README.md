@@ -16,6 +16,7 @@ exists to provide, and a bound that is not tested is a bound that drifts.
 | `dict-deflate` | `dict` again, compressed |
 | `tiny-extra` | `tiny` again, with two sections this version does not define — one in the specification's range, one in the application's |
 | `tiny-chunked` | `tiny` again, with a document a payload block and its payload offsets in chunks of three blocks (`SPEC.md` §5.5.1a), read as a question needs them |
+| `tiny-lenient` | `tiny-extra` again, with every reserved field set, codecs no version defines on the sections a reader ignores, bytes after the section table's entries, and positions packed wider than they need: what a reader ignores, or reads whatever its value |
 | `tiny-v0` | `tiny` again, with the magic `MOKUJIv0` that files carried before it lost its version, which a 0.x reader still reads |
 | `names-delta` | A segment added to `names` later, for the collection below |
 | `names` | A gazetteer for completion: each name one term under `name-list`, and a completions section with an entry for every prefix at least two terms begin with — including the byte prefixes that stop inside a character |
@@ -25,7 +26,7 @@ exists to provide, and a bound that is not tested is a bound that drifts.
 | `cover-attrs` | `cover` again, saying the same in `attrs`, as files did before the profile registry |
 
 ```
-fixtures/build_fixtures.py   builds tiny, tiny-extra, tiny-chunked, tiny-v0, dict, names,
+fixtures/build_fixtures.py   builds tiny, tiny-extra, tiny-chunked, tiny-v0, tiny-lenient, dict, names,
                              names-delta, names-longer, names-companion, cover and
                              cover-attrs,
                              independently of the Rust writer, and collection.json

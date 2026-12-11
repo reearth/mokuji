@@ -400,10 +400,13 @@ def unpack_group(buf, pos, count):
     width = buf[pos]
     pos += 1
     nbytes = (count * width + 7) // 8
+    assert width <= 64, "a bit width over 64"
+    assert pos + nbytes <= len(buf), "a bit-packed group cut short"
     acc = int.from_bytes(buf[pos : pos + nbytes], "little")
     mask = (1 << width) - 1
+    # Padding and a width wider than the values need are the writer's rules,
+    # which a reader leaves alone (SPEC.md 5.4.1).
     values = [(acc >> (i * width)) & mask for i in range(count)]
-    assert acc >> (count * width) == 0, "padding bits are not zero"
     return values, pos + nbytes
 
 
@@ -672,7 +675,7 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
           tokenizer_id="space-split", doc_lengths=False, columns=None,
           positions=False, extra=None, completions=None, license=None,
           inline=INLINE_POSTINGS, binds=(), docs_per_block=DOCS_PER_PAYLOAD_BLOCK,
-          offset_chunk=None, meta=None):
+          offset_chunk=None, meta=None, table_slack=0):
     documents = DOCUMENTS if documents is None else documents
     index = build_index(documents, tokenizer_id)
     terms = list(index)
@@ -805,7 +808,9 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
     # rather than assumed.
     extra = dict(extra or {})
     order += sorted(extra)
-    head = HEADER_LEN + SECTION_ENTRY_LEN * len(order)
+    # `table_slack` bytes after the table's entries, which its stated length
+    # covers and a reader ignores (SPEC.md 5.2).
+    head = HEADER_LEN + SECTION_ENTRY_LEN * len(order) + table_slack
     payload_offsets_len = (
         12 + 8 * (len(payload_blocks) + 1)
         if offset_chunks is None
@@ -952,7 +957,7 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
         8, "little"
     )
     header[32:40] = HEADER_LEN.to_bytes(8, "little")
-    header[40:44] = (SECTION_ENTRY_LEN * len(order)).to_bytes(4, "little")
+    header[40:44] = (SECTION_ENTRY_LEN * len(order) + table_slack).to_bytes(4, "little")
 
     # The header from the version to the statistics, then every other section
     # as the table states it, in the table's order, and its bytes (SPEC.md
@@ -974,6 +979,7 @@ def build(documents=None, decimals=None, corpus_name="tiny.corpus.txt",
         entry[8:16] = placed[sid].to_bytes(8, "little")
         entry[16:24] = sizes[sid].to_bytes(8, "little")
         table += entry
+    table += bytes(table_slack)
     regions.append((HEADER_LEN, len(table), "section table"))
 
     out = bytearray(header + table)
@@ -1035,15 +1041,19 @@ def load_resident(f):
     count = int.from_bytes(header[12:16], "little")
     table_offset = int.from_bytes(header[32:40], "little")
     table_len = int.from_bytes(header[40:44], "little")
-    # Checked before anything is sized from the count (SPEC.md 8).
-    assert table_len == count * SECTION_ENTRY_LEN, "section table length disagrees with its count"
+    # Checked before anything is sized from the count (SPEC.md 8). A longer
+    # table is allowed, and what is past its entries ignored (SPEC.md 5.2).
+    assert table_len >= count * SECTION_ENTRY_LEN, "section table shorter than its count"
     table = f.read(table_offset, table_len)
 
     sections, previous_id = {}, None
     for i in range(count):
         entry = table[i * SECTION_ENTRY_LEN : (i + 1) * SECTION_ENTRY_LEN]
         sid = int.from_bytes(entry[0:2], "little")
-        assert entry[2] == 0, "this script reads raw sections only"
+        # Raw by rule, not by what this script reads (SPEC.md 5.2).
+        assert sid not in (SEC_POSTINGS, SEC_POSITIONS) or entry[2] == 0, "postings or positions not raw"
+        # The codec of a section it does not read is ignored with the section.
+        assert entry[2] == 0 or sid not in SECTIONS_READ, "this script reads raw sections only"
         assert previous_id is None or sid > previous_id, "table is not sorted"
         previous_id = sid
         sections[sid] = (
@@ -1055,16 +1065,36 @@ def load_resident(f):
                 (SEC_META, SEC_DIGEST, SEC_TERM_INDEX, SEC_COMPLETIONS,
                  SEC_TERM_BLOCK_OFFSETS, SEC_PAYLOAD_OFFSETS, SEC_PAYLOAD_OFFSET_INDEX)}
     flags = int.from_bytes(header[10:12], "little")
+    for sid in (SEC_META, SEC_TERM_INDEX, SEC_TERM_BLOCKS, SEC_TERM_BLOCK_OFFSETS, SEC_POSTINGS):
+        assert sid in sections, "a required section is missing"
+    assert not flags & FLAG_HAS_POSITIONS or SEC_POSITIONS in sections, "no positions section"
+    term_blocks_at, term_blocks_len = sections[SEC_TERM_BLOCKS]
+    block_count = int.from_bytes(resident[SEC_TERM_INDEX][0:4], "little")
+    offsets = resident[SEC_TERM_BLOCK_OFFSETS]
+    assert len(offsets) == 8 * (block_count + 1), "term block offsets of the wrong length"
+    increasing(offsets, 0, block_count + 1, "term block offsets")
+    assert term_blocks_at <= u(offsets, 0, 8), "a term block outside its section"
+    assert u(offsets, block_count * 8, 8) <= term_blocks_at + term_blocks_len, "a term block outside its section"
+    if SEC_PAYLOAD_OFFSETS in resident:
+        held = resident[SEC_PAYLOAD_OFFSETS]
+        assert len(held) >= 12, "payload offsets too short"
+        assert u(held, 4, 4) > 0, "docs_per_block is zero"
+        payload_blocks = u(held, 8, 4)
+        assert len(held) == 12 + 8 * (payload_blocks + 1), "payload offsets of the wrong length"
+        increasing(held, 12, payload_blocks + 1, "payload offsets")
+    if SEC_DOC_LENGTHS in sections:
+        held = f.read(*sections[SEC_DOC_LENGTHS])
+        _, end = unpack_values(held, 0, int.from_bytes(header[16:24], "little"))
+        assert end == len(held), "document lengths do not fill their section"
+    resident["placed"] = {
+        sid: sections[sid] for sid in (SEC_POSTINGS, SEC_PAYLOAD, SEC_PAYLOAD_OFFSET_CHUNKS)
+        if sid in sections
+    }
     if flags & FLAG_HAS_PAYLOAD:
         chunked = SEC_PAYLOAD_OFFSET_INDEX in sections
         assert not (chunked and SEC_PAYLOAD_OFFSETS in sections), "both forms of payload offsets"
         assert chunked or SEC_PAYLOAD_OFFSETS in sections, "no payload offsets"
         assert not chunked or SEC_PAYLOAD_OFFSET_CHUNKS in sections, "a chunk index without chunks"
-        # Where the chunks and the payload are, to check what a chunk places.
-        if chunked:
-            resident["placed"] = {
-                sid: sections[sid] for sid in (SEC_PAYLOAD, SEC_PAYLOAD_OFFSET_CHUNKS)
-            }
     if SEC_DIGEST in resident:
         held = resident[SEC_DIGEST]
         assert held, "the digest section is empty"
@@ -1076,6 +1106,21 @@ def load_resident(f):
         assert isinstance(profile, dict) and isinstance(profile.get("id"), str), "a profile with no id"
         assert isinstance(profile.get("params"), dict), "a profile with no params map"
     return header, sections, resident
+
+
+# The sections this script decodes; any other is skipped, codec and all.
+SECTIONS_READ = (
+    SEC_META, SEC_DIGEST, SEC_TERM_INDEX, SEC_COMPLETIONS, SEC_TERM_BLOCKS,
+    SEC_TERM_BLOCK_OFFSETS, SEC_POSTINGS, SEC_PAYLOAD, SEC_PAYLOAD_OFFSETS,
+    SEC_DOC_LENGTHS, SEC_PAYLOAD_OFFSET_INDEX, SEC_PAYLOAD_OFFSET_CHUNKS, SEC_POSITIONS,
+)
+
+
+def increasing(section, at, count, what):
+    """`count` u64 offsets from `at`, each greater than the one before: two
+    equal would be an empty block (SPEC.md 5.3.3, 5.5.1)."""
+    values = [u(section, at + i * 8, 8) for i in range(count)]
+    assert all(a < b for a, b in zip(values, values[1:])), f"{what} not strictly increasing"
 
 
 def digest_of(data):
@@ -1333,6 +1378,9 @@ def search(data, query):
         if entry is None:
             return {}, f.reads
         term_id, doc_freq, offset, length, _places, stated = entry
+        if stated is None:
+            at, size = resident["placed"][SEC_POSTINGS]
+            assert at <= offset and offset + length <= at + size, "a postings run outside its section"
         docs = stated if stated is not None else decode_postings(f.read(offset, length), has_freqs)
         assert len(docs) == doc_freq, "doc_freq disagrees with the postings run"
         results = docs.keys() if results is None else results & docs.keys()
@@ -1856,6 +1904,33 @@ def completion_entry(data, prefix):
     raise KeyError(prefix)
 
 
+def lenient_of(data):
+    """A well-formed file with every field a reader ignores set, and two
+    positions groups a writer would not have written, read the same."""
+    d = bytearray(data)
+    # Flag bit 0, once TERMDICT_MONOLITHIC, and bit 15 (SPEC.md 5.1.1).
+    put(d, 10, 2, u(d, 10, 2) | 0x0001 | 0x8000)
+    d[44:64] = bytes(range(1, 21))  # the header's reserved bytes
+    sections = section_entries(d)
+    for at, _, _ in sections.values():
+        d[at + 3 : at + 8] = b"\xa5" * 5  # an entry's reserved bytes
+    # Codecs no version defines, on the two sections a reader ignores.
+    d[sections[0x0099][0] + 2] = 7
+    d[sections[0x8000][0] + 2] = 9
+    _, at, _ = sections[SEC_PAYLOAD_OFFSETS]
+    d[at + 3] = 0x5A  # the payload offsets' reserved byte
+    # `chuo`'s positions, after `chiyoda`'s two bytes: a group for each of its
+    # documents, one position each. The first is written at width 2 where 1
+    # does, the second with a padding bit set: the same positions either way.
+    _, at, _ = sections[SEC_POSITIONS]
+    assert d[at + 2 : at + 6] == b"\x01\x01\x01\x01"
+    d[at + 2] = 2
+    d[at + 5] = 0x81
+    # The digest is left as it was: it covers the table's codecs and these
+    # bytes, and no case here asks a reader to compare it.
+    return bytes(d)
+
+
 def malformed_bad_magic(d):
     return set_byte(d, 0, ord("X"))
 
@@ -1953,14 +2028,36 @@ def malformed_unit_length(d):
 def malformed_unit_length_huge(d):
     # The same unit declaring 2**62 bytes: allocating that before decompressing
     # anything is what SPEC.md 5.6 puts the length first to prevent.
+    return regrown_term_index(d, varint(1 << 62))
+
+
+def malformed_varint_overlong(d):
+    # The same unit's length, its own value, in eleven bytes: ten that carry
+    # nothing and a last that ends it.
     _, at, _ = section_entries(d)[SEC_TERM_INDEX]
+    length, end = read_varint(d, at)
+    head = bytearray(varint(length))
+    head[-1] |= 0x80
+    head += b"\x80" * (10 - len(head)) + b"\x00"
+    assert len(head) == 11
+    return regrown_term_index(d, bytes(head))
+
+
+def malformed_unit_trailing_bytes(d):
+    # The same unit with a byte after its deflate stream, which the declared
+    # length still matches.
+    return regrown_term_index(d, None, b"\x00")
+
+
+def regrown_term_index(d, head=None, tail=b""):
+    """dict-deflate with its term index unit's length rewritten as `head`, or
+    `tail` after the unit: the section grows, and every offset after it moves
+    by the difference."""
+    _, at, length = section_entries(d)[SEC_TERM_INDEX]
     _, end = read_varint(d, at)
-    # The varint it has cannot hold 2**62, so the section grows: the unit is
-    # rewritten in place with a nine-byte length, and every offset after it
-    # moves by the difference.
-    head = varint(1 << 62)
-    grown = d[:at] + head + d[end:]
-    shift = len(head) - (end - at)
+    head = d[at:end] if head is None else head
+    grown = d[:at] + head + d[end : at + length] + tail + d[at + length :]
+    shift = len(head) - (end - at) + len(tail)
     table = u(d, 32, 8)
     for i in range(u(d, 12, 4)):
         entry = table + i * SECTION_ENTRY_LEN
@@ -1977,6 +2074,140 @@ def malformed_unit_length_huge(d):
         base = payload_at + 12 + i * 8
         put(grown, base, 8, u(grown, base, 8) + shift)
     return grown
+
+
+def retagged(d, sid, to):
+    """The table entry for `sid` given another ID, which stays in order."""
+    at, _, _ = section_entries(d)[sid]
+    put(d, at, 2, to)
+    return d
+
+
+def recoded(d, sid, codec):
+    at, _, _ = section_entries(d)[sid]
+    assert d[at + 2] == 0
+    return set_byte(d, at + 2, codec)
+
+
+def resized(d, sid, length):
+    at, _, _ = section_entries(d)[sid]
+    put(d, at + 16, 8, length)
+    return d
+
+
+def malformed_postings_not_raw(d):
+    return recoded(d, SEC_POSTINGS, 1)
+
+
+def malformed_positions_not_raw(d):
+    return recoded(d, SEC_POSITIONS, 1)
+
+
+def malformed_positions_not_raw_unflagged(_):
+    # Built: `dict`, which has no positions and no HAS_POSITIONS, with a
+    # positions section all the same, in codec 1. A reader that looks for
+    # positions only when the flag says so would read the file; the table
+    # saying a positions section is not raw is refused whatever the flags.
+    data, _ = build(
+        documents=DICT_DOCUMENTS,
+        decimals=6,
+        corpus_name="dict.corpus.txt",
+        tokenizer_id="identity",
+        columns=[("importance", 0, [40, 90, 85, 70, 60])],
+        extra={SEC_POSITIONS: b"\x00"},
+    )
+    d = bytearray(data)
+    assert not u(d, 10, 2) & FLAG_HAS_POSITIONS
+    return recoded(d, SEC_POSITIONS, 1)
+
+
+def malformed_postings_missing(d):
+    # 0x0021 is between the postings and the payload, and unassigned.
+    return retagged(d, SEC_POSTINGS, 0x0021)
+
+
+def malformed_positions_missing(d):
+    # HAS_POSITIONS is set; 0x0061 is unassigned, and still last.
+    return retagged(d, SEC_POSITIONS, 0x0061)
+
+
+def malformed_run_outside_section(d):
+    # `tokyo`'s run is the four bytes of the postings section, whose stated
+    # length now ends a byte before it does. The byte is still in the file.
+    offset, length = entry_fields(d, "tokyo")["postings"]
+    _, at, size = section_entries(d)[SEC_POSTINGS]
+    assert (offset, length) == (at, size)
+    return resized(d, SEC_POSTINGS, size - 1)
+
+
+def malformed_term_block_outside_section(d):
+    # The term blocks section ends a byte before the last block does.
+    _, _, size = section_entries(d)[SEC_TERM_BLOCKS]
+    return resized(d, SEC_TERM_BLOCKS, size - 1)
+
+
+def malformed_term_block_offsets_repeat(d):
+    # Block 1 empty, and block 0 running on through it: `tokyo`, in block 2,
+    # is found as before, so only checking the offsets turns this away.
+    _, at, _ = section_entries(d)[SEC_TERM_BLOCK_OFFSETS]
+    put(d, at + 8, 8, u(d, at + 16, 8))
+    return d
+
+
+def malformed_payload_offsets_repeat(d):
+    _, at, _ = section_entries(d)[SEC_PAYLOAD_OFFSETS]
+    put(d, at + 12 + 8, 8, u(d, at + 12, 8))
+    return d
+
+
+def malformed_term_block_offsets_longer(d):
+    # Eight bytes more than `block_count + 1` offsets, which are the payload
+    # offsets' first eight.
+    _, _, size = section_entries(d)[SEC_TERM_BLOCK_OFFSETS]
+    return resized(d, SEC_TERM_BLOCK_OFFSETS, size + 8)
+
+
+def malformed_payload_offsets_longer(d):
+    _, _, size = section_entries(d)[SEC_PAYLOAD_OFFSETS]
+    return resized(d, SEC_PAYLOAD_OFFSETS, size + 8)
+
+
+def malformed_docs_per_block_zero(d):
+    _, at, _ = section_entries(d)[SEC_PAYLOAD_OFFSETS]
+    put(d, at + 4, 4, 0)
+    return d
+
+
+def malformed_doc_lengths_trailing(d):
+    # The one group at width 0: four lengths of zero in no bytes, and then
+    # the byte that held them, which nothing accounts for.
+    _, at, _ = section_entries(d)[SEC_DOC_LENGTHS]
+    assert d[at] == 2
+    return set_byte(d, at, 0)
+
+
+def malformed_doc_lengths_cut_short(d):
+    # The group's width, and none of its one byte of values.
+    _, _, size = section_entries(d)[SEC_DOC_LENGTHS]
+    assert size == 2
+    return resized(d, SEC_DOC_LENGTHS, 1)
+
+
+def malformed_column_name_not_utf8(_):
+    # Built, with a second column beside `importance`, and that column's name
+    # then given a byte no UTF-8 has: the column asked for is well named, so a
+    # reader that decoded names lossily would answer.
+    data, _ = build(
+        documents=DICT_DOCUMENTS,
+        decimals=6,
+        corpus_name="dict.corpus.txt",
+        tokenizer_id="identity",
+        columns=[("importance", 0, [40, 90, 85, 70, 60]), ("rank", 0, [1, 2, 3, 4, 5])],
+    )
+    d = bytearray(data)
+    _, at, length = section_entries(d)[SEC_DOC_ATTRIBUTES]
+    where = d.index(b"rank", at, at + length)
+    return set_byte(d, where, 0xFF)
 
 
 def malformed_positions_without_freqs(d):
@@ -2160,6 +2391,23 @@ MALFORMED = {
     "chunk-zero-length": ("tiny-chunked", malformed_chunk_zero_length),
     "profile-no-id": ("cover", malformed_profile_no_id),
     "profile-no-params": ("cover", malformed_profile_no_params),
+    "postings-not-raw": ("tiny", malformed_postings_not_raw),
+    "positions-not-raw": ("tiny", malformed_positions_not_raw),
+    "positions-not-raw-unflagged": ("dict", malformed_positions_not_raw_unflagged),
+    "postings-missing": ("tiny", malformed_postings_missing),
+    "positions-missing": ("tiny", malformed_positions_missing),
+    "run-outside-section": ("tiny", malformed_run_outside_section),
+    "term-block-outside-section": ("tiny", malformed_term_block_outside_section),
+    "term-block-offsets-repeat": ("tiny", malformed_term_block_offsets_repeat),
+    "payload-offsets-repeat": ("tiny", malformed_payload_offsets_repeat),
+    "term-block-offsets-longer": ("tiny", malformed_term_block_offsets_longer),
+    "payload-offsets-longer": ("tiny", malformed_payload_offsets_longer),
+    "docs-per-block-zero": ("tiny", malformed_docs_per_block_zero),
+    "doc-lengths-trailing": ("tiny", malformed_doc_lengths_trailing),
+    "doc-lengths-cut-short": ("tiny", malformed_doc_lengths_cut_short),
+    "varint-overlong": ("dict-deflate", malformed_varint_overlong),
+    "unit-trailing-bytes": ("dict-deflate", malformed_unit_trailing_bytes),
+    "column-name-not-utf8": ("dict", malformed_column_name_not_utf8),
 }
 
 
@@ -2317,6 +2565,32 @@ def main():
     else:
         (HERE / "tiny-v0.mokuji").write_bytes(v0)
         print(f"wrote tiny-v0.mokuji ({len(v0)} bytes)")
+
+    # `tiny-extra` with everything a reader is to ignore, or to read whatever
+    # its value, set where the writer would have left it plain (SPEC.md 2,
+    # 5.2, 5.4.1): so it answers what `tiny-extra` answers.
+    extra = next(spec for spec in FIXTURES if spec["name"] == "tiny-extra")
+    lenient = lenient_of(
+        build(
+            documents=extra["documents"],
+            decimals=extra["decimals"],
+            corpus_name="tiny-extra.corpus.txt",
+            tokenizer_id=extra["tokenizer_id"],
+            doc_lengths=True,
+            positions=True,
+            extra=extra["extra"],
+            table_slack=8,
+        )[0]
+    )
+    check(extra, lenient)
+    if args.check:
+        if (HERE / "tiny-lenient.mokuji").read_bytes() != lenient:
+            stale.append("tiny-lenient.mokuji")
+        else:
+            print(f"tiny-lenient is current ({len(lenient)} bytes)")
+    else:
+        (HERE / "tiny-lenient.mokuji").write_bytes(lenient)
+        print(f"wrote tiny-lenient.mokuji ({len(lenient)} bytes)")
 
     # The collection, from the fixtures just built.
     built = {name: (HERE / f"{name}.mokuji").read_bytes() for name, _, _ in COLLECTION}

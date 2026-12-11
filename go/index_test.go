@@ -796,6 +796,73 @@ func TestRejectsWhatIsNotAMokujiFile(t *testing.T) {
 	}
 }
 
+// A unit is its declared length, then a deflate stream that makes exactly
+// that many bytes, and nothing after the stream (SPEC.md §5.6).
+func TestAUnitIsItsStreamAndNothingAfterIt(t *testing.T) {
+	var packed bytes.Buffer
+	w := must(flate.NewWriter(&packed, flate.DefaultCompression))
+	w.Write([]byte("tokyo"))
+	w.Close()
+	unit := append([]byte{5}, packed.Bytes()...)
+	if got := must(inflate(unit)); string(got) != "tokyo" {
+		t.Fatalf("got %q", got)
+	}
+	var format *FormatError
+	for name, broken := range map[string][]byte{
+		"a byte after the stream": append(slices.Clone(unit), 0),
+		"a length one short":      append([]byte{4}, packed.Bytes()...),
+		"a length one long":       append([]byte{6}, packed.Bytes()...),
+		"a length past the bound": {0x81, 0x80, 0x80, 0x80, 0x04},
+	} {
+		if _, err := inflate(broken); !errors.As(err, &format) {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
+// Minimal width and zero padding are a writer's rules, and a reader that
+// enforced them would refuse a file other readers read (SPEC.md §5.4.1).
+func TestAGroupIsReadWhateverItsPaddingAndWidth(t *testing.T) {
+	for name, packed := range map[string][]byte{
+		"minimal":         {1, 0b11},
+		"wider than need": {2, 0b0101},
+		"padding set":     {1, 0b1000_0011},
+	} {
+		c := cursor{data: packed}
+		if got := must(c.values(2)); !slices.Equal(got, []uint64{1, 1}) {
+			t.Errorf("%s: got %v", name, got)
+		}
+	}
+	var format *FormatError
+	for name, packed := range map[string][]byte{
+		"cut short":     {9, 0xFF},
+		"wider than 64": {65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+	} {
+		c := cursor{data: packed}
+		if _, err := c.values(2); !errors.As(err, &format) {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
+// A column is named by a string, so a name that is not UTF-8 is refused
+// rather than decoded lossily into one another column might share (SPEC.md
+// §5.8).
+func TestAColumnNameMustBeUTF8(t *testing.T) {
+	// One column, of one document: its name, a scale of zero, and a group of
+	// width zero.
+	column := func(name string) []byte {
+		return append(append([]byte{1, byte(len(name))}, name...), 0, 0)
+	}
+	if got := must(decodeColumns(column("名"), 1)); got["名"] == nil {
+		t.Fatalf("got %v", got)
+	}
+	var format *FormatError
+	if _, err := decodeColumns(column("\xff"), 1); !errors.As(err, &format) {
+		t.Fatalf("got %v", err)
+	}
+}
+
 // Every prefix of every fixture, truncated or with a byte flipped, either
 // opens and answers or fails with an error; none panics.
 func TestMalformedFilesFailCleanly(t *testing.T) {

@@ -345,7 +345,7 @@ compressor emits, which moves the offset again.
 | 16 | 8 | `num_docs` | Number of documents, `N` |
 | 24 | 8 | `sum_doclen` | Sum of document lengths in tokens |
 | 32 | 8 | `section_table_offset` | Absolute offset of the section table |
-| 40 | 4 | `section_table_len` | Length of the section table in bytes |
+| 40 | 4 | `section_table_len` | Length of the section table in bytes, at least `section_count` × 24 |
 | 44 | 20 | reserved | MUST be zero |
 
 A reader MUST reject a file whose `magic` does not match, and MUST reject a
@@ -359,8 +359,8 @@ That is what a later minor version can rely on, and it bounds what one can
 add. It adds only what a reader of an earlier one either ignores and still
 answers correctly — a section, a metadata key, a flag bit, a manifest key — or
 refuses cleanly: a codec value (§5.4, §5.5.1, §5.6), which an earlier reader
-does not implement and MUST therefore reject, rather than guess at, wherever it
-meets one. A change that an earlier reader would misread instead is a new
+does not implement and MUST therefore reject, rather than guess at, wherever
+it reads one (§5.2, §5.4, §5.5.1). A change that an earlier reader would misread instead is a new
 `spec_major`. A reserved flag bit is ignored on read (§2), so a flag that a
 minor version defines can only say something a reader may safely not know.
 
@@ -373,7 +373,7 @@ header has no floating-point representation to disagree about.
 
 | Bit | Name | Meaning |
 |---|---|---|
-| 0 | `TERMDICT_MONOLITHIC` | The term dictionary is a single monolithic FST (§5.4.2) rather than the blocked form |
+| 0 | reserved | Formerly `TERMDICT_MONOLITHIC`, withdrawn and never reassigned (Appendix A); MUST be zero, and ignored on read |
 | 1 | `HAS_PAYLOAD` | A payload section is present |
 | 2 | `HAS_FREQS` | Postings runs carry a term frequency per document |
 | 3 | `HAS_POSITIONS` | A positions section is present, and dictionary entries locate it; requires `HAS_FREQS` |
@@ -381,7 +381,8 @@ header has no floating-point representation to disagree about.
 
 ### 5.2 Section table
 
-`section_count` entries of 24 bytes each.
+`section_count` entries of 24 bytes each. A reader MUST reject a table shorter
+than they are, and MUST ignore any bytes after them.
 
 | Offset | Size | Field |
 |---|---|---|
@@ -397,8 +398,15 @@ most once.
 `codec` values are those of §5.6: `0` raw, `1` deflate, `2` zstd. A `codec`
 other than `0` applies to the section as a whole and therefore MUST NOT be used
 for any section that a reader is required to address at block granularity.
+A reader rejects a codec it does not implement on a section it reads (§5.6),
+and on no other: the codec of a section it ignores (below), or of an
+application's section it is not asked for, is ignored with the section. The
+postings and positions sections MUST be raw (§5.6), and a reader MUST reject
+a file whose table says otherwise for either — a positions section included
+when `HAS_POSITIONS` is not set, since its ID is one this version defines.
 
-Section IDs:
+Section IDs. A reader MUST reject a file without a section this table requires
+of it, when it opens the file:
 
 | ID | Name | Required |
 |---|---|---|
@@ -475,8 +483,10 @@ since the search above would otherwise silently return the wrong block.
 
 #### 5.3.3 Term block offsets (`0x0012`)
 
-`block_count + 1` values of `u64`, absolute offsets, strictly increasing. Block
-`i` occupies `offsets[i]..offsets[i + 1]`. Resident.
+`block_count + 1` values of `u64`, absolute offsets, strictly increasing: a
+reader MUST reject two that are equal or that decrease, as it does the payload
+offsets (§5.5.1), and a section that is not exactly that long. Block `i`
+occupies `offsets[i]..offsets[i + 1]`. Resident.
 
 Storing one boundary per block rather than an offset and a length halves the
 section and makes the blocks provably contiguous and non-overlapping.
@@ -651,7 +661,10 @@ values. Each group is:
 Values are packed least significant bit first: value `j` of the group occupies
 bits `j * bit_width` to `(j + 1) * bit_width` of the group's bit stream, where
 bit `i` is bit `i mod 8` of byte `i / 8`. Padding bits in the final byte MUST be
-zero.
+zero. A reader MUST reject a group cut short or a `bit_width` over 64, and MUST
+NOT reject one for its padding or for a width wider than it needs: those are
+the writer's rules (below), which a verifier checks and a reader need not, so
+that every reader answers alike.
 
 `bit_width` MUST be the smallest width that represents every value in the
 group. A width of zero encodes a group whose values are all zero and occupies
@@ -712,6 +725,10 @@ compression without saying what the picture is of.
 | `docs_per_block` | `u32`, non-zero |
 | `block_count` | `u32` |
 | `offsets` | `u64` × (`block_count` + 1), absolute, strictly increasing |
+
+A reader MUST reject offsets that are not strictly increasing — two equal would
+be an empty block — a `docs_per_block` of zero, and a section that is not
+exactly as long as `block_count` makes it.
 
 Document `d` lives in block `d / docs_per_block` at index `d mod docs_per_block`.
 A fixed block size means the mapping is arithmetic rather than a lookup, so this
@@ -851,8 +868,8 @@ The codec is recorded per section (§5.2):
 | `1` | deflate | a compressed unit whose payload is a raw deflate stream (RFC 1951), with no zlib or gzip wrapper | REQUIRED |
 | `2` | zstd | a compressed unit whose payload is one Zstandard frame (RFC 8878), using no dictionary | OPTIONAL |
 
-A reader MUST reject a section whose codec it does not implement. A compressed
-unit is:
+A reader MUST reject a section whose codec it does not implement, when it
+reads the section (§5.2). A compressed unit is:
 
 | Field | Encoding |
 |---|---|
@@ -861,14 +878,21 @@ unit is:
 
 The length comes first so that a reader can bound the allocation before making
 it, rather than discovering the size mid-stream from attacker-controlled input
-(§8). A reader MUST reject a unit whose output does not match its declared
-length, and MAY refuse a declared length larger than it is willing to allocate.
+(§8). `decompressed_len` is at most 2^30 (1 GiB): a writer MUST NOT write a
+larger unit, and a reader MUST reject a unit that declares one, before
+decompressing any of it, and MUST NOT reject one for its size below that.
+A reader MUST reject a unit whose output does not match its declared length,
+and stops decompressing once it has more than that, so that what a unit makes
+is bounded by what it declares. The payload is the compressed
+stream and nothing after it: a reader MUST reject a unit with bytes past the
+end of its deflate stream or its Zstandard frame. Every reader then reads a
+unit alike, or refuses it alike.
 
 Offsets in the offset sections address **compressed** bytes, which is what makes
 a block reachable without decompressing anything before it.
 
-The **postings section MUST be stored raw**. Its addressed unit is a single
-term's run — a handful of bytes — so compressing each would enlarge the section,
+The **postings and positions sections MUST be stored raw**. The addressed unit
+of each is a single term's run — a handful of bytes — so compressing each would enlarge the section,
 and it would break the property that a contiguous range of terms can be fetched
 in one request (§4.1).
 
@@ -951,7 +975,8 @@ that is read in ranges pays only for what it reads.
 
 Optional. The length in tokens of every document, in document ID order, as
 bit-packed groups (§5.4.1) of exactly `num_docs` values. No header: the count
-comes from the header, and the section is either present in full or absent.
+comes from the header, and the section is either present in full or absent. A
+reader MUST reject a section whose values do not fill it exactly.
 
 The section is read whole, or not at all. A scorer wants the lengths of every
 candidate document at once and its candidates are scattered, so fetching them
@@ -989,7 +1014,9 @@ order.
 | per column | `varint name_len`, `name_len` bytes, then `i8 scale_exponent` |
 | per column | bit-packed groups (§5.4.1) of exactly `num_docs` zigzag values |
 
-Column names are bytes; ASCII is recommended and nothing is required. Values are
+Column names are UTF-8, and a reader MUST reject a name that is not; ASCII is
+recommended. Every reader's interface names a column by a string, so a name it
+could only decode lossily would be one two columns might share. Values are
 zigzag-encoded (§5.5.3) before packing, so a column may be negative. A stored
 `v` stands for `v × 10^exponent`, recorded and not interpreted, exactly as for
 payload.
@@ -1188,9 +1215,11 @@ bytes, and if the resulting file is accepted by a conformant reader.
 A Mokuji file is untrusted input. Every offset, length, and count in the header,
 the section table, and the offset sections is attacker-controlled.
 
-A reader MUST validate that every offset and length lies within the file before
-use, MUST fail cleanly rather than crash on malformed input, and MUST NOT
-allocate based on a count or length taken from the file without bounding it.
+A reader MUST validate that every offset and length lies within the file
+before use, and that every block, run and unit lies within its own section,
+postings and positions runs included. It MUST fail cleanly rather than crash
+on malformed input, and MUST NOT allocate based on a count or length taken
+from the file without bounding it.
 
 A payload offset chunk (§5.5.1a) is read after the file is opened, and is as
 untrusted as the rest: its `first_offset` and lengths place blocks, and a
@@ -1245,8 +1274,9 @@ a small fraction of the terms — so the size advantage of a transducer over a
 front-coded list is worth little, while specifying a transducer byte-for-byte
 is worth a great deal of specification. A format that criticises others for
 letting an implementation stand in for a specification cannot then defer its
-own central structure to one. The transducer remains available under
-`TERMDICT_MONOLITHIC` and may be added later as an alternative index encoding.
+own central structure to one. A transducer could be added later as an
+alternative index encoding, under a new `spec_major` since an earlier reader
+would misread it; flag bit 0, which once named it, is not reused (below).
 The property that motivated it, order preservation, comes from the dictionary
 being sorted and is unaffected.
 
@@ -1339,7 +1369,8 @@ iterating toward a layout that may not settle.
 Determinism (§3.4) needs exactly one valid encoding of a given input. A codec
 that allows a wider-than-necessary field would allow two files to be equally
 valid and differently shaped, which would make a byte-identical rebuild
-unverifiable.
+unverifiable. It is a rule for the writer, which a verifier checks (§5.4.1);
+a reader reads a wider group as it reads any other.
 
 **Payload contents are outside the specification; payload encodings are not.**
 The format frames payload and locates it; what is in it is an application's
@@ -1656,6 +1687,42 @@ know the key ignores it, as §6 has every reader ignore an unknown key. The one
 file this turns away is one that already used a top-level `profile` key for
 something else, which no writer had reason to do, with `attrs` there for what
 an application adds.
+
+**Every reader refuses the same files, and accepts the same files.**
+The four readers in the repository were compared rule by rule. Each refused
+some file that another read, where this specification had left the choice
+open or had been read differently. A file one reader opens and another refuses
+is a file whose publisher cannot know who can read it, so the choices are now
+made here:
+
+- A compressed unit declares at most 2^30 bytes. Readers had capped it at
+  16 MiB, at 1 GiB and not at all. A unit is a whole section only for a
+  section read in one go, and a completions section over a large gazetteer can
+  pass 16 MiB legitimately, so the bound is the larger one. It bounds what a
+  reader decompresses, as well as what it allocates first: decompressing stops
+  once past the declared length.
+- A unit is its stream and nothing after it.
+- A reserved field is ignored on read, as §2 always said; one reader rejected
+  any that was not zero. Flag bit 0 is one of them.
+- A section's codec is checked when the section is read. The codec of a
+  section a reader ignores goes unread with the section, but for positions,
+  which is held to raw even unread (below). One reader rejected
+  any file with an unknown codec, on whatever section.
+- The postings and positions sections are raw, and the table saying otherwise
+  is a malformed file. Three readers read them as raw whatever the table said.
+- A bit-packed group is checked for what decoding it needs, its length and a
+  width of at most 64. Minimal width and zero padding stay writer's rules, which
+  a verifier checks: one reader enforced them and three did not, and the answer
+  does not depend on them.
+- Offsets that repeat are an empty block, and rejected as offsets that
+  decrease are. An offset section is exactly as long as its count makes it. A
+  section table may be longer than its entries, as a header that states its
+  table's length implies.
+- Attribute column names are UTF-8. They had been bytes, with every reader's
+  interface taking a string, and readers either refused the bytes or decoded
+  them lossily.
+
+Each is a case in the conformance suite, so that they stay alike.
 
 ## Appendix B. A worked example
 

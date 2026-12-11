@@ -314,6 +314,9 @@ export declare class MokujiIndex {
     /** Where block `i` of section `id` is, from that section's offsets, which
      * are checked to lie within it before they are used (SPEC.md §8). */
     private offsetPair;
+    /** Refuses a run that does not lie within its own section, though it lie
+     * within the file (SPEC.md §8): bytes outside it are some other section's. */
+    private checkRun;
     /** Blocks of one section by ordinal, a request for each run of neighbours.
      *
      * Blocks are laid end to end, so ordinals that follow one another are one

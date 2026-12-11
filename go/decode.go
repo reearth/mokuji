@@ -51,10 +51,10 @@ func DecodeCBOR(data []byte) (any, error) {
 	return value, nil
 }
 
-// maxUnit is the largest unit this reader will decompress. SPEC.md §5.6 lets a
-// reader refuse a declared length it is unwilling to allocate, and §8 asks it
-// to: the length is read from the file before any of the unit has been
-// checked.
+// maxUnit is the largest unit a unit may declare, and so the most this reader
+// decompresses. SPEC.md §5.6 fixes it, so that every reader refuses the same
+// units, and §8 needs a bound: the length is read from the file before any of
+// the unit has been checked.
 const maxUnit = 1 << 30
 
 // maxDocs is the most documents this reader accepts. A document ID is a Go
@@ -160,8 +160,10 @@ func (c *cursor) key(previous []byte) ([]byte, error) {
 	return append(append(key, previous[:shared]...), suffix...), nil
 }
 
-// group reads one bit-packed group: minimal width, least significant bit
-// first.
+// group reads one bit-packed group, least significant bit first. Only what
+// decoding needs is checked, its length and a width of at most 64: minimal
+// width and zero padding are the writer's rules, which a reader must not
+// enforce (SPEC.md §5.4.1).
 func (c *cursor) group(count int, out []uint64) ([]uint64, error) {
 	width, err := c.byte()
 	if err != nil {
@@ -216,7 +218,10 @@ func inflate(unit []byte) ([]byte, error) {
 	if length > maxUnit {
 		return nil, malformed("a unit declares %d bytes, more than this reader allocates", length)
 	}
-	r := flate.NewReader(bytes.NewReader(unit[c.pos:]))
+	// A bytes.Reader is an io.ByteReader, so flate reads from it no further
+	// than the end of the stream, and what it has left is what follows it.
+	payload := bytes.NewReader(unit[c.pos:])
+	r := flate.NewReader(payload)
 	defer func() { _ = r.Close() }()
 	var out bytes.Buffer
 	// One byte more than declared, so that a unit that would decompress to
@@ -230,6 +235,10 @@ func inflate(unit []byte) ([]byte, error) {
 	// The stream has to end where the length says it does.
 	if _, err := r.Read(make([]byte, 1)); err != io.EOF {
 		return nil, malformed("unit does not match its declared length")
+	}
+	// The payload is the stream and nothing after it (SPEC.md §5.6).
+	if payload.Len() != 0 {
+		return nil, malformed("trailing bytes after a unit's deflate stream")
 	}
 	return out.Bytes(), nil
 }

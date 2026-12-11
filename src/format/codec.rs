@@ -7,39 +7,52 @@ use crate::format::{Error, Result};
 /// compressing more than a reader can address would force it to fetch bytes it
 /// does not want, which is the thing this format exists to avoid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
+#[non_exhaustive]
 pub enum SectionCodec {
     /// Stored uncompressed.
-    Raw = 0,
+    Raw,
     /// Raw deflate, RFC 1951. Required.
     ///
     /// Chosen over a better-compressing algorithm because the format's reach
     /// depends on how easily it can be implemented: every language runtime has
     /// zlib, and browsers decompress raw deflate natively, so a reader in a
     /// page needs no bundled decompressor at all.
-    Deflate = 1,
+    Deflate,
     /// zstd. Optional.
     ///
     /// Worth about 1.02x over deflate on term blocks and 1.4x on payload
     /// (measured; see `demo/addresses`). The gap is small enough that it is not
     /// worth requiring of every implementation, and large enough to be worth
     /// allowing.
-    Zstd = 2,
+    Zstd,
+    /// A value no version defines, kept as the table states it.
+    ///
+    /// Not an error when the table is parsed: a section a reader ignores is
+    /// ignored with its codec, and one it reads is refused only when it reads
+    /// it (`SPEC.md` §5.2), so the byte has to survive until then.
+    Unknown(u8),
 }
 
 impl SectionCodec {
-    /// Parses the codec byte.
-    pub fn from_byte(b: u8) -> Result<Self> {
-        Ok(match b {
+    /// Parses the codec byte. Every byte is a codec, if not one this crate
+    /// knows; whether it can be decoded is asked when a section is read.
+    pub fn from_byte(b: u8) -> Self {
+        match b {
             0 => SectionCodec::Raw,
             1 => SectionCodec::Deflate,
             2 => SectionCodec::Zstd,
-            _ => {
-                return Err(Error::Malformed {
-                    detail: "unknown section codec",
-                })
-            }
-        })
+            other => SectionCodec::Unknown(other),
+        }
+    }
+
+    /// The byte the section table records.
+    pub fn byte(self) -> u8 {
+        match self {
+            SectionCodec::Raw => 0,
+            SectionCodec::Deflate => 1,
+            SectionCodec::Zstd => 2,
+            SectionCodec::Unknown(b) => b,
+        }
     }
 
     /// Whether every conformant reader is required to implement this codec.
@@ -87,13 +100,15 @@ mod tests {
     #[test]
     fn section_codec_round_trips() {
         for c in [SectionCodec::Raw, SectionCodec::Deflate, SectionCodec::Zstd] {
-            assert_eq!(SectionCodec::from_byte(c as u8).unwrap(), c);
+            assert_eq!(SectionCodec::from_byte(c.byte()), c);
         }
     }
 
     #[test]
-    fn rejects_unknown_section_codec() {
-        assert!(SectionCodec::from_byte(3).is_err());
+    fn keeps_an_unknown_section_codec_byte() {
+        assert_eq!(SectionCodec::from_byte(3), SectionCodec::Unknown(3));
+        assert_eq!(SectionCodec::Unknown(0xfe).byte(), 0xfe);
+        assert!(!SectionCodec::Unknown(3).is_required());
     }
 
     #[test]
