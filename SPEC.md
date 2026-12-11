@@ -1600,9 +1600,13 @@ them: chunks of 4,096 blocks added 10 rounds, and of 16,384 added 9 — about
 one each, the round that first reaches the cells at the route's two ends. A
 route read 0.2 MB of offsets with the first and 0.5 MB with the second,
 instead of 3.1 MB. Those chunks were `u64`s; the chunks here are coded as
-lengths, which at the file's median block of 271 bytes is about 1.6 bytes a
-block once deflated, so a chunk of 16,384 blocks should be smaller than one
-of 4,096 was. That last is estimated, not measured.
+lengths. Written so, a later build of the same network (381,177 blocks) has
+24 chunks of 16,384 that take 0.58 MB between them, 24 KB a chunk, about 1.5
+bytes a block: smaller than a chunk of 4,096 `u64`s. The nine routes, run on
+it through a hierarchy whose own 24,558 blocks are chunked too, read four or
+five chunks each across the two files, 99 to 151 KB, and waited on them
+about 2.7 times a route at 50 ms a read; the network's chunks alone, about
+1.3 times, the round the simulation found.
 
 They are a second form beside the first, not a replacement, because a small
 file pays nothing for resident offsets and a round for chunks; and they are a
