@@ -40,7 +40,9 @@ pub fn run(path: &Path, source: Option<&Path>) -> Result<(), Error> {
         stats.tokens,
         index.header().sum_doclen
     );
-    check_lengths(&index, &stats)?;
+    for note in check_lengths(&index, &stats)? {
+        println!("                ({note})");
+    }
     if let Some(completions) = index.completions() {
         let checked = block_on(check_completions(&index, &stats.first_bytes))?;
         println!(
@@ -340,46 +342,52 @@ async fn check_reserved<R: RangeReader>(index: &Index<R>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Checks that the header's token total and each stated document length are
-/// the occurrences walked.
+/// Checks the header's token total and each stated document length against
+/// the occurrences walked, and returns what is worth a note.
 ///
-/// Every writer in this workspace adds a posting's frequency to both the total
-/// and its document's length, and to nothing else (`write/builder.rs`), so
-/// there is no token they count that the postings do not hold. A difference
-/// is a file whose scores are wrong: a scorer takes the mean document length
-/// from the total and normalizes by the stated length. `SPEC.md` §5.1 and
-/// §5.7 say only "length in tokens", so this holds a file to what these
-/// writers do, which is what verify is for: a file published from here.
+/// A stated value below the occurrences cannot be right: every occurrence the
+/// postings hold is a token of its document. One above them is allowed:
+/// `SPEC.md` §5.1 and §5.7 say only "length in tokens", and a writer may count
+/// tokens it does not index, such as stopwords, so the length a scorer
+/// normalizes by is the text's. The writers in this workspace count exactly
+/// what they index, so a file of theirs that differs is worth a note, but a
+/// file the format allows is not refused.
 ///
-/// A file without frequencies stores none, and each posting reads as one, so
-/// the walk gives only a floor: the total and every length must reach it.
-fn check_lengths<R: RangeReader>(index: &Index<R>, stats: &Stats) -> Result<(), Error> {
+/// A file without frequencies stores none and each posting reads as one, so
+/// there the walk is only a floor, and a larger stated value is no news.
+fn check_lengths<R: RangeReader>(index: &Index<R>, stats: &Stats) -> Result<Vec<String>, Error> {
     let exact = index.block_shape().freqs;
-    let agrees = |stated: u64, walked: u64| {
-        if exact {
-            stated == walked
-        } else {
-            stated >= walked
-        }
-    };
-    let relation = if exact { "" } else { " at least" };
+    let mut notes = Vec::new();
     let declared = index.header().sum_doclen;
-    if !agrees(declared, stats.tokens) {
+    if declared < stats.tokens {
         return Err(Error::Invalid(format!(
-            "the header declares {declared} tokens where the postings hold{relation} {}",
+            "the header declares {declared} tokens where the postings hold at least {}",
             stats.tokens
         )));
     }
+    if exact && declared > stats.tokens {
+        notes.push(format!(
+            "the header declares {} more tokens than are indexed; the writer counted tokens it does not index",
+            declared - stats.tokens
+        ));
+    }
     if let (Some(stated), Some(walked)) = (index.doc_lengths(), &stats.doc_tokens) {
+        let mut longer = 0u64;
         for (doc, (&stated, &walked)) in stated.iter().zip(walked).enumerate() {
-            if !agrees(stated, walked) {
+            if stated < walked {
                 return Err(Error::Invalid(format!(
-                    "document {doc} is stated to be {stated} tokens long where its postings hold{relation} {walked}"
+                    "document {doc} is stated to be {stated} tokens long where its postings hold at least {walked}"
                 )));
             }
+            longer += u64::from(stated > walked);
+        }
+        if exact && longer > 0 {
+            notes.push(format!(
+                "{longer} document(s) are stated to be longer than their indexed tokens"
+            ));
         }
     }
-    Ok(())
+    Ok(notes)
 }
 
 /// Checks the digest the file states against the digest of the file as read
@@ -651,8 +659,9 @@ mod tests {
     fn the_stated_lengths_are_the_occurrences_walked() {
         let (index, stats) = walked(true);
         assert_eq!(stats.tokens, 4);
-        assert!(check_lengths(&index, &stats).is_ok());
+        assert_eq!(check_lengths(&index, &stats).unwrap(), Vec::<String>::new());
 
+        // Fewer stated than the postings hold can never be right.
         let total = Stats {
             tokens: 5,
             ..walked(true).1
@@ -666,6 +675,18 @@ mod tests {
         };
         let refused = check_lengths(&index, &one).unwrap_err().to_string();
         assert!(refused.contains("document 1"), "{refused}");
+
+        // More stated than indexed is a writer counting tokens it does not
+        // index, which the format allows: a note each, not a refusal.
+        let fewer = Stats {
+            tokens: 3,
+            doc_tokens: Some(vec![2, 1]),
+            ..walked(true).1
+        };
+        let notes = check_lengths(&index, &fewer).unwrap();
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains("1 more tokens"), "{notes:?}");
+        assert!(notes[1].contains("1 document(s)"), "{notes:?}");
     }
 
     #[test]
@@ -673,7 +694,7 @@ mod tests {
         // Each posting reads as one, so the walk finds 3 where 4 were written.
         let (index, stats) = walked(false);
         assert_eq!(stats.tokens, 3);
-        assert!(check_lengths(&index, &stats).is_ok());
+        assert_eq!(check_lengths(&index, &stats).unwrap(), Vec::<String>::new());
         let over = Stats {
             tokens: 5,
             ..walked(false).1
