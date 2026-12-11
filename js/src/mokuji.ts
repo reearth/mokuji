@@ -339,6 +339,9 @@ const utf8 = new TextDecoder();
 /** For bytes the format says are UTF-8, where text decoded lossily is wrong:
  * a leading byte order mark is kept as the character it is, not dropped. */
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+/** Metadata text: lossy, as every reader decodes it, and with a leading byte
+ * order mark kept, as the other readers keep it. */
+const metaText = new TextDecoder("utf-8", { ignoreBOM: true });
 const encoder = new TextEncoder();
 
 // CBOR for the metadata section (SPEC.md §6). Every type is decoded, since a
@@ -413,7 +416,7 @@ function cbor(bytes: Uint8Array, pos = 0, depth = 0): [CborValue, number] {
       return [bytes.slice(pos, pos + argument), pos + argument];
     case 3:
       if (argument > left) throw new MokujiError("truncated metadata");
-      return [utf8.decode(bytes.subarray(pos, pos + argument)), pos + argument];
+      return [metaText.decode(bytes.subarray(pos, pos + argument)), pos + argument];
     case 4: {
       if (argument > left) throw new MokujiError("truncated metadata");
       const items: CborValue[] = [];
@@ -430,7 +433,15 @@ function cbor(bytes: Uint8Array, pos = 0, depth = 0): [CborValue, number] {
       for (let i = 0; i < argument; i++) {
         const [key, afterKey] = cbor(bytes, pos, depth + 1);
         const [value, afterValue] = cbor(bytes, afterKey, depth + 1);
-        map[String(key)] = value;
+        const name = String(key);
+        // Defined, not assigned: assigning `__proto__` would set the map's
+        // prototype instead of storing a key, and keys it does not hold
+        // would then be found through it.
+        if (name === "__proto__") {
+          Object.defineProperty(map, name, { value, enumerable: true, writable: true, configurable: true });
+        } else {
+          map[name] = value;
+        }
         pos = afterValue;
       }
       return [map, pos];

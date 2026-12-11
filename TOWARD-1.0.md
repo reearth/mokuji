@@ -88,6 +88,17 @@ What the conditions above do not cover but 1.0 would fix in place.
   Each refuses a file the others read, as the readers' other refusals did
   before they were settled (Appendix A of `SPEC.md`). One rule is chosen
   before 1.0, with a case for each side of it.
+- **Metadata keys that are not text.** The TypeScript reader names a map
+  key by `String(key)`, so the integer key `1` and the text key `"1"` are
+  one key there and two in the other readers, and a later non-text key can
+  stand in for a text key a reader uses. Only a hostile file has either;
+  whether a non-text key is read past, refused, or kept apart is decided
+  before 1.0.
+- **How text that is not UTF-8 is replaced.** Every reader decodes
+  metadata text lossily, but the Go reader puts a U+FFFD for each invalid
+  byte where the others put one for each maximal invalid subsequence
+  (`e2 82` is one there and two in Go). The file is read either way; the
+  text differs.
 - **When a reader refuses.** The conformance suite accepts a refusal at open
   or at the question that meets the fault, and readers differ in which they
   do: an unknown codec on a block section, an unknown payload codec, a term
