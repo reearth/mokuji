@@ -26,6 +26,10 @@
     "./embed": {
       "types": "./dist/embed/index.d.ts",
       "default": "./dist/embed/index.js"
+    },
+    "./grid": {
+      "types": "./dist/grid/index.d.ts",
+      "default": "./dist/grid/index.js"
     }
   },
   "files": [

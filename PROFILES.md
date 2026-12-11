@@ -387,38 +387,84 @@ profile would fix and every library would then read alike.
 
 ### `grid-tiles`
 
-A regular grid of values, such as a geoid model, cut into square tiles. Each
-tile is a document and a payload block, so a value at a point costs one tile
-rather than the whole grid (`demo/geoid`, on GSI's grids as
-[japan-geoid-go](https://github.com/eukarya-inc/japan-geoid-go) embeds them,
-and on EGM2008 at 2.5′).
-The tile and its document ID are arithmetic from the point, and the payload is
-read by that ID. The dictionary holds a term for each tile with data, which
-finds nothing a reader could not compute. Tiles overlap their neighbours by a
-row and a column, so a bilinear interpolation reads one tile wherever the point
-falls. For ジオイド2024 with the sea included, that is one range read of about 4
-to 6 KB, against 3.78 MB for the whole grid; for EGM2008, about 7 KB against
-34.9 MB as published. The demo's files follow a private profile,
+A regular grid of values, such as a geoid model or the height of the ground,
+cut into square tiles. Each tile is a document and a payload block, so a value
+at a point costs one tile rather than the whole grid (`demo/grid`, on EGM2008
+at 2.5′, and on Mapterhorn's terrain round Mt. Fuji resampled to an
+arcsecond). The tile and its document ID are arithmetic from the point, and
+the payload is read by that ID. The dictionary holds a term for each tile with
+data, which finds nothing a reader could not compute. Tiles overlap their
+neighbours by a row and a column, so a bilinear interpolation reads one tile
+wherever the point falls. For EGM2008 that is one range read of about 7 KB,
+against 34.9 MB as published; for the terrain, in tiles of 32, about 1.6 KB
+against 1.09 MB of source tiles. The demo's files follow a private profile,
 `x-grid-tiles`, whose parameters are `x-min`, `y-min`, `x-denom`, `y-denom`,
 `x-num`, `y-num`, `tile`, `overlap`, `nodata` and `encoding`; how a stored
 integer becomes metres, as `scale` (a power of ten, as its exponent) or as
 `scale-factor` and `add-offset`; and `wrap-x=1` for a grid whose columns go
 round the Earth, where the last column of tiles overlaps the first column of
-the grid.
+the grid. Read and written by an engine in TypeScript, `mokuji/grid`.
+
+What a reader needs, in the demo's files:
+
+- **The parameters.** Each is decimal text, as the demo writes them, since
+  the metadata's CBOR holds no negative integer; or a CBOR number, which
+  `mokuji/grid` reads too. `encoding` is `planar-zigzag-varint` and
+  `overlap` is 1; a reader refuses any other.
+- **The grid.** Point (column i, row j) is at x-min + i / x-denom, y-min +
+  j / y-denom: rows run from the south, columns from the west. There are
+  x-num by y-num of them. With `wrap-x=1`, x-num / x-denom is 360°, to a
+  part in 10^9, and a column is taken modulo x-num.
+- **The value.** A stored integer v, `nodata` among them, is an int32. It is
+  v × 10^`scale` metres, so that `scale` −2 is centimetres; or else
+  `add-offset` + `scale-factor` × v metres. A negative scale divides v by
+  10^−scale and a positive one multiplies it by 10^scale, each power exact,
+  since 29 / 100 is the float nearest 0.29 and 29 × 0.01 is not.
+- **The tiles and their documents.** With T the `tile` parameter, tile (row r,
+  column c) is document r · ⌈x-num / T⌉ + c, and there is a document for every
+  tile, ⌈x-num / T⌉ by ⌈y-num / T⌉ of them. It holds the points from column
+  c·T to c·T + T and row r·T to r·T + T, both ends included: T + 1 a side,
+  clipped at the grid's north and east edges. Where the grid wraps, the
+  column past the last is column 0, so the last column of tiles holds it.
+- **A tile's payload.** Its points, row by row from the south-west, each the
+  difference between the stored integer and left + up − upper-left, where a
+  neighbour off the tile counts as `nodata`; each difference zigzag-encoded
+  and written as an unsigned LEB128 varint. `nodata` is also the integer for
+  a point with no value. An empty payload is a tile with no value at all.
+- **The terms.** A tile with a value has the term `r<row>c<col>`, both numbers
+  zero-padded to the digits of the larger of ⌈x-num / T⌉ − 1 and ⌈y-num / T⌉
+  − 1, so that the terms sort as the tiles do; a tile without one has no term.
+- **Reading a point.** gx = (x − x-min) × x-denom, taken modulo x-num where
+  the grid wraps, and gy = (y − y-min) × y-denom; i = ⌊gx⌋, j = ⌊gy⌋,
+  fx = gx − i, fy = gy − j. With v00 the value at (i, j), v01 at (i + 1, j),
+  v10 at (i, j + 1) and v11 at (i + 1, j + 1), in metres, the value is,
+  evaluated in float64 in this order, as japan-geoid-go's `GetHeight` does:
+  v00 where fx = fy = 0; v00 × (1 − fy) + v10 × fy where fx = 0;
+  v00 × (1 − fx) + v01 × fx where fy = 0; and otherwise
+  v00 × (1 − fx) × (1 − fy) + v01 × fx × (1 − fy) + v10 × (1 − fx) × fy +
+  v11 × fx × fy. There is no value where a point the branch uses is
+  `nodata`, nor past the last column or row of a grid that does not wrap. A
+  gx past x-num − 1 of a grid that does not wrap, by no more than
+  4·ε·((|x| + |x-min|)·x-denom + x-num − 1), with ε 2^−52, is taken as
+  x-num − 1, and gy likewise against y-num − 1, so that a point given as
+  exactly the east or north edge has the value of the points on it.
 
 A tile is predicted planar inside itself (left + up − upper-left), written as
 zigzag varints, and stored as opaque payload (codec 0). Against the grid
 compressed whole, that costs 5–12% at 32 points a side, up to 4% at 64, and
 under 1% from 128, where a land-only grid's tiles of open sea hold nothing
-(`tools/grid-tiles.py`). The overlap adds 3%. Payload codec 1 would cost 33–66%
-before padding: it predicts a row only from the row above, holds one row
-length for the whole file, and at most 255 values a document.
+(`tools/grid-tiles.py`, on GSI's geoid grids). The overlap adds 3%, on those
+and on the terrain round Fuji at 64 (`demo/grid`). Payload codec 1 would cost
+33–66% before padding: it predicts a row only from the row above, holds one
+row length for the whole file, and at most 255 values a document.
 
 Open: where the encoding inside a tile is written down. Opaque payload leaves
 it to the profile; a third payload codec would put it in the specification.
 Also open: the parameters, as names and CBOR types; whether a value is
 written down one way, where the demo keeps each publisher's arithmetic; and how
-a reader interpolates, since a cubic needs a wider overlap.
+a reader interpolates, since a cubic needs a wider overlap: `mokuji/grid`
+interpolates bilinearly, as the demo does, and reads only files whose tiles
+overlap by 1.
 
 ### `morph-dict`
 

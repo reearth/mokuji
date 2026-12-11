@@ -37,12 +37,15 @@ python3 payload-encodings.py tokyo-dump.tsv
 What a regular grid costs cut into tiles, each tile one independently
 compressed payload block, against the same grid compressed whole. It reads the
 geoid models [japan-geoid-go](https://github.com/eukarya-inc/japan-geoid-go)
-embeds from GSI's published grids, as `../demo/geoid/fetch-grids.sh` fetches
-them. Needs numpy.
+embeds from GSI's published grids, from one commit of that repository. Needs
+numpy.
 
 ```sh
-python3 grid-tiles.py ../demo/geoid/grids/gsigeo2011_ver2_2.bin.gz \
-  ../demo/geoid/grids/JPGEO2024+Hrefconv2024.bin.gz ../demo/geoid/grids/JPGEO2024.bin.gz
+base=https://raw.githubusercontent.com/eukarya-inc/japan-geoid-go/9e590e5202ef20b9bdd2fc87c0e921fae3ed5661
+curl -o gsigeo2011_ver2_2.bin.gz $base/gsigeoid2011/gsigeo2011_ver2_2.bin.gz
+curl -o JPGEO2024+Hrefconv2024.bin.gz $base/gsigeoid2024/JPGEO2024%2BHrefconv2024.bin.gz
+curl -o JPGEO2024.bin.gz $base/gsigeoid2024geoid/JPGEO2024.bin.gz
+python3 grid-tiles.py gsigeo2011_ver2_2.bin.gz JPGEO2024+Hrefconv2024.bin.gz JPGEO2024.bin.gz
 ```
 
 Three ways to write a tile, every one deflated on its own, with tiles without
@@ -51,8 +54,8 @@ data left out and 8 bytes of offset counted for each tile kept:
 - **planar**: each point the difference from left + up − upper-left inside the
   tile, zigzag varints.
 - **overlap**: the same, on tiles one point wider and taller, so that they
-  overlap, as `demo/geoid` cuts them.
-- **demo**: those, as `demo/geoid` stores them: in a codec 0 block, which
+  overlap, as `demo/grid` cuts them.
+- **demo**: those, as `demo/grid` stores them: in a codec 0 block, which
   writes a length before each.
 - **rowdelta**: a row a document, each value the difference from the row above,
   as payload codec 1 writes it. Codec 1 holds one row length for the whole file,
@@ -75,9 +78,10 @@ What the published files lose is elsewhere. They store each residual as a fixed
 `int32` before gzip, and varints alone take 21–31% off.
 
 At 64 points a side, the overlap adds 3%, and storing each tile as a payload
-block adds under 0.2%, which puts the tiles at 3–7% over the whole grid. The
-files `demo/geoid` builds are those payloads plus their dictionary and offsets,
-and they are 16–26% smaller than the grids as published.
+block adds under 0.2%, which puts the tiles at 3–7% over the whole grid. Files
+of these grids as `demo/grid` writes them, those payloads plus their dictionary
+and offsets, were 16–26% smaller than the grids as published, when the demo
+built them.
 
 Payload codec 1 costs more still: 1.33–1.66 times the whole grid at the sizes
 above, before any padding. It predicts each value only from the row above,

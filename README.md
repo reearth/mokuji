@@ -82,7 +82,7 @@ languages, with the same API.
 | `mokuji::tokenize` | The tokenizers registered in `TOKENIZERS.md`, which a writer builds with and a reader searches with |
 | `mokuji::manifest` | Collections: a manifest over several files (`MANIFEST.md`) |
 | `mokuji::cli`, `src/main.rs` | The `mokuji` command, with the `cli` feature |
-| `js/` (`mokuji` on npm) | The reader in TypeScript, for browsers, workers and Node, and a writer; and three engines (see [CONTRIBUTING.md](CONTRIBUTING.md#engines)): `mokuji/routing`, routes over a road network in a `graph-cells` file; `mokuji/morph`, Japanese split into words by MeCab's rules, with a dictionary in `morph-dict` and `morph-matrix` files; and `mokuji/embed`, a text's vector from a static embedding model in a file of the `static-embedding` candidate (`x-static-embedding`) |
+| `js/` (`mokuji` on npm) | The reader in TypeScript, for browsers, workers and Node, and a writer; and four engines (see [CONTRIBUTING.md](CONTRIBUTING.md#engines)): `mokuji/routing`, routes over a road network in a `graph-cells` file; `mokuji/morph`, Japanese split into words by MeCab's rules, with a dictionary in `morph-dict` and `morph-matrix` files; `mokuji/embed`, a text's vector from a static embedding model in a file of the `static-embedding` candidate (`x-static-embedding`); and `mokuji/grid`, a value at a point, such as a geoid height, from a grid in a file of the `grid-tiles` candidate (`x-grid-tiles`) |
 | `python/` (`mokuji` on PyPI) | The reader in Python, with no dependencies, and a writer |
 | `go/` (`github.com/reearth/mokuji/go`) | The reader in Go, and a writer |
 
@@ -237,16 +237,16 @@ first, find the quickest route in 1 to 8 rounds, and the landing page searches
 them live. The same layout, with contraction hierarchies in a second file, drives
 across Japan in 7 to 13 rounds.
 
-[demo/geoid](demo/geoid) answers with a number that is not stored anywhere:
-the geoid height at a point, interpolated from GSI's grid. Each tile of the grid
-is a document, found from the point by arithmetic. Tiles overlap by a row and a
-column, so the four points around any point are in one tile. ジオイド2024 is
-**3.18 MB** against 3.78 MB as japan-geoid-go embeds it, and a point costs
-**1 range read of about 4 to 6 KB**. Every tile matches the whole grid point by
-point, and so does every value interpolated from them at 3,001 points. The
-same goes for EGM2008 at 2.5′, the whole Earth: **14.8 MB**, against 19.6 MB
-as a Cloud Optimized GeoTIFF, and a point is 1 read of about 7 KB, 12 KB at
-most.
+[demo/grid](demo/grid) answers with a number that is not stored anywhere: the
+value at a point, interpolated from a grid. Each tile of the grid is a
+document, found from the point by arithmetic. Tiles overlap by a row and a
+column, so the four points around any point are in one tile. EGM2008, the
+geoid of WGS84 at 2.5′ over the whole Earth, is **14.8 MB**, against 19.6 MB
+as a Cloud Optimized GeoTIFF, and a point is **1 range read of about 7 KB**,
+12 KB at most. The ground round Mt. Fuji, from Mapterhorn's terrain tiles at an
+arcsecond, is 1.13 MB, and a point is 1 read of 1.6 KB. Every tile matches the
+whole grid point by point, and so does every value interpolated from them at
+3,001 points or more.
 
 The section profiles are inverted. In the address index the postings section is
 empty and payload is five sixths of the file; in the document index postings are

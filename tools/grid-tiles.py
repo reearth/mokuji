@@ -11,8 +11,8 @@ that hold no data left out and 8 bytes of offset counted for each tile kept.
   planar    each value the difference from left + up - upper-left inside the
             tile, 9990000 off it; zigzag varints
   overlap   the same, on tiles of T + 1 points a side, overlapping by a row
-            and a column, as demo/geoid cuts them
-  + demo    those, as demo/geoid stores them: in a codec 0 block, a length
+            and a column, as demo/grid cuts them
+  + demo    those, as demo/grid stores them: in a codec 0 block, a length
             before each
   rowdelta  a row a document, each value the difference from the row above,
             as payload codec 1 writes it (SPEC.md §5.5.3); zigzag varints.
@@ -90,7 +90,7 @@ def unit(values):
 
 
 def demo_block(t):
-    """A codec 0 block of one entry (SPEC.md §5.5.2), as demo/geoid stores a tile."""
+    """A codec 0 block of one entry (SPEC.md §5.5.2), as demo/grid stores a tile."""
     data = varints(zigzag(planar(t)))
     return deflate(varint(1) + varint(len(data)) + data)
 
