@@ -24,6 +24,18 @@ export interface GraphParams {
     cost: CostUnit;
     /** A lower bound on the cost of a kilometre as the crow flies, or null. */
     costPerKm: number | null;
+    /** The place in an edge's numbers of its link, or null: the file has no
+     * transitions. */
+    edgeLink: number | null;
+    /** A place in a vertex's numbers and a mask: a route turns back only at a
+     * vertex whose number there has a bit of it. Null: anywhere. */
+    turnBack: TurnBack | null;
+}
+/** Where a vertex says a route may turn back at it: the place of a number
+ * among its numbers, and the bits of it that say so. */
+export interface TurnBack {
+    place: number;
+    mask: number;
 }
 /** A file this engine cannot search, or a payload not in the profile's form. */
 export declare class RoutingError extends Error {
@@ -62,6 +74,15 @@ export interface HierarchyParams {
     /** What the hierarchy's costs are: the network's own, or the
      * application's weights of them (`weighed`). */
     costs: "network" | "weighed";
+    /** Whether each edge has the four numbers after its six that say how it
+     * starts and ends: the links it leaves and arrives by, the vertex after its
+     * start and the one before its end. */
+    ends: boolean;
+    /** As the network's, over `p`. */
+    turnBack: TurnBack | null;
+    /** Whether an original edge's eighth number is its place among the edges
+     * of its start's cell. */
+    places: boolean;
 }
 /** The parameters of a file that follows graph-ch, or a RoutingError saying
  * why it cannot be searched. Parameters the profile does not name are

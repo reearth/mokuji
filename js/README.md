@@ -466,11 +466,42 @@ another vertex than `graph.route`'s; where they hold none, and with
 `snapLevels`, the network snaps the ends. A hierarchy not bound
 to the network's file is refused, since its keys may be another network's.
 
-The profile defines the network and its costs, and the search answers for
-that network. What an application adds to the payload is its own: turns a car
-may not make, roads a drive may keep off, the geometry of a road between its
-ends. A file written with such restrictions is searched as if they were not
-there, unless the application gives the search its rules:
+A network may say what moves at its vertices cost
+([Links and transitions](../PROFILES.md#graph-cells)): each edge names its
+link, the stretch of the network it is part of, and a vertex says what a move
+from one link onto another adds, or that it is not to be made (a turn a car
+may not take, the time to change trains, a door one way only), and what a
+sequence of such moves adds made one after another. It may also say where a
+route may turn back, as at a dead end. `writeGraph` writes them from an
+edge's `link`, `transitions` (`{ at, from, to, cost }`, −1 for a move not to
+be made), `sequences` (`{ id, steps: [{ at, from, to }, …], cost }`) and
+`turnBack` (`{ place, mask }`, a number among `vertexExtra` and its bits),
+and a search keeps to them:
+
+```js
+const file = await writeGraph({
+  points, precisions: [4, 5, 6], cost: "ds", metadata,
+  edges: [{ from: 0, to: 1, cost: 360, level: 2, link: 1 }, { from: 1, to: 2, cost: 300, level: 2, link: 2 } /* … */],
+  transitions: [{ at: 1, from: 1, to: 2, cost: -1 }], // not from link 1 onto link 2 at vertex 1
+});
+await graph.route(from, to);                                          // keeps to them
+await graph.route(from, to, { transitions: false });                  // as if there were none
+await graph.route(from, to, { transitions: { cost: (added) => added * 2 } }); // weighs what they add
+await graph.route(from, to, { transitions: { turnBack: false } });    // turns back anywhere
+```
+
+`transitions.cost` is asked for each move a `t` entry names (0 included)
+and each sequence made, with what the file says it adds and the vertex, and
+gives what it adds for this search, or null for a move not to be made; a
+move no entry names, or one the file bars, is never asked about. `links:
+false` leaves the transitions out, and `turnBack: false` turning back, over
+the network only: a hierarchy built over them leaves out the moves they bar,
+so a search through it keeps to them always and refuses either.
+
+What else an application adds to the payload is its own: roads a drive may
+keep off, how a wheelchair gets on. A file written with such restrictions is
+searched as if they were not there, unless the application gives the search
+its rules, which are asked after the file's own transitions:
 
 ```js
 // The state is the vertex the route came from: no turning round.
@@ -503,19 +534,24 @@ for each step: a rule keeps what its fields hold, never the object. The
 vertices and steps a search gives are read, not copied: their arrays are made
 when read, so a spread or `JSON.stringify` of one leaves them out. A route gives the network's edges
 it took, `edges`, each with its ends' `points` and its numbers past the
-profile's, which `writeGraph` and `writeHierarchy` write from an edge's
-`extra`, and where its numbers start in its cell's `e`, `index`, for an
+first three (`extra`: an edge's `link`, where the file has links, then the
+`extra` `writeGraph` and `writeHierarchy` write from), and where its numbers
+start in its cell's `e`, `index`, for an
 application that keeps more of an edge in a file of its own. A rule that knows a vertex by one key and meets it by another asks
 `graph.keysOf(key)` for its keys at every level, where its cell is read.
 
 Over a hierarchy, a step may be a shortcut, and a rule sees only its ends:
-not the vertices it passes, nor the edges at its ends. Rules hold there only
-over a hierarchy built for them, and `writeHierarchy` builds none: one whose
-contraction keeps a shortcut wherever a rule might refuse the path that
-makes it needless, leaves the vertices a rule is about uncontracted, and
-gives each edge, in numbers of its own, what a rule asks of its ends (Re:Earth
-Whereabouts' drive hierarchy gives its first and last segment, and the
-vertices after its start and before its end).
+not the vertices it passes, nor the edges at its ends. Over a network with
+transitions or turn-back, `writeHierarchy` leaves the vertices they are about
+uncontracted, keeps a shortcut wherever they might refuse the path that
+would make it needless, and gives each edge its ends (`ends`: the links it
+leaves and arrives by, the vertices after its start and before its end), so
+that a search through it keeps to them as one over the network does. The
+application's own rules are not built in: through a hierarchy they hold
+only where a shortcut hides nothing they would refuse, so a rule that may
+refuse a move inside one (a turn at a vertex the file says nothing about)
+needs a hierarchy the application builds for it, or a search over the
+network.
 
 A hierarchy may be built over the application's weights instead of the
 network's costs (`writeHierarchy(input, file, { weigh })`: an integer no
@@ -530,6 +566,36 @@ A server answering many routes over one hierarchy reads its core once,
 the file nor from its JSON. `hierarchy.cellsNear(point, metres)` gives the
 cells a search reads about an end, for an application that reads them in
 the same round as its own.
+
+A route's `line` joins its vertices straight. The line of each edge between
+its ends, and what it is called, are in a third file, of the
+[`graph-lines`](../PROFILES.md#graph-lines) profile (a candidate), bound to
+the network's and read only for a route found, in one round:
+
+```js
+import { RoutingLines, writeLines } from "mokuji/routing";
+
+// One for each of input.edges: the points between its ends, and its attributes.
+const lines = await writeLines(input, network, [{ points: [[139.7015, 35.6505]], attributes: ["Meiji-dori", "305"] } /* … */]);
+
+const lineFile = await RoutingLines.open("https://example.com/roads-lines.mokuji", graph);
+const { line, edges } = await lineFile.follow(route.edges);
+// line: [[lon, lat], …] along the roads; edges: [{ at, attributes, head }, …], at an index into line
+```
+
+A route through a hierarchy is followed as one over the network, the
+hierarchy's edges told as the network's with their places (`places`, which
+`writeHierarchy` writes). An edge whose line is another's the other way,
+with the same attributes, names that one's rather than repeat it, unless
+`writeLines(…, { reverse: false })`. What the attributes are is the
+application's: strings, numbers and nulls.
+
+`routeThrough(graph, points, options)` finds a route through several
+points, the legs searched at once over the same graph (or hierarchy) and
+joined: `legs`, each leg's route, and `cost`, `keys`, `line` and `edges` of
+the whole, with `starts`, where each leg starts in `edges` and `line`; with
+no route for a leg, `found: false` and `leg`, which. Each leg starts afresh,
+so a route may turn back at a point on the way.
 
 ## A morphological dictionary
 

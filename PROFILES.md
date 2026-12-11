@@ -161,13 +161,17 @@ Read by the routing engine, `mokuji/routing` in TypeScript.
 | `edge-width` | uint | yes | Numbers an edge takes in `e`, at least 3 |
 | `cost` | text | yes | The unit of an edge's cost: `ds`, tenths of a second, or `dm`, decimetres |
 | `cost-per-km` | uint | no | A lower bound on the cost of a kilometre, as the crow flies, below |
+| `edge-link` | uint | no | The place in an edge's numbers of its link, 3 or more and below `edge-width`; without it, the file has no transitions (below) |
+| `turn-back` | array of two uint | no | A place in a vertex's numbers, 2 or more and below `vertex-width`, and a mask, 1 to 2^31 − 1: a route turns back only at a vertex whose number there, an integer from 0 to 2^31 − 1, has a bit of the mask (below); without it, anywhere |
 
 A reader ignores a parameter it does not know, and does not search a file
 whose parameters it cannot use: one missing or out of range, `level-starts`
 not as long as `precisions`, `coarse-precisions` not as long as
 `precisions` or one past its level's precision, or a `cost` it does not
 know. It treats a
-`cost-per-km` that is not a uint as not given.
+`cost-per-km` that is not a uint as not given. A reader that does not know
+`edge-link` or `turn-back` answers for the network without what they
+restrict, as for any field of the application's it ignores.
 
 **Levels.** The network is split into levels, each edge into exactly one: level
 0 holds the roads a long route keeps to, motorways and trunk roads, and each
@@ -223,8 +227,54 @@ ignores it answers for the network without that restriction. A payload
 otherwise not in this form makes the question unanswerable, and a reader
 reports an error.
 
+**Links and transitions.** With `edge-link`, each edge names a *link*: the
+integer at that place among its numbers, which the writer gives to the
+stretch of the network the edge is part of, such as a road between two
+junctions taken one way, a line of a railway, or a corridor of a building.
+0 names none. A *transition* is a move at a vertex from an edge of one link
+onto an edge of another, or of the same. A route starts at its first vertex
+arriving by link 0. Moving between a vertex's levels is not a transition: a
+route that changes level at a vertex is still arriving by the link it came
+by. A cell may say what some transitions at its vertices cost, in two more
+keys of its payload, each a flat array of integers; a vertex at several
+levels has the same entries in each of its cells, since a route leaving it
+at a level reads that level's cell:
+
+- `t`: transitions, four numbers each: the vertex's place in `n`, the link
+  arrived by, the link left by, and what the move adds to the route's cost:
+  −1 for a move not to be made, as a turn a car may not take, or a cost in
+  the file's `cost` unit, as the time to change trains. A move no entry
+  names adds nothing; no two entries name the same move at a vertex.
+- `q`: the steps of *sequences*, transitions that count only when made one
+  after another, as a turn barred only straight after another turn: six
+  numbers each, the vertex's place in `n`, the sequence (an integer naming
+  it in the file), the step's number from 0, the link arrived by, the link
+  left by, and −2 when the sequence goes on after the step, or else what the
+  whole sequence adds, as in `t`. A sequence's steps are numbered 0 on, one
+  of each number; every step but its last says −2, and its last does not.
+
+A route making step 0 of a sequence is then *along* step 1 of it. A route
+along step k of a sequence that makes step k is along step k + 1, or, if
+step k is the last, has made the sequence, and adds what that step says.
+At a vertex where the sequence has no step k, a route along it stays along
+it while it leaves by the link it arrived by, other than 0; any other move
+ends it. A route may be along several sequences at once, and along a step
+of one once, however it got there. A route's cost is
+its edges' costs and what its transitions and sequences add; a move that one
+of them says −1 for is not made. A reader that keeps to transitions keeps,
+for each vertex a route reaches, the link it arrived by and the sequences it
+is along, so that it is searched once in each.
+
+With `turn-back`, a route does not step from a vertex back to the vertex it
+arrived at it from (by any of that vertex's keys), as a car does not turn
+round in the road, but at a vertex whose number at `turn-back`'s place has a
+bit of its mask, as at a dead end, where it may. After a move between
+levels, the vertex arrived from is still the start of the last edge taken.
+
 **The question.** The cheapest route from one vertex to another: a path along
-edges, and between a vertex's levels, whose costs add up to the least. A
+edges, and between a vertex's levels, whose costs, and with `edge-link` its
+transitions' (above), add up to the least, and that with `turn-back` turns
+back only where the file says it may. A
 search finds its ends by looking up the cells around them, which is a query
 of those terms, and reads every cell after that by document ID, each read
 bounded as `SPEC.md` §4 says; how many it makes depends on how far the search
@@ -235,7 +285,9 @@ times `cost-per-km`, the distance being along a sphere of radius 6,371 km
 between the points as `n` writes them; a writer that gives it makes sure of
 that, so that an A* search may use it and still find the cheapest route.
 
-**Conformance.** Tested with the routing engine (`js/test/routing.test.js`), the one reader so far.
+**Conformance.** Tested with the routing engine (`js/test/routing.test.js`,
+and for transitions and `turn-back` `js/test/transitions.test.js`, against a
+search written from this entry alone), the one reader so far.
 
 ### `graph-ch`
 
@@ -265,10 +317,14 @@ that `cost-per-km` stays a bound.
 | `edge-width` | uint | yes | Numbers an edge takes in `e`, at least 6 |
 | `original-width` | uint | yes | Numbers an original edge takes in `o`, at least 7 |
 | `costs` | text | no | What the hierarchy's costs are: `network`, the network's own, unless given; or `weighed`. In the profile from its first release, so a reader knows it and refuses another value |
+| `ends` | uint | no | 1 if each edge has, after its six numbers, the four that say how it starts and ends (below); 0 unless given. Required 1 over a network with `edge-link` or `turn-back` |
+| `turn-back` | array of two uint | no | As the network's, over `p`: a place in a vertex's numbers, 3 or more and below `vertex-width`, and a mask. Required over a network with `turn-back` |
+| `places` | uint | no | 1 if an original edge's last number in `o` is its place among the edges of its start's cell (below); 0 unless given |
 
 A reader ignores a parameter it does not know, and does not search a file
 whose parameters it cannot use, or that is not bound to the network it is
-given.
+given. A reader that keeps to the network's transitions or `turn-back` does
+not search, keeping to them, a hierarchy without what they need here.
 
 **The hierarchy.** The vertices are put in an order, their *rank*, and every
 vertex but those of the *core* is contracted in turn, lowest rank first: an
@@ -315,9 +371,41 @@ for, so that a path found in the hierarchy is told as the network's edges:
   end's longitude and latitude as the network writes them, and its cost as
   the network has it, whatever the hierarchy weighed it.
 
+The numbers of an original edge after its seven are its numbers in the
+network after the first three, the application's (and with `edge-link` its
+link), as the network has them. With `places`, its last number is its place
+among the edges of its start's cell at its level (where its numbers start in
+that cell's `e`, divided by the network's `edge-width`), so that a route
+found through the hierarchy names the network's edges as one found over the
+network does, and what is kept by them, as a `graph-lines` file's lines, can
+be read without the network's cells. Last, so that a reader that does not
+know `places` reads the network's numbers where they were.
+
 As in `graph-cells`, each is a flat array of integers and may be empty,
 numbers past the profile's and other keys are the application's, and a
 payload otherwise not in this form makes the question unanswerable.
+
+**Transitions.** Over a network with `edge-link` or `turn-back`, these
+vertices are never contracted: one that a transition or a step of a
+sequence is at, the ends of an edge of a link (other than 0) a route is
+along between two steps of a sequence, and, with `turn-back`, one with an
+edge to itself, at which a route may turn round. They are in the core, and
+the core's document has their `t` and `q`, as the network's cells have
+them, by their place in `k`. A shortcut then stands for a path whose
+vertices between its ends no transition is about, and that turns back at
+none of them where the network says it may not. With `ends`, an edge's
+numbers after its six are the link it leaves its start by, the link it
+arrives at its end by, and the names (as above, a vertex's key at the first
+upper level it is at) of the vertex after its start and of the vertex before
+its end; an original edge's are its own link twice, and the names of its
+end and of its start. A route through the hierarchy keeps to transitions
+and to `turn-back` at the ends of the edges it takes as at the network's
+vertices, so a search through it keeps to them always: the shortcuts leave
+out the moves they bar. A writer proves a shortcut needless by another path
+(a witness) that costs no more, passes no vertex a transition is about,
+turns back nowhere it may not, and, at an end that a transition is about,
+leaves or arrives by the same link as the shortcut, and at an end where a
+route may not turn back, by the same vertex.
 
 **The question.** The cheapest route, as in `graph-cells`, with the network's
 upper levels searched through the hierarchy, everywhere, and the levels
@@ -344,6 +432,62 @@ edges it took say their costs.
 Written down from what a demo already does, or an engine is about to, and
 not registered until what is listed as open is settled and it meets
 [What is registered](#what-is-registered).
+
+### `graph-lines`
+
+The line of each edge of a `graph-cells` network between its two ends, and
+what the edge is called, in a file of its own, so that a route is drawn
+along its roads or paths and named, and a search that wants neither reads
+none of it. Written down from Re:Earth Whereabouts' `walk-lines.mokuji` and
+`drive-lines.mokuji`; read by the routing engine, `mokuji/routing` in
+TypeScript.
+
+**The network.** The file is bound to one `graph-cells` file (`SPEC.md`
+§6.1). Its document d holds the lines of the edges of the network's
+document d, so that it is read by document ID, in the same round as any
+other cell's; its terms are none a reader needs.
+
+**Parameters.**
+
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `head` | uint | no | Numbers of an item before its points, at least 1; 1 unless given |
+
+**Payload.** A document's payload is a JSON object in UTF-8, and holds:
+
+- `l`: an item for each edge in the cell's `e`, in its order. An item is an
+  array: `head` numbers, the first a place in `a` or −1 for none, and the
+  rest the application's; then the points strictly between the edge's ends,
+  from its start, two numbers each, the longitude and latitude in integer
+  millionths of a degree less those of the point before it, the first less
+  its start's as `n` writes it. Or an item is an integer, for an edge whose
+  line is that of an edge the other way between the same two vertices,
+  reversed, with its attributes: n, 1 or more, for the edge at place n − 1
+  among the edges of the cell of its end (its `to` key's document); or 0,
+  for the first edge in that cell's `e` from its end back to its start whose
+  item is an array, which a reader finds in that cell of the network. The
+  item named is an array, not another integer; its `head` is the edge's as
+  written, not reversed, and the application's numbers there are to read
+  the same either way.
+- `a`: the attributes items name, each an array of strings, numbers and
+  nulls, whose meaning is the application's, such as a road's name and its
+  route numbers.
+
+Other keys are the application's, such as names of junctions.
+
+**The question.** The line of a route found over the network, or through a
+`graph-ch` hierarchy with `places`, and its edges' attributes: the
+documents of the cells its edges start in, and of the cells they end in
+where an item names one there, read in one round.
+
+Open: whether an item of 0, which a reader can resolve only with the
+network's cell of the edge's end, is worth the bytes it saves against
+naming the place (over Tokyo's 23 wards, Whereabouts' walk lines grow by
+0.2 MB with 0 and by 1.9 MB naming every place, and a route through a
+hierarchy then reads cells of the network it otherwise would not);
+whether the attributes belong in each document or in one table of the file;
+and a coarse cell's document, which holds many cells' edges and may be
+large.
 
 ### `ivf-pq`
 

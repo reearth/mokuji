@@ -7,6 +7,7 @@ import { Lists, StateHeap, States, TermDocs, numbersOf } from "./states.js";
 import { prefetches } from "./graph.js";
 import { CellVertex, SearchStep } from "./graph.js";
 import { RoutingError, hierarchyParamsOf, metres, metresBetween, within } from "./profile.js";
+import { searchRules } from "./transitions.js";
 const isInts = (value) => Array.isArray(value) && value.every((x) => Number.isSafeInteger(x));
 function parseCell(index, params, doc, text) {
     const { vertexWidth: vw, edgeWidth: ew, unpackStart } = params;
@@ -151,6 +152,8 @@ export class RoutingHierarchy {
         this.rounds++;
         const texts = await this.index.payloadSpan(want);
         const ow = this.params.originalWidth;
+        const places = this.params.places;
+        const gw = this.graph.params.edgeWidth;
         want.forEach((d, i) => {
             const refuse = (what) => {
                 throw new RoutingError(`unpack document ${d} is not graph-ch: ${what}`);
@@ -182,7 +185,13 @@ export class RoutingHierarchy {
                 const [id, level, from, to, lon, lat, cost] = o.slice(j, j + 7);
                 if (cost < 0)
                     refuse("o");
-                originals.set(id, { level, from, to, point: [lon / 1e6, lat / 1e6], cost, extra: o.slice(j + 7, j + ow) });
+                // With places, its place among its start cell's edges, as an offset
+                // in that cell's e, as a route over the network names it.
+                const place = places ? o[j + ow - 1] : -1;
+                if (places && place < 0)
+                    refuse("o");
+                const index = places ? place * gw : -1;
+                originals.set(id, { level, from, to, point: [lon / 1e6, lat / 1e6], cost, index, extra: o.slice(j + 7, j + ow - (places ? 1 : 0)) });
             }
             this.unpacks.set(d, { s: shortcuts, o: originals });
         });
@@ -474,7 +483,7 @@ export class RoutingHierarchy {
         };
         // A state is a key or a name, or with rules that and the application's
         // state, by an id: the key or name itself without rules.
-        const rules = options.rules;
+        const rules = searchRules({ network: graph.params, hierarchy: this.params, keysOf: (k) => graph.keysOf(k) }, options.transitions, options.rules);
         // The step a rule is asked about, changed for each (Step).
         const step = new SearchStep();
         // States as the network's search keeps them (states.ts): a key or name,
@@ -704,7 +713,7 @@ export class RoutingHierarchy {
             }
             for (const x of ps) {
                 // Its start is where the route got to: the end of the step before.
-                edges.push({ from: x.from, to: x.to, level: x.level, points: [line[line.length - 1], x.point], cost: x.cost, index: -1, extra: x.extra });
+                edges.push({ from: x.from, to: x.to, level: x.level, points: [line[line.length - 1], x.point], cost: x.cost, index: x.index, extra: x.extra });
                 if (keys[keys.length - 1] !== x.from)
                     keys.push(x.from);
                 visit(x.to, x.point);

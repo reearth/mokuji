@@ -7,4 +7,6 @@ export { RoutingGraph } from "./graph.js";
 export { RoutingHierarchy } from "./hierarchy.js";
 export { writeHierarchy } from "./hierarchy-write.js";
 export { HIERARCHY_PROFILE, PROFILE, RoutingError, hierarchyParamsOf, metres, paramsOf } from "./profile.js";
-export { writeGraph } from "./write.js";
+export { writeGraph, writeLines } from "./write.js";
+export { LINES_PROFILE, RoutingLines } from "./lines.js";
+export { routeThrough } from "./through.js";

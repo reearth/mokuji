@@ -31,6 +31,19 @@ export interface GraphParams {
   cost: CostUnit;
   /** A lower bound on the cost of a kilometre as the crow flies, or null. */
   costPerKm: number | null;
+  /** The place in an edge's numbers of its link, or null: the file has no
+   * transitions. */
+  edgeLink: number | null;
+  /** A place in a vertex's numbers and a mask: a route turns back only at a
+   * vertex whose number there has a bit of it. Null: anywhere. */
+  turnBack: TurnBack | null;
+}
+
+/** Where a vertex says a route may turn back at it: the place of a number
+ * among its numbers, and the bits of it that say so. */
+export interface TurnBack {
+  place: number;
+  mask: number;
 }
 
 /** A file this engine cannot search, or a payload not in the profile's form. */
@@ -82,6 +95,9 @@ export function paramsOf(index: MokujiIndex): GraphParams {
   if (cost !== "ds" && cost !== "dm") refuse("cost");
   // One that is not a uint is as if not given (PROFILES.md).
   const costPerKm = p["cost-per-km"];
+  const edgeLink = p["edge-link"];
+  if (edgeLink !== undefined && (!uint(edgeLink) || edgeLink < 3 || edgeLink >= (edgeWidth as number))) refuse("edge-link");
+  const turnBack = turnBackOf(p["turn-back"], 2, vertexWidth as number, refuse);
   return {
     precisions: precisions as number[],
     coarsePrecisions: coarse as number[],
@@ -91,7 +107,19 @@ export function paramsOf(index: MokujiIndex): GraphParams {
     edgeWidth: edgeWidth as number,
     cost: cost as CostUnit,
     costPerKm: uint(costPerKm) ? costPerKm : null,
+    edgeLink: edgeLink === undefined ? null : (edgeLink as number),
+    turnBack,
   };
+}
+
+/** A `turn-back` parameter, as both profiles have it: none, or a place from
+ * `least` and below `width`, and a mask that is not 0. */
+function turnBackOf(value: unknown, least: number, width: number, refuse: (what: string) => never): TurnBack | null {
+  if (value === undefined) return null;
+  // The mask is of 31 bits, as the number it is tested against (PROFILES.md).
+  if (!uints(value) || value.length !== 2 || value[0]! < least || value[0]! >= width || value[1]! < 1 || value[1]! >= 2 ** 31) refuse("turn-back");
+  const [place, mask] = value as number[];
+  return { place: place!, mask: mask! };
 }
 
 const RADIUS = 6_371_000;
@@ -138,6 +166,15 @@ export interface HierarchyParams {
   /** What the hierarchy's costs are: the network's own, or the
    * application's weights of them (`weighed`). */
   costs: "network" | "weighed";
+  /** Whether each edge has the four numbers after its six that say how it
+   * starts and ends: the links it leaves and arrives by, the vertex after its
+   * start and the one before its end. */
+  ends: boolean;
+  /** As the network's, over `p`. */
+  turnBack: TurnBack | null;
+  /** Whether an original edge's eighth number is its place among the edges
+   * of its start's cell. */
+  places: boolean;
 }
 
 /** The parameters of a file that follows graph-ch, or a RoutingError saying
@@ -156,13 +193,29 @@ export function hierarchyParamsOf(index: MokujiIndex): HierarchyParams {
     if (!uint(value) || value < least || value > most) refuse(name);
     return value as number;
   };
+  // 1 or 0 (a CBOR true or false read as the same, which mokuji's own
+  // writer writes as 1 and 0).
+  const flag = (name: string) => {
+    const value = p[name];
+    if (value === undefined || value === 0 || value === false) return false;
+    if (value === 1 || value === true) return true;
+    return refuse(name);
+  };
+  const ends = flag("ends");
+  const places = flag("places");
+  const vertexWidth = at("vertex-width", 3);
+  const edgeWidth = at("edge-width", ends ? 10 : 6);
+  const originalWidth = at("original-width", places ? 8 : 7);
   return {
     levels: at("levels", 1, 10),
     precision: at("precision", 1, 12),
     unpackStart: at("unpack-start", 1),
-    vertexWidth: at("vertex-width", 3),
-    edgeWidth: at("edge-width", 6),
-    originalWidth: at("original-width", 7),
+    vertexWidth,
+    edgeWidth,
+    originalWidth,
     costs: p.costs === undefined || p.costs === "network" ? "network" : p.costs === "weighed" ? "weighed" : refuse("costs"),
+    ends,
+    turnBack: turnBackOf(p["turn-back"], 3, vertexWidth, refuse),
+    places,
   };
 }

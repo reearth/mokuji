@@ -51,6 +51,10 @@ export function paramsOf(index) {
         refuse("cost");
     // One that is not a uint is as if not given (PROFILES.md).
     const costPerKm = p["cost-per-km"];
+    const edgeLink = p["edge-link"];
+    if (edgeLink !== undefined && (!uint(edgeLink) || edgeLink < 3 || edgeLink >= edgeWidth))
+        refuse("edge-link");
+    const turnBack = turnBackOf(p["turn-back"], 2, vertexWidth, refuse);
     return {
         precisions: precisions,
         coarsePrecisions: coarse,
@@ -60,7 +64,20 @@ export function paramsOf(index) {
         edgeWidth: edgeWidth,
         cost: cost,
         costPerKm: uint(costPerKm) ? costPerKm : null,
+        edgeLink: edgeLink === undefined ? null : edgeLink,
+        turnBack,
     };
+}
+/** A `turn-back` parameter, as both profiles have it: none, or a place from
+ * `least` and below `width`, and a mask that is not 0. */
+function turnBackOf(value, least, width, refuse) {
+    if (value === undefined)
+        return null;
+    // The mask is of 31 bits, as the number it is tested against (PROFILES.md).
+    if (!uints(value) || value.length !== 2 || value[0] < least || value[0] >= width || value[1] < 1 || value[1] >= 2 ** 31)
+        refuse("turn-back");
+    const [place, mask] = value;
+    return { place: place, mask: mask };
 }
 const RADIUS = 6_371_000;
 const RAD = Math.PI / 180;
@@ -102,13 +119,31 @@ export function hierarchyParamsOf(index) {
             refuse(name);
         return value;
     };
+    // 1 or 0 (a CBOR true or false read as the same, which mokuji's own
+    // writer writes as 1 and 0).
+    const flag = (name) => {
+        const value = p[name];
+        if (value === undefined || value === 0 || value === false)
+            return false;
+        if (value === 1 || value === true)
+            return true;
+        return refuse(name);
+    };
+    const ends = flag("ends");
+    const places = flag("places");
+    const vertexWidth = at("vertex-width", 3);
+    const edgeWidth = at("edge-width", ends ? 10 : 6);
+    const originalWidth = at("original-width", places ? 8 : 7);
     return {
         levels: at("levels", 1, 10),
         precision: at("precision", 1, 12),
         unpackStart: at("unpack-start", 1),
-        vertexWidth: at("vertex-width", 3),
-        edgeWidth: at("edge-width", 6),
-        originalWidth: at("original-width", 7),
+        vertexWidth,
+        edgeWidth,
+        originalWidth,
         costs: p.costs === undefined || p.costs === "network" ? "network" : p.costs === "weighed" ? "weighed" : refuse("costs"),
+        ends,
+        turnBack: turnBackOf(p["turn-back"], 3, vertexWidth, refuse),
+        places,
     };
 }

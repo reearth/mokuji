@@ -1,12 +1,11 @@
 // Writes a graph-ch file (PROFILES.md): contraction hierarchies over the
 // first levels of a graph-cells network, bound to that network's file.
 
-import { MokujiIndex } from "../mokuji.js";
 import { geohash } from "../query.js";
 import { MokujiBuilder, encodeMetadata, writeParams } from "../writer.js";
 import type { Metadata } from "../writer.js";
-import { HIERARCHY_PROFILE, RoutingError, paramsOf } from "./profile.js";
-import { layout, writeGraph } from "./write.js";
+import { HIERARCHY_PROFILE, RoutingError } from "./profile.js";
+import { boundNetwork, layout } from "./write.js";
 import type { EdgeInput, GraphInput } from "./write.js";
 
 /** How a hierarchy is built. */
@@ -78,11 +77,6 @@ class Heap {
   }
 }
 
-async function sha256(bytes: Uint8Array): Promise<string> {
-  if (!globalThis.crypto?.subtle) throw new RoutingError("hashing the network file needs WebCrypto (crypto.subtle)");
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes)));
-  return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
 
 /** A hierarchy over the network `input` describes, bound to `network`, the
  * graph-cells file `writeGraph` wrote from the same input. */
@@ -96,22 +90,16 @@ export async function writeHierarchy(input: GraphInput, network: Uint8Array, opt
   if (!Number.isInteger(precision) || precision < 1 || precision > 12) refuse("precision is 1 to 12");
   if (options.core !== undefined && !(Number.isInteger(options.core) && options.core >= 0)) refuse(`core is a count of vertices: ${options.core}`);
   if (input.coarse && input.coarse.precisions.some((c, level) => c !== input.precisions[level])) refuse("a hierarchy over a network with coarse cells is not supported");
-  const { at, levelsOf, key } = layout(input);
+  const { at, levelsOf, key, linked, edgePlace, vertexExtra } = layout(input);
   // The file given has to be the one this input writes, cell for cell: its
-  // keys, points and costs are the ones the hierarchy is built over. Its
-  // payloads are compared, not its bytes, which a deflate on another runtime
-  // may write differently.
-  const networkIndex = await MokujiIndex.open(new Blob([new Uint8Array(network)]));
-  paramsOf(networkIndex);
-  const fresh = await MokujiIndex.open(new Blob([new Uint8Array(await writeGraph(input))]));
-  const docs = Array.from({ length: fresh.numDocs }, (_, d) => d);
-  let same = networkIndex.numDocs === fresh.numDocs && JSON.stringify(networkIndex.profile) === JSON.stringify(fresh.profile);
-  if (same) {
-    const [given, wanted] = await Promise.all([networkIndex.payloadSpan(docs), fresh.payloadSpan(docs)]);
-    same = given.every((text, d) => text === wanted[d]);
-  }
-  if (!same) refuse("the network file was not written from this input");
-  if (networkIndex.digest === null) refuse("the network file has no digest to bind to");
+  // keys, points and costs are the ones the hierarchy is built over.
+  const { source } = await boundNetwork(input, network);
+  // Over a network with transitions or turn-back, each edge says how it
+  // starts and ends (`ends`), and no vertex a rule is about is contracted
+  // (PROFILES.md, graph-ch, "Transitions").
+  const ruled = linked || !!input.turnBack;
+  const turnBack = input.turnBack;
+  const mayTurnBack = (v: number) => !turnBack || (vertexExtra[v]![turnBack.place - 2]! & turnBack.mask) !== 0;
 
   // The hierarchy's vertices, those of the upper levels, by their place in
   // `input.points`; each named by its key at the first upper level it is at.
@@ -130,9 +118,15 @@ export async function writeHierarchy(input: GraphInput, network: Uint8Array, opt
   const middle: number[] = [];
   const level: number[] = []; // an original edge's network level
   const original: number[] = []; // its place in input.edges
+  // How it starts and ends: the links it leaves and arrives by, the vertex
+  // after its start and the one before its end.
+  const first: number[] = [];
+  const last: number[] = [];
+  const after: number[] = [];
+  const before: number[] = [];
   const out: number[][] = Array.from({ length: n }, () => []);
   const into: number[][] = Array.from({ length: n }, () => []);
-  const add = (a: number, b: number, c: number, c1: number, c2: number, mid: number, lvl: number, orig: number) => {
+  const add = (a: number, b: number, c: number, c1: number, c2: number, mid: number, lvl: number, orig: number, ends: [number, number, number, number]) => {
     const id = from.length;
     from.push(a);
     to.push(b);
@@ -142,18 +136,51 @@ export async function writeHierarchy(input: GraphInput, network: Uint8Array, opt
     middle.push(mid);
     level.push(lvl);
     original.push(orig);
+    first.push(ends[0]);
+    last.push(ends[1]);
+    after.push(ends[2]);
+    before.push(ends[3]);
     out[a]!.push(id);
     into[b]!.push(id);
     return id;
   };
   input.edges.forEach((e, j) => {
-    // A loop is never on a cheapest path.
-    if (e.level >= levels || e.from === e.to) return;
+    // A loop is never on a cheapest path, but with turn-back may be how a
+    // route turns round.
+    if (e.level >= levels || (e.from === e.to && !ruled)) return;
     const w = options.weigh ? options.weigh(e, j) : e.cost;
     if (w === null) return;
     if (!(Number.isSafeInteger(w) && w >= e.cost)) refuse(`edge ${j} weighed ${w}, not an integer no less than its cost ${e.cost}`);
-    add(index.get(e.from)!, index.get(e.to)!, w, -1, -1, -1, e.level, j);
+    const a = index.get(e.from)!, b = index.get(e.to)!;
+    add(a, b, w, -1, -1, -1, e.level, j, [e.link ?? 0, e.link ?? 0, b, a]);
   });
+  // The vertices no shortcut may pass: those a transition or a step of a
+  // sequence is at, and every end of an edge of a link a route is along
+  // between two steps, so that a shortcut never stands for a move a rule
+  // is about.
+  const pinned = new Uint8Array(n);
+  const pin = (v: number) => {
+    const i = index.get(v);
+    if (i !== undefined) pinned[i] = 1;
+  };
+  for (const t of input.transitions ?? []) pin(t.at);
+  const between = new Set<number>();
+  for (const q of input.sequences ?? []) {
+    q.steps.forEach((t, k) => {
+      pin(t.at);
+      // A route stays along a sequence only on a link other than 0.
+      if (k < q.steps.length - 1 && t.to !== 0) between.add(t.to);
+    });
+  }
+  for (const e of input.edges) {
+    if (between.has(e.link ?? 0)) {
+      pin(e.from);
+      pin(e.to);
+    }
+    // A loop is how a route may turn round where it may not turn back: a
+    // shortcut through its vertex would not have it.
+    if (turnBack && e.from === e.to) pin(e.from);
+  }
 
   const contracted = new Uint8Array(n);
   const rank = new Float64Array(n).fill(Infinity);
@@ -187,9 +214,68 @@ export async function writeHierarchy(input: GraphInput, network: Uint8Array, opt
     return dist;
   };
 
+  // Over a network with rules, whether a path from e1's start to e2's end,
+  // not through `v`, costs no more than e1 then e2 and is as good a way in
+  // every rule's eyes: it passes no vertex a rule is about, turns back
+  // nowhere it may not, and at an end where it matters leaves or arrives as
+  // the shortcut would: by the same link where a rule is about the end, and
+  // by the same vertex where a route may not turn back there. Searched over
+  // edges, so that turning back is seen; a witness missed only keeps a
+  // shortcut.
+  const witnessed = (e1: number, e2: number, v: number) => {
+    const a = from[e1]!, b = to[e2]!;
+    const limit = cost[e1]! + cost[e2]!;
+    const linkAt = (x: number) => pinned[x] === 1;
+    const wayAt = (x: number) => !!turnBack && !mayTurnBack(vertices[x]!);
+    const best = new Map<number, number>();
+    const heap = new Heap();
+    for (const id of out[a]!) {
+      if (to[id] === v || contracted[to[id]!]) continue;
+      if ((linkAt(a) && first[id] !== first[e1]) || (wayAt(a) && after[id] !== after[e1])) continue;
+      best.set(id, cost[id]!);
+      heap.push([cost[id]!, id]);
+    }
+    let settled = 0;
+    while (heap.size && settled < WITNESS_SETTLED) {
+      const [d, id] = heap.pop();
+      if (d > best.get(id)!) continue;
+      if (d > limit) break;
+      settled++;
+      const w = to[id]!;
+      if (w === b && (!linkAt(b) || last[id] === last[e2]) && (!wayAt(b) || before[id] === before[e2])) return true;
+      if (pinned[w]) continue;
+      for (const next of out[w]!) {
+        const x = to[next]!;
+        if (x === v || contracted[x]) continue;
+        if (after[next] === before[id] && !mayTurnBack(vertices[w]!)) continue;
+        const nd = d + cost[next]!;
+        if (nd < (best.get(next) ?? Infinity)) {
+          best.set(next, nd);
+          heap.push([nd, next]);
+        }
+      }
+    }
+    return false;
+  };
+
   // The shortcuts contracting `v` needs: for each pair of neighbours, the
-  // cheapest way through `v`, where no other way is as cheap.
+  // cheapest way through `v`, where no other way is as cheap; over a network
+  // with rules, every pair of edges through it that a route may take, where
+  // no witness is as good.
   const needed = (v: number) => {
+    if (ruled) {
+      const ins = into[v]!.filter((id) => !contracted[from[id]!] && from[id] !== v);
+      const outs = out[v]!.filter((id) => !contracted[to[id]!] && to[id] !== v);
+      const shortcuts: [number, number][] = [];
+      for (const e1 of ins) {
+        for (const e2 of outs) {
+          // Back the way it came, where it may not turn back, is no route.
+          if (after[e2] === before[e1] && !mayTurnBack(vertices[v]!)) continue;
+          if (!witnessed(e1, e2, v)) shortcuts.push([e1, e2]);
+        }
+      }
+      return { shortcuts, edges: ins.length + outs.length };
+    }
     const ins = new Map<number, number>(); // neighbour → cheapest edge into v
     for (const id of into[v]!) {
       const a = from[id]!;
@@ -224,9 +310,10 @@ export async function writeHierarchy(input: GraphInput, network: Uint8Array, opt
 
   const coreSize = Math.min(options.core ?? 2000, n);
   const heap = new Heap();
-  for (let v = 0; v < n; v++) heap.push([priority(v), v]);
+  // A vertex a rule is about is never contracted: it is in the core.
+  for (let v = 0; v < n; v++) if (!pinned[v]) heap.push([priority(v), v]);
   let order = 0;
-  while (n - order > coreSize) {
+  while (n - order > coreSize && heap.size) {
     const [, v] = heap.pop();
     if (contracted[v]) continue;
     // Lazily: a priority grown since it was pushed goes back.
@@ -236,7 +323,7 @@ export async function writeHierarchy(input: GraphInput, network: Uint8Array, opt
       heap.push([p, v]);
       continue;
     }
-    for (const [e1, e2] of needed(v).shortcuts) add(from[e1]!, to[e2]!, cost[e1]! + cost[e2]!, e1, e2, v, -1, -1);
+    for (const [e1, e2] of needed(v).shortcuts) add(from[e1]!, to[e2]!, cost[e1]! + cost[e2]!, e1, e2, v, -1, -1, [first[e1]!, last[e2]!, after[e1]!, before[e2]!]);
     contracted[v] = 1;
     rank[v] = order++;
     for (const id of [...out[v]!, ...into[v]!]) {
@@ -300,19 +387,33 @@ export async function writeHierarchy(input: GraphInput, network: Uint8Array, opt
     const p: number[] = [];
     const e: number[] = [];
     const u: number[] = [];
+    const t: number[] = [];
+    const q: number[] = [];
     vs.forEach((v, i) => {
       const point = vertices[v]!;
       k.push(name(v));
       const [lon, lat] = at(point);
       p.push(Math.round(lon * 1e6), Math.round(lat * 1e6), unpackOf[v]! < 0 ? 0 : unpackOf[v]! - w);
+      // Whether a route may turn back here: turn-back over p, [3, 1].
+      if (turnBack) p.push(mayTurnBack(point) ? 1 : 0);
       for (const id of owned[v]!) {
         const other = kind[id] === 1 ? from[id]! : to[id]!;
         e.push(i, kind[id]!, name(other), cost[id]!, id, docOf(other));
+        if (ruled) e.push(first[id]!, last[id]!, name(after[id]!), name(before[id]!));
       }
-      const first = upper(point)[0]!;
-      for (const l of [...levelsOf[point]!].sort((a, b) => a - b)) if (l !== first) u.push(i, key(l, point));
+      const firstLevel = upper(point)[0]!;
+      for (const l of [...levelsOf[point]!].sort((a, b) => a - b)) if (l !== firstLevel) u.push(i, key(l, point));
+      // A core vertex's transitions and steps, as the network's cells have them.
+      if (pinned[v]) {
+        for (const x of input.transitions ?? []) if (x.at === point) t.push(i, x.from, x.to, x.cost);
+        for (const x of input.sequences ?? []) {
+          x.steps.forEach((s, j) => {
+            if (s.at === point) q.push(i, x.id, j, s.from, s.to, j === x.steps.length - 1 ? x.cost : -2);
+          });
+        }
+      }
     });
-    const id = builder.addDocument(JSON.stringify({ k, p, w, e, u }));
+    const id = builder.addDocument(JSON.stringify({ k, p, w, e, u, ...(t.length ? { t } : {}), ...(q.length ? { q } : {}) }));
     if (id !== d) throw new Error(`document ${id} written as ${d}`);
     builder.addPosting(cellTerms[d]!, d);
   });
@@ -325,8 +426,9 @@ export async function writeHierarchy(input: GraphInput, network: Uint8Array, opt
         else {
           const edge = input.edges[original[id]!]!;
           const [lon, lat] = at(edge.to);
-          // The edge's extra numbers after the profile's, as the network has them.
-          o.push(id, level[id]!, key(level[id]!, edge.from), key(level[id]!, edge.to), Math.round(lon * 1e6), Math.round(lat * 1e6), edge.cost, ...(edge.extra ?? []));
+          // Its numbers after the profile's three, as the network has them,
+          // then its place among its start cell's edges (places), last.
+          o.push(id, level[id]!, key(level[id]!, edge.from), key(level[id]!, edge.to), Math.round(lon * 1e6), Math.round(lat * 1e6), edge.cost, ...(linked ? [edge.link ?? 0] : []), ...(edge.extra ?? []), edgePlace[original[id]!]!);
         }
       }
     }
@@ -337,15 +439,23 @@ export async function writeHierarchy(input: GraphInput, network: Uint8Array, opt
   return builder.finish(
     encodeMetadata({
       ...metadata,
-      sources: [
-        { contentHash: `sha2-256:${await sha256(network)}`, bound: { digest: networkIndex.digest!, length: network.length } },
-        ...(metadata.sources ?? []),
-      ],
+      sources: [source, ...(metadata.sources ?? [])],
       generatorParams: { ...writeParams({ docsPerPayloadBlock: 1 }), ...(metadata.generatorParams ?? {}) },
       tokenizerId: "identity",
       profile: {
         id: HIERARCHY_PROFILE,
-        params: { levels, precision, "unpack-start": unpackStart, "vertex-width": 3, "edge-width": 6, "original-width": 7 + (input.edges[0]?.extra?.length ?? 0), ...(options.weigh ? { costs: "weighed" } : {}) },
+        params: {
+          levels,
+          precision,
+          "unpack-start": unpackStart,
+          "vertex-width": turnBack ? 4 : 3,
+          "edge-width": ruled ? 10 : 6,
+          "original-width": 8 + (linked ? 1 : 0) + (input.edges[0]?.extra?.length ?? 0),
+          places: 1,
+          ...(ruled ? { ends: 1 } : {}),
+          ...(turnBack ? { "turn-back": [3, 1] } : {}),
+          ...(options.weigh ? { costs: "weighed" } : {}),
+        },
       },
     }),
   );

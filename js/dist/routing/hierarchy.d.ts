@@ -18,7 +18,7 @@ export interface HierarchyCell {
     into: Lists;
     /** A place → the vertex's keys at the network's other levels. */
     up: Lists;
-    /** The payload's keys but the profile's (`k`, `p`, `w`, `e`, `u`): the application's. */
+    /** The payload's keys but `k`, `p`, `w`, `e` and `u`: the profile's `t` and `q` where it has them, and the application's. */
     payload: Readonly<Record<string, unknown>>;
 }
 /** A hierarchy's core, read (RoutingHierarchy.readCore): the same for every

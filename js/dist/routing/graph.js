@@ -5,6 +5,7 @@ import { MokujiIndex } from "../mokuji.js";
 import { cellsAround, geohash } from "../query.js";
 import { RoutingError, metres, metresBetween, paramsOf, within } from "./profile.js";
 import { Lists, StateHeap, States, TermDocs, numbersOf } from "./states.js";
+import { searchRules } from "./transitions.js";
 /** A Vertex of a cell read, whose arrays (`keys`, `numbers`, `point`) are
  * made when first read: a search makes one for each state it expands with
  * rules, which read few of them. Internal. */
@@ -301,8 +302,8 @@ export class RoutingGraph {
             payload,
         };
     }
-    /** A vertex's keys, its own then those of the same place at the levels
-     * above, where its cell is read; null where it is not. For rules that
+    /** A vertex's keys, its own then those of the same place at the other
+     * levels, where its cell is read; null where it is not. For rules that
      * know a vertex by one key and meet it by another. */
     keysOf(key) {
         const cell = this.cells.get(Math.floor(key / this.unit));
@@ -416,8 +417,9 @@ export class RoutingGraph {
         const goalKeys = new Set([b.key, ...(goalCell.up.get(b.key % this.unit) ?? [])]);
         // A state is a key, or with rules a key and the application's state,
         // numbered as met; what is kept of each is in typed arrays (states.ts),
-        // so that a long route fits in a Worker's memory.
-        const rules = options.rules;
+        // so that a long route fits in a Worker's memory. The file's own
+        // transitions are rules too, asked before the application's.
+        const rules = searchRules({ network: this.params, keysOf: (k) => this.keysOf(k) }, options.transitions, options.rules);
         // The step a rule is asked about, changed for each (Step).
         const step = new SearchStep();
         const states = new States(!!rules);

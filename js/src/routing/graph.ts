@@ -8,6 +8,8 @@ import { cellsAround, geohash } from "../query.js";
 import { RoutingError, metres, metresBetween, paramsOf, within } from "./profile.js";
 import type { GraphParams, LonLat } from "./profile.js";
 import { Lists, StateHeap, States, TermDocs, numbersOf } from "./states.js";
+import { searchRules } from "./transitions.js";
+import type { TransitionOptions } from "./transitions.js";
 
 /** One cell, as read. @internal */
 export interface Cell {
@@ -21,7 +23,7 @@ export interface Cell {
   /** A vertex's place → its keys at the other levels. */
   up: Lists;
   r: number[];
-  /** The payload's keys but the profile's (`n`, `e`, `u`, `r`): the application's. */
+  /** The payload's keys but `n`, `e`, `u` and `r`: the profile's `t` and `q` where it has them, and the application's. */
   payload: Readonly<Record<string, unknown>>;
 }
 
@@ -166,11 +168,13 @@ export interface RouteEdge {
    * weights weighed it. */
   cost: number;
   /** Where its numbers start in its cell's `e` (as Step's `index`), for an
-   * edge the network was searched by; -1 for one a hierarchy's was unpacked
-   * into. */
+   * edge the network was searched by, or one a hierarchy with `places`
+   * was unpacked into; -1 for one a hierarchy without was unpacked into. */
   index: number;
-  /** Its numbers past the profile's: in `e` for an edge the network was
-   * searched by, in `o` for one a hierarchy's was unpacked into. */
+  /** Its numbers past the first three, as the network has them: the
+   * application's, and with `edge-link` its link among them; in `e` for an
+   * edge the network was searched by, in `o` for one a hierarchy's was
+   * unpacked into. */
   extra: number[];
 }
 
@@ -196,8 +200,15 @@ export interface RouteOptions {
    * any level, unless false, or of the levels listed (an application that
    * has read the cells near the ends ahead wants them only at level 0). */
   prefetch?: boolean | number[];
-  /** The application's rules: see Rules. */
+  /** The application's rules: see Rules. They are asked after the file's
+   * own transitions and `turn-back` (`transitions`), over the cost those
+   * gave a step. */
   rules?: Rules<any>;
+  /** Whether, and how, to keep to the file's transitions and `turn-back`
+   * (PROFILES.md, graph-cells): kept to, at what the file says, unless
+   * false; options to leave either out or weigh what a transition adds.
+   * A file with neither has nothing to keep to. */
+  transitions?: boolean | TransitionOptions;
   /** The only cells the search may enter, by document, such as those
    * `cellsAlong` gives for a corridor: a step to a vertex in any other is
    * not taken, nor are cells outside them read ahead. The cells the ends
@@ -444,8 +455,8 @@ export class RoutingGraph {
     };
   }
 
-  /** A vertex's keys, its own then those of the same place at the levels
-   * above, where its cell is read; null where it is not. For rules that
+  /** A vertex's keys, its own then those of the same place at the other
+   * levels, where its cell is read; null where it is not. For rules that
    * know a vertex by one key and meet it by another. */
   keysOf(key: number): number[] | null {
     const cell = this.cells.get(Math.floor(key / this.unit));
@@ -557,8 +568,9 @@ export class RoutingGraph {
 
     // A state is a key, or with rules a key and the application's state,
     // numbered as met; what is kept of each is in typed arrays (states.ts),
-    // so that a long route fits in a Worker's memory.
-    const rules = options.rules;
+    // so that a long route fits in a Worker's memory. The file's own
+    // transitions are rules too, asked before the application's.
+    const rules = searchRules({ network: this.params, keysOf: (k) => this.keysOf(k) }, options.transitions, options.rules);
     // The step a rule is asked about, changed for each (Step).
     const step = new SearchStep();
     const states = new States(!!rules);
