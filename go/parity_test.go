@@ -615,8 +615,9 @@ func TestTheLongestReadingIsTheLongestInCharacters(t *testing.T) {
 		}
 	}
 	index := must(Open(ctx, BytesSource(must(b.Finish(must((&Metadata{
-		Sources:     []Provenance{{ContentHash: "sha2-256:" + strings.Repeat("0", 64)}},
-		TokenizerID: "identity",
+		GeneratorName: GeneratorName,
+		Sources:       []Provenance{{ContentHash: "sha2-256:" + strings.Repeat("0", 64)}},
+		TokenizerID:   "identity",
 	}).Encode()))))))
 	hits := must(LookupPrefix(ctx, index, "丁目番地Z", 10, []string{"𠀀𠀁Z", "丁目番Z"}))
 	if len(hits) != 1 || hits[0].Term != "丁目番" || hits[0].Match != MatchWithin {
