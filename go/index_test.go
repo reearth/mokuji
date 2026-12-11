@@ -1289,7 +1289,7 @@ func TestDeltaCodedSumsWrapAt64BitsAndReadBackAsWritten(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	meta := must((&Metadata{TokenizerID: "identity"}).Encode())
+	meta := must((&Metadata{GeneratorName: GeneratorName, TokenizerID: "identity"}).Encode())
 	index := must(Open(context.Background(), BytesSource(must(b.Finish(meta)))))
 	got := must(index.PayloadSpan(context.Background(), []int{0, 1, 2, 3}))
 	want := []string{"9223372036854775807", "-9223372036854775808", "9223372036854775807", "0"}
