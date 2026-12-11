@@ -290,7 +290,7 @@ pub fn run(
         )?;
     }
 
-    let bytes = builder.finish(&meta.encode())?;
+    let bytes = builder.finish(&meta.encode()?)?;
     std::fs::write(output, &bytes)?;
 
     println!("{} bytes", bytes.len());

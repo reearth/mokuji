@@ -10,10 +10,13 @@ use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(meta) = Meta::parse(data) {
-        // A parse that succeeded must re-encode, and canonically, however the
-        // file wrote it: otherwise a writer that carries metadata over
-        // (`mokuji compact`) writes what `mokuji verify` refuses.
-        let encoded = meta.encode();
-        assert!(decode_canonical(&encoded).is_ok());
+        // A parse that succeeded must re-encode without panicking, and what it
+        // encodes must be canonical however the file wrote it: otherwise a
+        // writer that carries metadata over (`mokuji compact`) writes what
+        // `mokuji verify` refuses. The encoder may refuse what the parser
+        // reads, an empty generator name, but only with an error.
+        if let Ok(encoded) = meta.encode() {
+            assert!(decode_canonical(&encoded).is_ok());
+        }
     }
 });

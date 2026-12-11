@@ -162,11 +162,30 @@ pub struct Meta {
 
 impl Meta {
     /// Encodes the section as canonical CBOR.
-    // Unlike the Go, JS and Python encoders, this one cannot fail, so it does
-    // not refuse an empty tokenizer ID or generator name, or a ContentHash
-    // built by hand outside `parse`; making it fallible is an API change left
-    // open.
-    pub fn encode(&self) -> Vec<u8> {
+    ///
+    /// Refuses an empty `generator.name` or `tokenizer.id`, keys `SPEC.md` §6
+    /// requires, and a content hash or bound digest that [`ContentHash::parse`]
+    /// would not read back, as one built by hand may be: the readers disagree
+    /// on an empty tokenizer ID, and this crate's own reader refuses to open a
+    /// file whose content hash is not in its form. The Go, JavaScript and
+    /// Python encoders refuse the same.
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        if self.generator.name.is_empty() {
+            return Err(Error::Malformed {
+                detail: "the generator has no name",
+            });
+        }
+        if self.tokenizer.id.is_empty() {
+            return Err(Error::Malformed {
+                detail: "the tokenizer has no id",
+            });
+        }
+        for source in &self.sources {
+            ContentHash::parse(&source.content_hash.to_string())?;
+            if let Some(bound) = &source.bound {
+                ContentHash::parse(&bound.digest.to_string())?;
+            }
+        }
         let sources = Value::Array(
             self.sources
                 .iter()
@@ -230,7 +249,7 @@ impl Meta {
         }
         // Canonical throughout: params and attrs may have been read from a
         // file whose metadata was not (`mokuji compact` carries them over).
-        cbor::encode(&cbor::canonical(&cbor::map(entries)))
+        Ok(cbor::encode(&cbor::canonical(&cbor::map(entries))))
     }
 
     /// Parses the section.
@@ -458,7 +477,7 @@ mod tests {
     #[test]
     fn round_trips() {
         let meta = sample();
-        assert_eq!(Meta::parse(&meta.encode()).unwrap(), meta);
+        assert_eq!(Meta::parse(&meta.encode().unwrap()).unwrap(), meta);
     }
 
     #[test]
@@ -468,11 +487,11 @@ mod tests {
             id: "x-anything".into(),
             params: cbor::map([("precisions", Value::Array(vec![Value::Uint(6)]))]),
         });
-        assert_eq!(Meta::parse(&meta.encode()).unwrap(), meta);
+        assert_eq!(Meta::parse(&meta.encode().unwrap()).unwrap(), meta);
 
         // The profile as written, with one field taken out or changed.
         let with = |profile: Value| {
-            let Value::Map(mut entries) = cbor::decode(&sample().encode()).unwrap() else {
+            let Value::Map(mut entries) = cbor::decode(&sample().encode().unwrap()).unwrap() else {
                 unreachable!()
             };
             entries.push((Value::Text("profile".into()), profile));
@@ -511,7 +530,7 @@ mod tests {
     fn round_trips_without_a_uri() {
         let mut meta = sample();
         meta.sources[0].uri = None;
-        assert_eq!(Meta::parse(&meta.encode()).unwrap(), meta);
+        assert_eq!(Meta::parse(&meta.encode().unwrap()).unwrap(), meta);
     }
 
     #[test]
@@ -519,7 +538,7 @@ mod tests {
         let mut meta = sample();
         meta.sources[0].retrieved = Some("2026-11-20T03:12:00Z".into());
         meta.sources[0].modified = Some("2026-11-15".into());
-        assert_eq!(Meta::parse(&meta.encode()).unwrap(), meta);
+        assert_eq!(Meta::parse(&meta.encode().unwrap()).unwrap(), meta);
     }
 
     #[test]
@@ -531,13 +550,14 @@ mod tests {
             ),
             ("modified", Value::Uint(20261115)),
         ]);
-        let mut keyed: Vec<(String, Value)> = match cbor::decode(&sample().encode()).unwrap() {
-            Value::Map(entries) => entries
-                .into_iter()
-                .map(|(k, v)| (k.as_text().unwrap().to_string(), v))
-                .collect(),
-            _ => unreachable!(),
-        };
+        let mut keyed: Vec<(String, Value)> =
+            match cbor::decode(&sample().encode().unwrap()).unwrap() {
+                Value::Map(entries) => entries
+                    .into_iter()
+                    .map(|(k, v)| (k.as_text().unwrap().to_string(), v))
+                    .collect(),
+                _ => unreachable!(),
+            };
         for (key, value) in &mut keyed {
             if key == "source" {
                 *value = Value::Array(vec![source.clone()]);
@@ -557,7 +577,7 @@ mod tests {
             }),
             ..Source::default()
         });
-        assert_eq!(Meta::parse(&meta.encode()).unwrap(), meta);
+        assert_eq!(Meta::parse(&meta.encode().unwrap()).unwrap(), meta);
     }
 
     #[test]
@@ -572,13 +592,14 @@ mod tests {
                 Value::Text(ContentHash::sha2_256(&[1; 32]).to_string()),
             ),
         ]);
-        let mut keyed: Vec<(String, Value)> = match cbor::decode(&sample().encode()).unwrap() {
-            Value::Map(entries) => entries
-                .into_iter()
-                .map(|(k, v)| (k.as_text().unwrap().to_string(), v))
-                .collect(),
-            _ => unreachable!(),
-        };
+        let mut keyed: Vec<(String, Value)> =
+            match cbor::decode(&sample().encode().unwrap()).unwrap() {
+                Value::Map(entries) => entries
+                    .into_iter()
+                    .map(|(k, v)| (k.as_text().unwrap().to_string(), v))
+                    .collect(),
+                _ => unreachable!(),
+            };
         for (key, value) in &mut keyed {
             if key == "source" {
                 *value = Value::Array(vec![source.clone()]);
@@ -591,7 +612,7 @@ mod tests {
     fn a_source_date_that_is_not_rfc3339_still_parses() {
         let mut meta = sample();
         meta.sources[0].modified = Some("15 Nov 2026".into());
-        assert_eq!(Meta::parse(&meta.encode()).unwrap(), meta);
+        assert_eq!(Meta::parse(&meta.encode().unwrap()).unwrap(), meta);
     }
 
     #[test]
@@ -628,7 +649,7 @@ mod tests {
     fn round_trips_with_attributes() {
         let mut meta = sample();
         meta.attrs = Some(cbor::map([("region", Value::Text("jp".into()))]));
-        assert_eq!(Meta::parse(&meta.encode()).unwrap(), meta);
+        assert_eq!(Meta::parse(&meta.encode().unwrap()).unwrap(), meta);
     }
 
     #[test]
@@ -636,12 +657,12 @@ mod tests {
         let mut meta = sample();
         meta.license = Some("ODbL-1.0".into());
         meta.attribution = Some("© OpenStreetMap contributors".into());
-        assert_eq!(Meta::parse(&meta.encode()).unwrap(), meta);
+        assert_eq!(Meta::parse(&meta.encode().unwrap()).unwrap(), meta);
     }
 
     #[test]
     fn a_license_that_is_not_text_is_malformed() {
-        let entries = match cbor::decode(&sample().encode()).unwrap() {
+        let entries = match cbor::decode(&sample().encode().unwrap()).unwrap() {
             Value::Map(entries) => entries,
             _ => unreachable!(),
         };
@@ -753,7 +774,46 @@ mod tests {
 
     #[test]
     fn encoding_is_stable() {
-        assert_eq!(sample().encode(), sample().encode());
+        assert_eq!(sample().encode().unwrap(), sample().encode().unwrap());
+    }
+
+    /// The Go, JavaScript and Python encoders refuse the same.
+    #[test]
+    fn refuses_what_its_reader_would_not_read_back() {
+        let hash = |algorithm: &str, hex: &str| ContentHash {
+            algorithm: algorithm.into(),
+            hex: hex.into(),
+        };
+        let mut accepted = sample();
+        accepted.sources[0].content_hash = hash("x", "0");
+        accepted.encode().unwrap();
+        for (algorithm, hex) in [
+            ("sha2-256", "EF"),
+            ("", "00"),
+            ("sha2-256", ""),
+            ("sha2-256", "00:ff"),
+            ("sha2-256:00", "ff"),
+            ("sha2-256", "00 "),
+        ] {
+            let mut meta = sample();
+            meta.sources[0].content_hash = hash(algorithm, hex);
+            assert!(meta.encode().is_err(), "{algorithm}:{hex}");
+            let mut meta = sample();
+            meta.sources[0].bound = Some(Bound {
+                digest: hash(algorithm, hex),
+                length: 1,
+            });
+            assert!(meta.encode().is_err(), "bound {algorithm}:{hex}");
+        }
+        let mut meta = sample();
+        meta.sources[0].content_hash = ContentHash::default();
+        assert!(meta.encode().is_err());
+        let mut meta = sample();
+        meta.tokenizer.id.clear();
+        assert!(meta.encode().is_err());
+        let mut meta = sample();
+        meta.generator.name.clear();
+        assert!(meta.encode().is_err());
     }
 
     #[test]

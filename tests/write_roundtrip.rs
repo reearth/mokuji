@@ -319,7 +319,7 @@ fn an_applications_section_reads_back_as_written_raw_or_deflated() {
         license: None,
         attribution: None,
     };
-    let file = builder.finish(&meta.encode()).unwrap();
+    let file = builder.finish(&meta.encode().unwrap()).unwrap();
     let index = block_on(MokujiIndex::open(SliceReader::new(file.clone()))).unwrap();
     let before = index.stats().reads;
     assert_eq!(
