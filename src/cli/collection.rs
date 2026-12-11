@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::manifest::{Collection, Manifest, Region, Segment, VERSION};
+use crate::manifest::{Collection, Hit, Manifest, Region, Segment, VERSION};
 use crate::meta::{ContentHash, Meta};
 use crate::read::{block_on::block_on, CountingReader, FileReader, RangeReader};
 
@@ -17,14 +17,21 @@ use crate::cli::info::Error;
 /// Whether `path` names a manifest rather than a Mokuji file.
 ///
 /// Decided by content, not by name: a Mokuji file begins with its magic, and a
-/// manifest is JSON, which does not.
+/// manifest is a JSON object, which may begin with whitespace (RFC 8259) and
+/// then `{`.
 pub fn is_manifest(path: &Path) -> bool {
     use std::io::Read;
-    let mut first = [0u8; 1];
-    std::fs::File::open(path)
-        .and_then(|mut f| f.read_exact(&mut first))
-        .map(|_| first[0] == b'{')
-        .unwrap_or(false)
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    for byte in std::io::BufReader::new(file).bytes() {
+        match byte {
+            Ok(b' ' | b'\t' | b'\n' | b'\r') => continue,
+            Ok(b) => return b == b'{',
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// Reads a manifest.
@@ -106,25 +113,96 @@ fn relative(manifest: &Path, file: &Path) -> String {
 fn write(path: &Path, manifest: &Manifest) -> Result<(), Error> {
     // Checked as a reader would check it before it is written, so that a
     // manifest this tool writes is one it would accept.
-    Manifest::parse(&manifest.to_json())?;
-    std::fs::write(path, manifest.to_json())?;
+    let json = manifest.to_json();
+    Manifest::parse(&json)?;
+    // Written beside it and renamed over it, so that a write that stops part
+    // way leaves the old manifest, not a truncated one: the manifest is the
+    // only record of the collection's deletes. A link to the manifest is
+    // kept, and the file it points to is the one replaced.
+    //
+    // Nothing locks the manifest: two commands changing it at once each
+    // replace what the other read, and one change is lost. One publisher
+    // changes a collection at a time.
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "manifest".into());
+    let temporary = target.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    // Fails, and touches nothing, if a file of that name is already there:
+    // it is not this command's to remove.
+    let mut file = std::fs::File::create_new(&temporary)?;
+    let written = (|| {
+        use std::io::Write;
+        if let Ok(old) = std::fs::metadata(&target) {
+            file.set_permissions(old.permissions())?;
+        }
+        file.write_all(json.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, &target)
+    })();
+    if let Err(e) = written {
+        // The half-written file this command created, not the manifest.
+        let _ = std::fs::remove_file(&temporary);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+/// Refuses a segment the manifest already lists, by path or by content: a
+/// file listed twice would answer every query with its documents twice.
+///
+/// Two files with the same bytes are refused even when they hold no
+/// documents: such a file adds nothing to a collection, so nothing is lost.
+fn refuse_listed(listed: &[Segment], segment: &Segment) -> Result<(), Error> {
+    for other in listed {
+        if other.path == segment.path {
+            return Err(Error::Usage(format!(
+                "{} is already in the collection",
+                segment.path
+            )));
+        }
+        if other.content_hash == segment.content_hash {
+            return Err(Error::Usage(format!(
+                "{} has the same contents as {}, which is already in the collection",
+                segment.path, other.path
+            )));
+        }
+    }
     Ok(())
 }
 
 /// `mokuji manifest new`: a collection of these files, in this order.
+///
+/// Refuses a path that already exists: a new manifest starts again at
+/// generation 1 with no deletes, so writing one over a collection would bring
+/// back every document deleted from it.
 pub fn new(path: &Path, files: &[&Path]) -> Result<(), Error> {
     if files.is_empty() {
         return Err(Error::Usage(
             "a collection needs at least one segment".into(),
         ));
     }
+    // Checked before the files are hashed, not at the rename: a manifest
+    // made by another command in between is replaced. One publisher changes
+    // a collection at a time, as `write` says.
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Err(Error::Usage(format!(
+            "{} already exists: change a collection with manifest add or delete, \
+             or remove the file first to start a new one",
+            path.display()
+        )));
+    }
+    let mut segments: Vec<Segment> = Vec::with_capacity(files.len());
+    for file in files {
+        let segment = describe(path, file)?;
+        refuse_listed(&segments, &segment)?;
+        segments.push(segment);
+    }
     let manifest = Manifest {
         mokuji_manifest: VERSION.into(),
         generation: 1,
-        segments: files
-            .iter()
-            .map(|f| describe(path, f))
-            .collect::<Result<_, _>>()?,
+        segments,
     };
     check(path, &manifest)?;
     write(path, &manifest)?;
@@ -139,7 +217,9 @@ pub fn new(path: &Path, files: &[&Path]) -> Result<(), Error> {
 /// `mokuji manifest add`: one more segment, after the rest.
 pub fn add(path: &Path, file: &Path) -> Result<(), Error> {
     let mut manifest = read(path)?;
-    manifest.segments.push(describe(path, file)?);
+    let segment = describe(path, file)?;
+    refuse_listed(&manifest.segments, &segment)?;
+    manifest.segments.push(segment);
     manifest.generation += 1;
     check(path, &manifest)?;
     write(path, &manifest)?;
@@ -216,6 +296,65 @@ pub fn delete(path: &Path, segment_path: &str, docs: &[u64]) -> Result<(), Error
     Ok(())
 }
 
+/// `mokuji manifest undelete`: these documents of this segment are back.
+///
+/// The inverse of [`delete`]. Refuses a document whose delete the manifest
+/// does not record, so that a mistyped ID is reported rather than ignored.
+pub fn undelete(path: &Path, segment_path: &str, docs: &[u64]) -> Result<(), Error> {
+    let mut manifest = read(path)?;
+    let segment = manifest
+        .segments
+        .iter_mut()
+        .find(|s| s.path == segment_path)
+        .ok_or_else(|| Error::Usage(format!("no segment '{segment_path}' in the manifest")))?;
+    if let Some(&bad) = docs
+        .iter()
+        .find(|d| segment.deletes.binary_search(d).is_err())
+    {
+        return Err(Error::Usage(format!(
+            "document {bad} of '{segment_path}' is not deleted"
+        )));
+    }
+    segment.deletes.retain(|d| !docs.contains(d));
+    let left = segment.deletes.len();
+    manifest.generation += 1;
+    write(path, &manifest)?;
+    println!(
+        "generation {}: {left} document(s) still deleted from {segment_path}",
+        manifest.generation
+    );
+    Ok(())
+}
+
+/// `mokuji manifest remove`: this segment is no longer in the collection,
+/// and its deletes, region and companions go with it.
+///
+/// The inverse of [`add`], for any segment. Refuses the last one, since a
+/// collection has at least one segment (`MANIFEST.md` §2). The file itself is
+/// left where it is.
+pub fn remove(path: &Path, segment_path: &str) -> Result<(), Error> {
+    let mut manifest = read(path)?;
+    let at = manifest
+        .segments
+        .iter()
+        .position(|s| s.path == segment_path)
+        .ok_or_else(|| Error::Usage(format!("no segment '{segment_path}' in the manifest")))?;
+    if manifest.segments.len() == 1 {
+        return Err(Error::Usage(format!(
+            "'{segment_path}' is the collection's only segment, and a collection needs one"
+        )));
+    }
+    manifest.segments.remove(at);
+    manifest.generation += 1;
+    write(path, &manifest)?;
+    println!(
+        "generation {}: {} segment(s)",
+        manifest.generation,
+        manifest.segments.len()
+    );
+    Ok(())
+}
+
 /// `mokuji manifest region`: where a segment's documents are, or `-` for
 /// anywhere.
 pub fn region(path: &Path, segment_path: &str, countries: &str) -> Result<(), Error> {
@@ -227,8 +366,10 @@ pub fn region(path: &Path, segment_path: &str, countries: &str) -> Result<(), Er
         .ok_or_else(|| Error::Usage(format!("no segment '{segment_path}' in the manifest")))?;
     segment.region = match countries {
         "-" => None,
+        // As --countries takes them, so that a code a query accepts is one a
+        // region can be set to.
         list => Some(Region {
-            countries: list.split(',').map(str::to_string).collect(),
+            countries: self::countries(list)?,
         }),
     };
     manifest.generation += 1;
@@ -236,18 +377,42 @@ pub fn region(path: &Path, segment_path: &str, countries: &str) -> Result<(), Er
     println!(
         "generation {}: {segment_path} is {}",
         manifest.generation,
-        match countries {
-            "-" => "anywhere".to_string(),
-            list => format!("in {list}"),
+        match &manifest
+            .segments
+            .iter()
+            .find(|s| s.path == segment_path)
+            .and_then(|s| s.region.as_ref())
+        {
+            None => "anywhere".to_string(),
+            Some(region) => format!("in {}", region.countries.join(",")),
         }
     );
     Ok(())
 }
 
+/// Countries, for `--countries` or a region, as a region stores them: ISO
+/// 3166-1 alpha-2 codes, upper case. A code in lower case is taken in upper
+/// case; anything that is not two ASCII letters is refused, since it could
+/// match no region and would leave out, without a word, every segment that
+/// has one.
+pub fn countries(list: &str) -> Result<Vec<String>, Error> {
+    list.split(',')
+        .map(|code| {
+            if code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic()) {
+                Ok(code.to_ascii_uppercase())
+            } else {
+                Err(Error::Usage(format!(
+                    "countries are ISO 3166-1 alpha-2 codes such as JP,KR, not '{code}'"
+                )))
+            }
+        })
+        .collect()
+}
+
 /// The manifest, restricted to these countries when any are given.
-fn scoped(manifest: Manifest, countries: Option<&str>) -> Manifest {
+fn scoped(manifest: Manifest, countries: Option<&[String]>) -> Manifest {
     match countries {
-        Some(list) => manifest.within(&list.split(',').collect::<Vec<_>>()),
+        Some(list) => manifest.within(&list.iter().map(String::as_str).collect::<Vec<_>>()),
         None => manifest,
     }
 }
@@ -301,27 +466,64 @@ pub fn check(path: &Path, manifest: &Manifest) -> Result<(), Error> {
     Ok(())
 }
 
-/// `mokuji verify` on a manifest.
+/// `mokuji verify` on a manifest: what [`check`] checks, and then every
+/// segment and companion read through as `mokuji verify` reads a file on its
+/// own — every block, every postings run, every payload.
 pub fn verify(path: &Path) -> Result<(), Error> {
     let manifest = read(path)?;
     check(path, &manifest)?;
     println!("generation      {}", manifest.generation);
     for segment in &manifest.segments {
+        let (terms, docs) = crate::cli::verify::structure(&locate(path, segment))
+            .map_err(|e| Error::Invalid(format!("{}: {e}", segment.path)))?;
         println!(
-            "segment         {}  {} bytes, {} deleted",
+            "segment         {}  {} bytes, {terms} terms, {docs} documents, {} deleted",
             segment.path,
             segment.length,
             segment.deletes.len()
         );
+        for companion in &segment.companions {
+            let at = path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(&companion.path);
+            crate::cli::verify::structure(&at)
+                .map_err(|e| Error::Invalid(format!("{}: {e}", companion.path)))?;
+            println!(
+                "  companion     {}  {} bytes",
+                companion.path, companion.length
+            );
+        }
     }
     println!();
     println!("ok");
     Ok(())
 }
 
+/// The tokenizer every segment was built with, warning, as `mokuji search`
+/// on a file does, when this build does not implement it; `complete` warns
+/// too, since a prefix that is not normalized misses as a term does. The
+/// collection must not be empty.
 fn tokenizer_of<R: RangeReader>(collection: &Collection<R>) -> Result<Option<Tokenizer>, Error> {
     let meta = Meta::parse(collection.segment(0).meta())?;
-    Ok(Tokenizer::parse(&meta.tokenizer.id))
+    let recorded = &meta.tokenizer.id;
+    let tokenizer = Tokenizer::parse(recorded);
+    if tokenizer.is_none() {
+        eprintln!(
+            "warning: this collection was built with the '{recorded}' tokenizer, which this \
+             build does not implement; what was typed is looked up as it is"
+        );
+    }
+    Ok(tokenizer)
+}
+
+/// A hit as the commands print it: the segment by the path `manifest delete`
+/// takes, then the document's ID in it, so that a line names what to delete.
+fn line(manifest: &Manifest, hit: Hit, payload: &impl std::fmt::Display) -> String {
+    format!(
+        "{}\t{}\t{payload}",
+        manifest.segments[hit.segment].path, hit.doc
+    )
 }
 
 fn report(readers: &[CountingReader<FileReader>]) {
@@ -340,28 +542,45 @@ fn report(readers: &[CountingReader<FileReader>]) {
 ///
 /// With `countries`, only the segments whose region includes one of them, and
 /// those with none: the others are not opened at all.
+///
+/// Each line is the segment's path, the document's ID in it, and its payload.
+/// Like a query on a file, this checks each segment's length and not its
+/// hash; `mokuji verify` on the manifest hashes them.
 pub fn search(
     path: &Path,
     terms: &[&str],
     limit: usize,
-    countries: Option<&str>,
+    countries: Option<&[String]>,
 ) -> Result<(), Error> {
     let manifest = scoped(read(path)?, countries);
     let readers = open(path, &manifest)?;
     let collection = block_on(Collection::open(&manifest, readers.iter().collect()))?;
     readers.iter().for_each(CountingReader::reset);
+    if collection.is_empty() {
+        // No segment is in these countries, so nothing matches; and there is
+        // no segment to say how terms are split.
+        eprintln!();
+        eprintln!("0 match(es), 0 shown: no segment is in these countries");
+        report(&readers);
+        return Ok(());
+    }
 
-    let tokenizer = tokenizer_of(&collection)?;
-    let normalized: Vec<String> = terms
-        .iter()
-        .map(|t| tokenizer.map_or_else(|| t.to_string(), |k| k.normalize_query(t)))
-        .collect();
-    let query: Vec<&[u8]> = normalized.iter().map(|t| t.as_bytes()).collect();
+    // Split as a file's terms are, and as the library splits them: an
+    // analyzer that splits turns one word typed into several that must all be
+    // present.
+    let split: Vec<String> = match tokenizer_of(&collection)? {
+        Some(tokenizer) => terms.iter().flat_map(|t| tokenizer.split(t)).collect(),
+        None => terms.iter().map(|t| t.to_string()).collect(),
+    };
+    if split.is_empty() {
+        return Err(Error::NoTerms);
+    }
+    let query: Vec<&[u8]> = split.iter().map(|t| t.as_bytes()).collect();
     let hits = block_on(collection.search(&query))?;
     let shown: Vec<_> = hits.iter().copied().take(limit).collect();
     let payloads = block_on(collection.payloads(&shown))?;
     for (hit, payload) in shown.iter().zip(&payloads) {
-        println!("{}:{}\t{}", hit.segment, hit.doc, payload);
+        println!("{}", line(&manifest, *hit, payload));
     }
     eprintln!();
     eprintln!("{} match(es), {} shown", hits.len(), shown.len());
@@ -370,28 +589,38 @@ pub fn search(
 }
 
 /// `mokuji complete` on a manifest, within `countries` if given.
+///
+/// Lines as [`search`] prints them, and as it does, checks each segment's
+/// length and not its hash.
 pub fn complete(
     path: &Path,
     typed: &str,
     limit: usize,
-    countries: Option<&str>,
+    countries: Option<&[String]>,
 ) -> Result<(), Error> {
     let manifest = scoped(read(path)?, countries);
     let readers = open(path, &manifest)?;
     let collection = block_on(Collection::open(&manifest, readers.iter().collect()))?;
     readers.iter().for_each(CountingReader::reset);
+    if collection.is_empty() {
+        eprintln!();
+        eprintln!("0 document(s): no segment is in these countries");
+        report(&readers);
+        return Ok(());
+    }
 
     let normalized =
         tokenizer_of(&collection)?.map_or_else(|| typed.to_string(), |k| k.normalize_query(typed));
     let found = block_on(collection.complete(normalized.as_bytes(), limit))?;
     let payloads = block_on(collection.payloads(&found.hits))?;
     for (hit, payload) in found.hits.iter().zip(&payloads) {
-        println!("{}:{}\t{}", hit.segment, hit.doc, payload);
+        println!("{}", line(&manifest, *hit, payload));
     }
     eprintln!();
     for (segment, from_table) in &found.consulted {
         eprintln!(
-            "segment {segment}: {}",
+            "segment {}: {}",
+            manifest.segments[*segment].path,
             if *from_table {
                 "the completions section"
             } else {
