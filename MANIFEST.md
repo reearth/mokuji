@@ -186,6 +186,20 @@ A publisher writes the new segment under a new path first, and then replaces
 the manifest. Segments are immutable and MAY be cached indefinitely. The
 manifest SHOULD be cached briefly, if at all.
 
+What follows describes the `mokuji` command, not the format. The
+`mokuji manifest` commands make these changes one at a time: `add` a
+segment, `delete` documents of one, `undelete` documents a delete recorded,
+`region` to state where one's documents are, and `remove` a segment, with
+its deletes, region and companions, as long as another is left. Each raises
+the generation by one, undoing included, since the generation counts changes
+and never goes back. Each writes the manifest beside the old one and renames it over it, so
+that a write that stops part way leaves the old manifest rather than a
+truncated one: the manifest is the only record of the collection's deletes.
+`new` refuses a path that already exists, since a new manifest starts at
+generation 1 with no deletes; and `new` and `add` refuse a file already listed,
+by path or by content, which would answer every query with its documents
+twice.
+
 A reader holding the previous manifest keeps working for as long as the files
 it names are still published. A publisher SHOULD keep a superseded segment
 for longer than any reader is expected to hold a manifest.

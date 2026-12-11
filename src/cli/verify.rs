@@ -18,14 +18,8 @@ use crate::cli::info::Error;
 
 /// Verifies `path`, optionally against the source it claims to derive from.
 pub fn run(path: &Path, source: Option<&Path>) -> Result<(), Error> {
-    let reader = CountingReader::new(SliceReader::new(std::fs::read(path)?));
-    let index = block_on(Index::open(&reader))?;
-    // After the open, so that a file that is not one is reported as that.
-    block_on(check_reserved(&index))?;
-    let meta = Meta::parse(index.meta())?;
-    // A reader reads metadata in any well-formed form; a published file's
-    // is canonical, or no rebuild can be compared with it (SPEC.md §3.4).
-    crate::meta::decode_canonical(index.meta())?;
+    let (index, meta) = open(path)?;
+    let reader = index.reader();
 
     print_meta(&meta);
 
@@ -73,6 +67,38 @@ pub fn run(path: &Path, source: Option<&Path>) -> Result<(), Error> {
     println!();
     println!("ok");
     Ok(())
+}
+
+/// A whole file, read into memory and opened, with its reserved fields
+/// checked and its metadata parsed.
+type Opened = (Index<CountingReader<SliceReader>>, Meta);
+
+fn open(path: &Path) -> Result<Opened, Error> {
+    let index = block_on(Index::open(CountingReader::new(SliceReader::new(
+        std::fs::read(path)?,
+    ))))?;
+    // After the open, so that a file that is not one is reported as that.
+    block_on(check_reserved(&index))?;
+    let meta = Meta::parse(index.meta())?;
+    // A reader reads metadata in any well-formed form; a published file's
+    // is canonical, or no rebuild can be compared with it (SPEC.md §3.4).
+    crate::meta::decode_canonical(index.meta())?;
+    Ok((index, meta))
+}
+
+/// What [`run`] checks of a file's structure, without its report: for each
+/// segment of a collection, which `mokuji verify` on a manifest reads through
+/// as it would read the file on its own. Returns the number of terms and of
+/// documents.
+pub fn structure(path: &Path) -> Result<(u64, u64), Error> {
+    let (index, _) = open(path)?;
+    let stats = block_on(walk(&index))?;
+    if index.completions().is_some() {
+        block_on(check_completions(&index, &stats.first_bytes))?;
+    }
+    check_lengths(&index, &stats)?;
+    block_on(check_digest(&index))?;
+    Ok((stats.terms, index.header().num_docs))
 }
 
 /// A CBOR value as JSON would write it where JSON can, and in CBOR's

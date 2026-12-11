@@ -100,13 +100,29 @@ usage:
 
 A collection is several files and a manifest listing them (MANIFEST.md).
 search, complete and verify take a manifest wherever they take a file.
+On a manifest, search intersects its terms in collection order, unranked,
+and takes only -n and --countries; search and complete print each match as
+the file's path, the document's ID in it, and the payload, which is what
+manifest delete takes. They check each file's length, not its hash: verify
+hashes every file and reads each through as it would on its own.
 
     mokuji manifest new <manifest.json> <file>...
-                                       a collection of these files, in order
+                                       a collection of these files, in order;
+                                       refused if the manifest already exists,
+                                       or if two files have the same contents
     mokuji manifest add <manifest.json> <file>
-                                       one more file, after the rest
+                                       one more file, after the rest; refused
+                                       if it, or a file with the same
+                                       contents, is already listed
     mokuji manifest delete <manifest.json> <file> <doc>...
                                        these documents of that file are gone
+    mokuji manifest undelete <manifest.json> <file> <doc>...
+                                       these deleted documents are back
+    mokuji manifest remove <manifest.json> <file>
+                                       that file is no longer in the
+                                       collection, with its deletes, region
+                                       and companions; the last file cannot
+                                       be removed
     mokuji manifest region <manifest.json> <file> <CC,CC,...|->
                                        every document of that file is in these
                                        countries; - for anywhere. search and
@@ -146,14 +162,13 @@ fn main() -> ExitCode {
             collection::new(path.as_ref(), &files)
         }
         ["manifest", "add", path, file] => collection::add(path.as_ref(), file.as_ref()),
-        ["manifest", "delete", path, file, docs @ ..] if !docs.is_empty() => docs
-            .iter()
-            .map(|d| {
-                d.parse::<u64>()
-                    .map_err(|_| Error::Usage(format!("'{d}' is not a document ID")))
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .and_then(|docs| collection::delete(path.as_ref(), file, &docs)),
+        ["manifest", "delete", path, file, docs @ ..] if !docs.is_empty() => {
+            doc_ids(docs).and_then(|docs| collection::delete(path.as_ref(), file, &docs))
+        }
+        ["manifest", "undelete", path, file, docs @ ..] if !docs.is_empty() => {
+            doc_ids(docs).and_then(|docs| collection::undelete(path.as_ref(), file, &docs))
+        }
+        ["manifest", "remove", path, file] => collection::remove(path.as_ref(), file),
         ["manifest", "region", path, file, countries] => {
             collection::region(path.as_ref(), file, countries)
         }
@@ -506,7 +521,18 @@ fn search_command(path: &str, args: &[&str]) -> Result<(), Error> {
                         .split_first()
                         .ok_or_else(|| Error::Usage("--countries needs a list".into()))?;
                     rest = tail;
-                    countries = Some(*list);
+                    countries = Some(collection::countries(list)?);
+                }
+                // What a file's search takes and a collection's cannot do: it
+                // intersects, unranked, in collection order. Refused rather
+                // than read as a term, which would find nothing.
+                "--any" | "--phrase" | "--probe" | "--boost" | "--length-norm" => {
+                    return Err(Error::Usage(format!(
+                        "{arg} is for a file; search on a manifest takes only -n and --countries"
+                    )))
+                }
+                other if other.starts_with("--") => {
+                    return Err(Error::Usage(format!("unknown option '{other}'")))
                 }
                 term => terms.push(term),
             }
@@ -514,7 +540,7 @@ fn search_command(path: &str, args: &[&str]) -> Result<(), Error> {
         if terms.is_empty() {
             return Err(Error::NoTerms);
         }
-        return collection::search(path.as_ref(), &terms, limit, countries);
+        return collection::search(path.as_ref(), &terms, limit, countries.as_deref());
     }
     let mut limit = 10;
     let mut boost: Option<&str> = None;
@@ -549,6 +575,11 @@ fn search_command(path: &str, args: &[&str]) -> Result<(), Error> {
                     .ok_or_else(|| Error::Usage("--boost needs a column name".into()))?;
                 rest = tail;
                 boost = Some(name);
+            }
+            "--countries" => {
+                return Err(Error::Usage(
+                    "--countries needs a manifest, whose segments have regions".into(),
+                ))
             }
             other => terms.push(other),
         }
@@ -611,7 +642,8 @@ fn complete_command(path: &str, typed: &str, flags: &[&str]) -> Result<(), Error
         }
     }
     if collection::is_manifest(path.as_ref()) {
-        return collection::complete(path.as_ref(), typed, limit, countries);
+        let countries = countries.map(collection::countries).transpose()?;
+        return collection::complete(path.as_ref(), typed, limit, countries.as_deref());
     }
     if countries.is_some() {
         return Err(Error::Usage(
@@ -636,6 +668,15 @@ fn verify_command(path: &str, flags: &[&str]) -> Result<(), Error> {
         _ => return Err(Error::Usage("verify takes at most --source <path>".into())),
     };
     verify::run(path.as_ref(), source.map(AsRef::as_ref))
+}
+
+fn doc_ids(docs: &[&str]) -> Result<Vec<u64>, Error> {
+    docs.iter()
+        .map(|d| {
+            d.parse::<u64>()
+                .map_err(|_| Error::Usage(format!("'{d}' is not a document ID")))
+        })
+        .collect()
 }
 
 fn take_number(flag: &str, rest: &mut &[&str]) -> Result<u64, Error> {

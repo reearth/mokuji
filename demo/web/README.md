@@ -214,7 +214,7 @@ mokuji build delta.tsv collection/delta-2026-09-30.mokuji --tokenizer name-list 
   --license CC-BY-4.0 --attribution "GeoNames (geonames.org), CC BY 4.0"
 mokuji manifest new collection/names.json collection/base-2026-09.mokuji
 mokuji manifest add collection/names.json collection/delta-2026-09-30.mokuji
-mokuji search collection/names.json "takanawadai eki"      # base, document 498492
+mokuji search collection/names.json "takanawadai eki"      # base-2026-09.mokuji, 498492, payload: tab-separated
 mokuji manifest delete collection/names.json base-2026-09.mokuji 498492
 python3 serve.py --collection collection    # open /complete.html?manifest=collection/names.json
 ```

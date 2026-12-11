@@ -102,7 +102,7 @@ fn a_collection_is_its_segments_in_order_less_what_was_deleted() {
     // the base is asked again, past its entry, so the answer is still two.
     let bl = ok(mokuji(&["complete", m, "bl", "-n", "2"]));
     assert_eq!(payloads(&bl), ["Black Forest", "Blackpool"]);
-    assert!(String::from_utf8_lossy(&bl.stderr).contains("segment 0: the dictionary"));
+    assert!(String::from_utf8_lossy(&bl.stderr).contains("segment base.mokuji: the dictionary"));
 
     let tower = ok(mokuji(&["search", m, "東京タワー"]));
     assert_eq!(payloads(&tower), ["Tokyo Tower"]);
@@ -450,4 +450,363 @@ fn a_region_keeps_a_segment_out_of_queries_about_elsewhere() {
 
     let bad = mokuji(&["manifest", "region", m, "delta.mokuji", "jpn"]);
     assert!(!bad.status.success(), "not an ISO 3166-1 alpha-2 code");
+
+    // A code in lower case is stored as a region stores it.
+    let set = ok(mokuji(&["manifest", "region", m, "delta.mokuji", "jp,kr"]));
+    assert!(String::from_utf8_lossy(&set.stdout).contains("delta.mokuji is in JP,KR"));
+    let fr = ok(mokuji(&["complete", m, "tokyo", "--countries", "KR"]));
+    assert_eq!(payloads(&fr), ["Tokyo", "Tokyo Tower"]);
+}
+
+fn failed(output: Output) -> String {
+    assert!(
+        !output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn countries_are_codes_in_either_case_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = collection(dir.path());
+    let m = manifest.to_str().unwrap();
+    ok(mokuji(&["manifest", "region", m, "delta.mokuji", "JP"]));
+
+    let lower = ok(mokuji(&["complete", m, "tokyo", "--countries", "jp"]));
+    assert_eq!(payloads(&lower), ["Tokyo", "Tokyo Tower"]);
+    let lower = ok(mokuji(&["search", m, "東京タワー", "--countries", "jp"]));
+    assert_eq!(payloads(&lower), ["Tokyo Tower"]);
+
+    for bad in ["JPN", "J", "J1", "JP,", "JP KR"] {
+        let said = failed(mokuji(&["complete", m, "tokyo", "--countries", bad]));
+        assert!(said.contains("alpha-2"), "{bad}: {said}");
+        let said = failed(mokuji(&["search", m, "tokyo", "--countries", bad]));
+        assert!(said.contains("alpha-2"), "{bad}: {said}");
+    }
+}
+
+#[test]
+fn countries_no_segment_is_in_find_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = collection(dir.path());
+    let m = manifest.to_str().unwrap();
+    ok(mokuji(&["manifest", "region", m, "base.mokuji", "FR"]));
+    ok(mokuji(&["manifest", "region", m, "delta.mokuji", "JP"]));
+
+    let none = ok(mokuji(&["complete", m, "tokyo", "--countries", "US"]));
+    assert!(payloads(&none).is_empty());
+    let none = ok(mokuji(&["search", m, "tokyo", "--countries", "US"]));
+    assert!(payloads(&none).is_empty());
+}
+
+#[test]
+fn a_new_manifest_is_never_written_over_a_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = collection(dir.path());
+    let m = manifest.to_str().unwrap();
+    ok(mokuji(&["manifest", "delete", m, "base.mokuji", "0"]));
+    let before = std::fs::read_to_string(&manifest).unwrap();
+
+    let base = dir.path().join("base.mokuji");
+    let said = failed(mokuji(&["manifest", "new", m, base.to_str().unwrap()]));
+    assert!(said.contains("already exists"), "{said}");
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
+}
+
+#[test]
+fn a_file_is_listed_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = collection(dir.path());
+    let m = manifest.to_str().unwrap();
+    let before = std::fs::read_to_string(&manifest).unwrap();
+
+    // The same path, and the same bytes under another name.
+    let delta = dir.path().join("delta.mokuji");
+    let said = failed(mokuji(&["manifest", "add", m, delta.to_str().unwrap()]));
+    assert!(said.contains("already in the collection"), "{said}");
+    let copy = dir.path().join("delta-copy.mokuji");
+    std::fs::copy(&delta, &copy).unwrap();
+    let said = failed(mokuji(&["manifest", "add", m, copy.to_str().unwrap()]));
+    assert!(said.contains("same contents as delta.mokuji"), "{said}");
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
+
+    let twice = dir.path().join("twice.json");
+    let said = failed(mokuji(&[
+        "manifest",
+        "new",
+        twice.to_str().unwrap(),
+        delta.to_str().unwrap(),
+        delta.to_str().unwrap(),
+    ]));
+    assert!(said.contains("already in the collection"), "{said}");
+    assert!(!twice.exists());
+    let said = failed(mokuji(&[
+        "manifest",
+        "new",
+        twice.to_str().unwrap(),
+        delta.to_str().unwrap(),
+        copy.to_str().unwrap(),
+    ]));
+    assert!(said.contains("same contents as delta.mokuji"), "{said}");
+    assert!(!twice.exists());
+}
+
+#[test]
+fn a_manifest_is_replaced_whole_and_leaves_nothing_beside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = collection(dir.path());
+    let m = manifest.to_str().unwrap();
+    ok(mokuji(&["manifest", "delete", m, "base.mokuji", "1"]));
+    let mut names: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "base.mokuji",
+            "base.tsv",
+            "collection.json",
+            "delta.mokuji",
+            "delta.tsv"
+        ]
+    );
+    assert!(std::fs::read_to_string(&manifest)
+        .unwrap()
+        .contains("\"generation\": 3"));
+}
+
+#[test]
+fn a_manifest_may_begin_with_whitespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = collection(dir.path());
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, format!("\n \t\r\n{text}")).unwrap();
+    let m = manifest.to_str().unwrap();
+    let found = ok(mokuji(&["search", m, "東京タワー"]));
+    assert_eq!(payloads(&found), ["Tokyo Tower"]);
+    ok(mokuji(&["verify", m]));
+}
+
+#[test]
+fn a_hit_names_the_segment_as_delete_takes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = collection(dir.path());
+    let m = manifest.to_str().unwrap();
+    ok(mokuji(&["manifest", "region", m, "base.mokuji", "FR"]));
+
+    // With the base left out, the delta is the first segment opened; the line
+    // still names it, so it can be handed to delete.
+    let found = ok(mokuji(&["search", m, "東京タワー", "--countries", "JP"]));
+    let out = String::from_utf8_lossy(&found.stdout).into_owned();
+    let fields: Vec<&str> = out.trim_end().split('\t').collect();
+    assert_eq!(fields, ["delta.mokuji", "1", "Tokyo Tower"]);
+    ok(mokuji(&["manifest", "delete", m, fields[0], fields[1]]));
+    assert!(payloads(&ok(mokuji(&["search", m, "東京タワー"]))).is_empty());
+
+    let completed = ok(mokuji(&["complete", m, "tokyo"]));
+    let out = String::from_utf8_lossy(&completed.stdout).into_owned();
+    assert_eq!(out, "base.mokuji\t4\tTokyo\n");
+}
+
+#[test]
+fn search_on_a_manifest_refuses_what_only_a_file_can_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = collection(dir.path());
+    let m = manifest.to_str().unwrap();
+    for option in [
+        &["--any"][..],
+        &["--phrase"],
+        &["--probe", "2"],
+        &["--boost", "x"],
+        &["--length-norm", "0"],
+    ] {
+        let mut args = vec!["search", m, "tokyo"];
+        args.extend_from_slice(option);
+        let said = failed(mokuji(&args));
+        assert!(said.contains("is for a file"), "{option:?}: {said}");
+    }
+    let said = failed(mokuji(&["search", m, "tokyo", "--limt", "2"]));
+    assert!(said.contains("unknown option '--limt'"), "{said}");
+    let base = dir.path().join("base.mokuji");
+    let said = failed(mokuji(&[
+        "search",
+        base.to_str().unwrap(),
+        "tokyo",
+        "--countries",
+        "JP",
+    ]));
+    assert!(said.contains("needs a manifest"), "{said}");
+}
+
+#[test]
+fn a_bigram_collection_is_searched_as_its_file_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let tsv = dir.path().join("bigram.tsv");
+    let file = dir.path().join("bigram.mokuji");
+    std::fs::write(
+        &tsv,
+        "東京タワー\tTokyo Tower\n東京駅\tTokyo Station\nBlack Forest\tBlack Forest\n",
+    )
+    .unwrap();
+    ok(mokuji(&[
+        "build",
+        tsv.to_str().unwrap(),
+        file.to_str().unwrap(),
+        "--tokenizer",
+        "bigram",
+    ]));
+    let manifest = dir.path().join("bigram.json");
+    let m = manifest.to_str().unwrap();
+    ok(mokuji(&["manifest", "new", m, file.to_str().unwrap()]));
+    let f = file.to_str().unwrap();
+
+    for query in [
+        &["東京タワー"][..],
+        &["Black"],
+        &["black forest"],
+        &["東京駅"],
+        &["Black", "Forest"],
+    ] {
+        let mut from_file = vec!["search", f];
+        from_file.extend_from_slice(query);
+        let mut from_collection = vec!["search", m];
+        from_collection.extend_from_slice(query);
+        let want = payloads(&ok(mokuji(&from_file)));
+        assert!(!want.is_empty(), "{query:?}");
+        let mut got = payloads(&ok(mokuji(&from_collection)));
+        // The file ranks; the collection is in collection order.
+        let mut want = want;
+        want.sort();
+        got.sort();
+        assert_eq!(got, want, "{query:?}");
+    }
+}
+
+#[test]
+fn a_collection_of_a_tokenizer_this_build_lacks_is_searched_with_a_warning() {
+    use mokuji::meta::{cbor_map, ContentHash, Generator, Meta, Source, Tokenizer, Value};
+    use mokuji::write::{Builder, Options};
+
+    let mut builder = Builder::new(Options::default()).unwrap();
+    builder.add_document(b"Tokyo".to_vec()).unwrap();
+    builder.add_posting(b"tokyo", 0, 1).unwrap();
+    let meta = Meta {
+        generation: 1,
+        sources: vec![Source {
+            content_hash: ContentHash::parse(&format!("sha2-256:{}", "0".repeat(64))).unwrap(),
+            uri: None,
+            retrieved: None,
+            modified: None,
+            bound: None,
+        }],
+        generator: Generator {
+            name: "test".to_string(),
+            version: "0".to_string(),
+            params: cbor_map(Vec::<(String, Value)>::new()),
+        },
+        tokenizer: Tokenizer {
+            id: "x-unknown".to_string(),
+            params: cbor_map(Vec::<(String, Value)>::new()),
+        },
+        profile: None,
+        attrs: None,
+        license: None,
+        attribution: None,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("unknown.mokuji");
+    std::fs::write(&file, builder.finish(&meta.encode().unwrap()).unwrap()).unwrap();
+    let manifest = dir.path().join("unknown.json");
+    let m = manifest.to_str().unwrap();
+    ok(mokuji(&["manifest", "new", m, file.to_str().unwrap()]));
+
+    for args in [["search", m, "tokyo"], ["complete", m, "tok"]] {
+        let output = ok(mokuji(&args));
+        assert_eq!(payloads(&output), ["Tokyo"]);
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("'x-unknown' tokenizer"),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn verify_on_a_manifest_reads_every_segment_through() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = collection(dir.path());
+    let m = manifest.to_str().unwrap();
+    let said = String::from_utf8_lossy(&ok(mokuji(&["verify", m])).stdout).into_owned();
+    assert!(said.contains("segment         base.mokuji"), "{said}");
+    assert!(said.contains("6 documents"), "{said}");
+
+    // A segment broken inside, with the manifest describing the broken bytes:
+    // its hash and length agree, and a query opens it, but reading it through
+    // finds the first term block disagreeing with the term index. The term
+    // index comes before the blocks, so the key's last copy is the block's.
+    let base = dir.path().join("base.mokuji");
+    let old = std::fs::read(&base).unwrap();
+    let key = b"black forest";
+    let at = old.windows(key.len()).rposition(|w| w == key).unwrap();
+    let mut broken = old.clone();
+    broken[at + 2] ^= 0x01;
+    std::fs::write(&base, &broken).unwrap();
+    let hash = |bytes: &[u8]| {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let text = std::fs::read_to_string(&manifest)
+        .unwrap()
+        .replace(&hash(&old), &hash(&broken));
+    std::fs::write(&manifest, text).unwrap();
+
+    ok(mokuji(&["search", m, "tokyo"]));
+    let said = failed(mokuji(&["verify", m]));
+    assert!(said.contains("base.mokuji: "), "{said}");
+    assert!(failed(mokuji(&["verify", base.to_str().unwrap()])).contains("term block"));
+}
+
+#[test]
+fn deletes_and_segments_can_be_taken_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = collection(dir.path());
+    let m = manifest.to_str().unwrap();
+    ok(mokuji(&["manifest", "delete", m, "base.mokuji", "0", "4"]));
+    assert_eq!(
+        payloads(&ok(mokuji(&["complete", m, "tokyo"]))),
+        ["Tokyo Tower"]
+    );
+
+    let back = ok(mokuji(&["manifest", "undelete", m, "base.mokuji", "4"]));
+    let said = String::from_utf8_lossy(&back.stdout);
+    assert!(said.contains("generation 4"), "{said}");
+    assert_eq!(
+        payloads(&ok(mokuji(&["complete", m, "tokyo"]))),
+        ["Tokyo", "Tokyo Tower"]
+    );
+    let said = failed(mokuji(&["manifest", "undelete", m, "base.mokuji", "4"]));
+    assert!(said.contains("is not deleted"), "{said}");
+    failed(mokuji(&["manifest", "undelete", m, "nowhere.mokuji", "0"]));
+
+    let removed = ok(mokuji(&["manifest", "remove", m, "base.mokuji"]));
+    assert!(String::from_utf8_lossy(&removed.stdout).contains("generation 5: 1 segment(s)"));
+    assert_eq!(
+        payloads(&ok(mokuji(&["complete", m, "tokyo"]))),
+        ["Tokyo Tower"]
+    );
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    assert!(!text.contains("base.mokuji"), "{text}");
+    let said = failed(mokuji(&["manifest", "remove", m, "delta.mokuji"]));
+    assert!(said.contains("only segment"), "{said}");
+    ok(mokuji(&["verify", m]));
+
+    // A removed segment can be added again, at the end.
+    let base = dir.path().join("base.mokuji");
+    ok(mokuji(&["manifest", "add", m, base.to_str().unwrap()]));
 }
