@@ -10,6 +10,7 @@ package mokuji
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
@@ -437,6 +438,60 @@ func TestTheBuilderRejectsWhatIsOutOfOrder(t *testing.T) {
 	} {
 		if _, err := NewBuilder(o); err == nil {
 			t.Errorf("accepted %+v", o)
+		}
+	}
+}
+
+// Positions the writer made up would be matched by a phrase query as if they
+// were the document's own, so a build that stores positions takes a posting
+// only with them. The other languages' tests ask the same.
+func TestABuildThatStoresPositionsRefusesAPostingWithoutThem(t *testing.T) {
+	options := DefaultWriteOptions()
+	options.Positions = true
+	b := must(NewBuilder(options))
+	must(b.AddDocument([]byte("a")))
+	var build *BuildError
+	if err := b.AddPosting([]byte("tokyo"), 0, 1); !errors.As(err, &build) {
+		t.Fatalf("got %v", err)
+	}
+	// The refused call recorded nothing.
+	if err := b.AddPostingAt([]byte("tokyo"), 0, []uint64{3}); err != nil {
+		t.Fatal(err)
+	}
+	meta := must((&Metadata{GeneratorName: GeneratorName, TokenizerID: "identity"}).Encode())
+	index := must(Open(context.Background(), BytesSource(must(b.Finish(meta)))))
+	found := must(index.Search(context.Background(), "tokyo"))
+	if len(found.Results) != 1 || found.Results[0].Doc != 0 {
+		t.Fatalf("got %+v", found.Results)
+	}
+}
+
+func TestMetadataRefusesAContentHashNotInItsFormAndAnEmptyTokenizerOrGenerator(t *testing.T) {
+	encode := func(hash string, change func(*Metadata)) error {
+		m := &Metadata{GeneratorName: GeneratorName, TokenizerID: "identity", Sources: []Provenance{{ContentHash: hash}}}
+		if change != nil {
+			change(m)
+		}
+		_, err := m.Encode()
+		return err
+	}
+	for _, hash := range []string{"sha2-256:00ff", "x:0"} {
+		if err := encode(hash, nil); err != nil {
+			t.Errorf("%q: %v", hash, err)
+		}
+	}
+	var build *BuildError
+	for _, hash := range []string{"abcd", "sha2-256:EF", ":00", "sha2-256:", "sha2-256:00:ff", "sha2-256:00 "} {
+		if err := encode(hash, nil); !errors.As(err, &build) {
+			t.Errorf("%q: got %v", hash, err)
+		}
+	}
+	for name, change := range map[string]func(*Metadata){
+		"no tokenizer id":   func(m *Metadata) { m.TokenizerID = "" },
+		"no generator name": func(m *Metadata) { m.GeneratorName = "" },
+	} {
+		if err := encode("sha2-256:00ff", change); !errors.As(err, &build) {
+			t.Errorf("%s: got %v", name, err)
 		}
 	}
 }

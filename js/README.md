@@ -322,8 +322,27 @@ the other file's `digest` and `fileLength`. A file that follows a profile
 from `PROFILES.md` says so with `profile: { id, params }`, such as
 `{ id: "geohash-cover", params: { precisions: [5, 6], geometry: "delta-int-1e5" } }`
 for `locate`. Every file is written with a
-digest of its sections (SPEC.md §5.9), computed with `crypto.subtle`. Integers past 2^53,
-in a payload row or a column, are given as bigints.
+digest of its sections (SPEC.md §5.9), computed with `crypto.subtle`. Integers past 2^53
+in a payload row are given as bigints.
+
+A column holds values from -2^52 to 2^52 - 1, a limit of this library rather
+than of the format. A column is stored zigzagged, which doubles a value, and
+the reader here holds a stored value in a number, exact below 2^53, so it
+refuses a file with one past that rather than round it. `addColumn` refuses
+such a value when it is given, so that the writer does not make a file its
+own reader cannot open. The Rust, Python and Go libraries write and read the
+full 64 bits; a column of 64-bit identifiers or nanosecond times built with
+them opens there and not here (TOWARD-1.0.md).
+
+The builder refuses what it is given wrongly at the call that gives it, not
+at `finish`: a payload or a term that is neither text nor a `Uint8Array`, a
+position that is not a non-negative integer below 2^53, and, in a build with
+`positions`, a posting added by `addPosting`, without its positions, which
+`addPostingAt` gives. Positions the writer made up would be matched by a
+phrase query as if they were the document's own. `encodeMetadata` refuses
+a source whose `contentHash` is not `<algorithm>:<lowercase hex>`, which the
+Rust reader would refuse to open, and an empty `tokenizerId` or
+`generatorName`, keys SPEC.md §6 requires.
 
 Payload offsets are resident, 8 bytes a payload block read at every open,
 until there are more than `chunkPayloadOffsetsAbove` blocks (8192 by

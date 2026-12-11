@@ -351,6 +351,57 @@ class ApplicationSection(unittest.TestCase):
         self.assertEqual(reopened.stats.requests, before)
 
 
+class GivenWrongly(unittest.TestCase):
+    """Refused at the call that gives it, not at finish, and not written into
+    a file that fails its reader. The other languages' tests ask the same."""
+
+    def test_a_build_that_stores_positions_refuses_a_posting_without_them(self):
+        builder = Builder(WriteOptions(positions=True))
+        builder.add_document(b"a")
+        with self.assertRaises(BuildError):
+            builder.add_posting("tokyo", 0)
+        # The refused call recorded nothing.
+        builder.add_posting_at("tokyo", 0, [3])
+        index = MokujiIndex.open(BytesSource(builder.finish(Metadata().encode())))
+        self.assertEqual([r.doc for r in index.search("tokyo").results], [0])
+
+    def test_positions_are_non_negative_integers(self):
+        builder = Builder(WriteOptions(positions=True))
+        builder.add_document(b"a")
+        for positions in ([-1], [0, 1.5], [1 << 64], [True], ["1"]):
+            with self.subTest(positions), self.assertRaises(BuildError):
+                builder.add_posting_at("tokyo", 0, positions)
+        builder.add_posting_at("tokyo", 0, [0, (1 << 64) - 1])
+
+    def test_a_documents_payload_is_bytes_or_text(self):
+        builder = Builder()
+        for payload in (5, [1, 2], None, {}, 1.5):
+            with self.subTest(payload), self.assertRaises(BuildError):
+                builder.add_document(payload)
+        self.assertEqual(builder.documents, 0)
+        builder.add_document(b"a")
+        builder.add_document(bytearray(b"b"))
+        builder.add_document(memoryview(b"c"))
+        builder.add_document("d")
+        with self.assertRaises(BuildError):
+            builder.add_posting(5, 0)
+        with self.assertRaises(BuildError):
+            builder.add_section(0x8000, 5)
+
+    def test_metadata_refuses_a_content_hash_not_in_its_form_and_an_empty_tokenizer_or_generator(self):
+        def encode(content_hash="sha2-256:00ff", **change):
+            return Metadata(sources=[Provenance(content_hash, None, None, None)], **change).encode()
+
+        encode()
+        encode("x:0")
+        for content_hash in ("abcd", "sha2-256:EF", ":00", "sha2-256:", "sha2-256:00:ff", "sha2-256:00 ", b"x:00"):
+            with self.subTest(content_hash), self.assertRaises(BuildError):
+                encode(content_hash)
+        for change in ({"tokenizer_id": ""}, {"tokenizer_id": None}, {"generator_name": ""}):
+            with self.subTest(change), self.assertRaises(BuildError):
+                encode(**change)
+
+
 class Order(unittest.TestCase):
     def test_rejects_what_is_out_of_order(self):
         builder = Builder()

@@ -303,8 +303,17 @@ func (b *Builder) AddColumn(column Column) error {
 // AddPosting records that term occurs freq times in doc.
 //
 // Terms must be pushed in ascending byte order and, within a term, documents
-// must ascend too.
+// must ascend too. A build that stores positions refuses this: a posting in
+// it carries its positions, through AddPostingAt, since any the writer made
+// up would be matched by a phrase query as if they were the document's own.
 func (b *Builder) AddPosting(term []byte, doc int, freq uint64) error {
+	if b.options.Positions {
+		return buildError("this index stores positions, so a posting is added with them (AddPostingAt)")
+	}
+	return b.pushPosting(term, doc, freq)
+}
+
+func (b *Builder) pushPosting(term []byte, doc int, freq uint64) error {
 	if freq == 0 {
 		return buildError("a posting with zero frequency is not a posting")
 	}
@@ -347,7 +356,7 @@ func (b *Builder) AddPostingAt(term []byte, doc int, positions []uint64) error {
 			return buildError("positions within a document are not ascending")
 		}
 	}
-	if err := b.AddPosting(term, doc, uint64(len(positions))); err != nil {
+	if err := b.pushPosting(term, doc, uint64(len(positions))); err != nil {
 		return err
 	}
 	b.open.positions[len(b.open.positions)-1] = slices.Clone(positions)
@@ -444,19 +453,16 @@ func (b *Builder) closeTerm() {
 	// Positions, in the same document order the postings run uses.
 	var positions []byte
 	if b.options.Positions {
-		for i, row := range open.positions {
-			values := make([]uint64, 0, open.freqs[i])
+		// AddPosting refuses a posting without positions here, so every row
+		// holds exactly its frequency's worth.
+		for _, row := range open.positions {
+			values := make([]uint64, 0, len(row))
 			for j, at := range row {
 				if j == 0 {
 					values = append(values, at)
 				} else {
 					values = append(values, at-row[j-1]-1)
 				}
-			}
-			// A posting recorded without positions still needs its share of
-			// the run, or the frequencies stop lining up.
-			for uint64(len(values)) < open.freqs[i] {
-				values = append(values, 0)
 			}
 			positions = putValues(positions, values)
 		}

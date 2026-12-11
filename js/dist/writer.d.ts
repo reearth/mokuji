@@ -180,10 +180,18 @@ export declare class MokujiBuilder {
     addColumn(column: Column): void;
     /**
      * Records that `term` occurs `freq` times in `doc`. Terms ascend by their
-     * UTF-8 bytes; within a term, documents ascend.
+     * UTF-8 bytes; within a term, documents ascend. A build that stores
+     * positions refuses this: a posting in it carries its positions, through
+     * `addPostingAt`, since any the writer made up would be matched by a phrase
+     * query as if they were the document's own.
      */
     addPosting(term: string | Uint8Array, doc: number, freq?: number): void;
-    /** Records that `term` occurs in `doc` at exactly these ascending positions. */
+    private pushPosting;
+    /**
+     * Records that `term` occurs in `doc` at exactly these ascending positions,
+     * each a non-negative integer below 2^53, past which a number is not exact
+     * and the reader refuses a value.
+     */
     addPostingAt(term: string | Uint8Array, doc: number, positions: readonly number[]): void;
     /**
      * Attaches an application-defined section (SPEC.md §5.2), stored

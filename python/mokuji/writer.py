@@ -41,6 +41,7 @@ from .reader import (
     TERM_BLOCKS,
     TERM_INDEX,
     Column,
+    _content_hash_ok,
     _is_uint,
     Provenance,
 )
@@ -65,6 +66,20 @@ _MASK64 = (1 << 64) - 1
 # A digest as a source entry states it (SPEC.md §6.1): checked for its form,
 # as the other writers check it, and not for its algorithm.
 _DIGEST = re.compile(r"[^:]+:[0-9a-f]+")
+
+
+def _bytes_of(value, what, text=True):
+    """Text as UTF-8, or a bytes-like object's bytes. Anything else is refused
+    at the call that gives it: `bytes()` would take an integer as that many
+    zero bytes, and a list of integers as bytes, and write either without a
+    word."""
+    if text and isinstance(value, str):
+        return value.encode()
+    try:
+        return bytes(memoryview(value))
+    except TypeError:
+        kind = "neither text nor bytes" if text else "not bytes"
+        raise BuildError(f"{what} is {kind}, but a {type(value).__name__}") from None
 
 
 class BuildError(ValueError):
@@ -304,10 +319,20 @@ class Metadata:
     def encode(self):
         """The section, as canonical CBOR."""
         self._check_profile()
+        # Keys SPEC.md §6 requires, in the form it gives them: the Rust
+        # library refuses to open a file whose content hash is otherwise, and
+        # a reader cannot tell an empty tokenizer ID from a missing one.
+        # Refused here rather than written into a file that fails its reader.
+        if not isinstance(self.generator_name, str) or not self.generator_name:
+            raise BuildError("the generator has no name")
+        if not isinstance(self.tokenizer_id, str) or not self.tokenizer_id:
+            raise BuildError("the tokenizer has no id")
         sources = []
         for source in self.sources:
             if not source.content_hash:
                 raise BuildError("a source has no content hash")
+            if not isinstance(source.content_hash, str) or not _content_hash_ok(source.content_hash):
+                raise BuildError(f"a source's content hash {source.content_hash!r} is not <algorithm>:<lowercase hex>")
             entry = {"content_hash": source.content_hash}
             for key in ("uri", "retrieved", "modified"):
                 if getattr(source, key):
@@ -433,7 +458,7 @@ class Builder:
         as UTF-8), returning its ID."""
         if self.options.ints is not None:
             raise BuildError("this index encodes payload as integers")
-        self._payloads.append(payload.encode() if isinstance(payload, str) else bytes(payload))
+        self._payloads.append(_bytes_of(payload, "a document's payload"))
         return self.documents - 1
 
     def add_document_values(self, values):
@@ -460,8 +485,18 @@ class Builder:
     def add_posting(self, term, doc, freq=1):
         """Records that `term` (bytes, or text written as UTF-8) occurs `freq`
         times in `doc`. Terms ascend by bytes; within a term, documents
-        ascend."""
-        term = term.encode() if isinstance(term, str) else bytes(term)
+        ascend.
+
+        A build that stores positions refuses this: a posting in it carries
+        its positions, through `add_posting_at`, since any the writer made up
+        would be matched by a phrase query as if they were the document's
+        own."""
+        if self.options.positions:
+            raise BuildError("this index stores positions, so a posting is added with them (add_posting_at)")
+        self._push_posting(term, doc, freq)
+
+    def _push_posting(self, term, doc, freq):
+        term = _bytes_of(term, "a term")
         if freq <= 0:
             raise BuildError("a posting with zero frequency is not a posting")
         if not 0 <= doc < self.documents:
@@ -486,13 +521,17 @@ class Builder:
 
     def add_posting_at(self, term, doc, positions):
         """Records that `term` occurs in `doc` at exactly these positions,
-        which ascend. The frequency is the number of positions."""
+        which ascend, each an integer from 0 to 2^64 - 1. The frequency is
+        the number of positions."""
         positions = list(positions)
         if not positions:
             raise BuildError("a posting with no positions is not a posting")
+        for at in positions:
+            if not _is_uint(at):
+                raise BuildError(f"position {at!r} is not an integer from 0 to 2^64 - 1")
         if any(b <= a for a, b in zip(positions, positions[1:])):
             raise BuildError("positions within a document are not ascending")
-        self.add_posting(term, doc, len(positions))
+        self._push_posting(term, doc, len(positions))
         self._open["positions"][-1] = positions
 
     def add_section(self, section_id, data):
@@ -501,7 +540,7 @@ class Builder:
         for."""
         if not SECTION_APPLICATION_MIN <= section_id <= 0xFFFF:
             raise BuildError("a section this specification defines cannot be supplied by an application")
-        self._sections[section_id] = bytes(data)
+        self._sections[section_id] = _bytes_of(data, "a section", text=False)
 
     # --- finishing ----------------------------------------------------------
 
@@ -514,13 +553,10 @@ class Builder:
         # Positions, in the same document order the postings run uses.
         positions = bytearray()
         if self.options.positions:
-            for row, freq in zip(open_term["positions"], freqs):
-                row = row or []
-                values = [at if i == 0 else at - row[i - 1] - 1 for i, at in enumerate(row)]
-                # A posting recorded without positions still needs its share
-                # of the run, or the frequencies stop lining up.
-                values += [0] * (freq - len(values))
-                _values(values, positions)
+            # add_posting refuses a posting without positions here, so every
+            # row is there and holds exactly its frequency's worth.
+            for row in open_term["positions"]:
+                _values([at if i == 0 else at - row[i - 1] - 1 for i, at in enumerate(row)], positions)
 
         c = self.options.completions
         head = docs[: c.docs_per_entry] if c is not None else []

@@ -201,10 +201,11 @@ func coveringsDeclared(t *testing.T, profile *Profile, attrs map[string]any) *In
 		}
 	}
 	meta := must((&Metadata{
-		Sources:     []Provenance{{ContentHash: "sha2-256:" + strings.Repeat("0", 64)}},
-		TokenizerID: "identity",
-		Profile:     profile,
-		Attrs:       attrs,
+		GeneratorName: GeneratorName,
+		Sources:       []Provenance{{ContentHash: "sha2-256:" + strings.Repeat("0", 64)}},
+		TokenizerID:   "identity",
+		Profile:       profile,
+		Attrs:         attrs,
 	}).Encode())
 	return must(Open(context.Background(), BytesSource(must(builder.Finish(meta)))))
 }
@@ -299,9 +300,10 @@ func TestAProfileIsWrittenAndReadBack(t *testing.T) {
 		t.Fatal("a file with no profile read one")
 	}
 	_, err := (&Metadata{
-		Sources:     []Provenance{{ContentHash: "sha2-256:" + strings.Repeat("0", 64)}},
-		TokenizerID: "identity",
-		Profile:     &Profile{},
+		GeneratorName: GeneratorName,
+		Sources:       []Provenance{{ContentHash: "sha2-256:" + strings.Repeat("0", 64)}},
+		TokenizerID:   "identity",
+		Profile:       &Profile{},
 	}).Encode()
 	if err == nil {
 		t.Fatal("a profile with no id was written")

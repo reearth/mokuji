@@ -19,14 +19,15 @@ type Metadata struct {
 	// file built against another Mokuji file names that file's Digest and
 	// FileLength here, and is then bound to it (SPEC.md §6.1).
 	Sources []Provenance
-	// What built it: GeneratorName and Version for this writer.
+	// What built it: GeneratorName and Version for this writer. The name is
+	// required.
 	GeneratorName    string
 	GeneratorVersion string
 	// The full build parameters, such as WriteOptions.Params gives. Anything
 	// the writer branches on belongs here.
 	GeneratorParams map[string]any
-	// How it was tokenized: an identifier from TOKENIZERS.md, and its
-	// parameters.
+	// How it was tokenized: an identifier from TOKENIZERS.md, required, and
+	// its parameters.
 	TokenizerID     string
 	TokenizerParams map[string]any
 	// The profile the file follows (PROFILES.md), recorded when not nil: an
@@ -49,11 +50,26 @@ type Metadata struct {
 // Values in the parameter and attribute maps may be unsigned or non-negative
 // integers, text, slices of those, or further maps with text keys: the subset
 // the Rust writer reads back. Anything else is an error.
+//
+// Keys SPEC.md §6 requires are refused when empty, and a content hash when it
+// is not `<algorithm>:<lowercase hex>`: the Rust library refuses to open a
+// file whose content hash is otherwise, and a reader cannot tell an empty
+// tokenizer ID from a missing one. GeneratorName is GeneratorName for this
+// writer; there is no default, since the zero value is that empty name.
 func (m *Metadata) Encode() ([]byte, error) {
+	if m.GeneratorName == "" {
+		return nil, buildError("the generator has no name")
+	}
+	if m.TokenizerID == "" {
+		return nil, buildError("the tokenizer has no id")
+	}
 	sources := make([]any, len(m.Sources))
 	for i, s := range m.Sources {
 		if s.ContentHash == "" {
 			return nil, buildError("a source has no content hash")
+		}
+		if !validContentHash(s.ContentHash) {
+			return nil, buildError(fmt.Sprintf("a source's content hash %q is not <algorithm>:<lowercase hex>", s.ContentHash))
 		}
 		entry := map[string]any{"content_hash": s.ContentHash}
 		for key, value := range map[string]string{"uri": s.URI, "retrieved": s.Retrieved, "modified": s.Modified} {
