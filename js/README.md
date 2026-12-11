@@ -497,6 +497,75 @@ the file nor from its JSON. `hierarchy.cellsNear(point, metres)` gives the
 cells a search reads about an end, for an application that reads them in
 the same round as its own.
 
+## A morphological dictionary
+
+`mokuji/morph` is an engine (see
+[CONTRIBUTING.md](../CONTRIBUTING.md#engines)) for splitting Japanese into
+words with a MeCab-style dictionary, IPADIC say, kept as two files: the
+words, of the [`morph-dict`](../PROFILES.md#morph-dict) profile, bound to
+the connection costs, of [`morph-matrix`](../PROFILES.md#morph-matrix). Both
+profiles are candidates. It writes the two files and splits text with them
+by MeCab's rules (`demo/morph`). It is in
+TypeScript only, and experimental: its API may change in any release.
+
+```js
+import { MorphDictionary } from "mokuji/morph";
+
+const dict = await MorphDictionary.open("https://example.com/ipadic.mokuji", "https://example.com/ipadic-matrix.mokuji");
+const words = await dict.split("すもももももももものうち");
+// [{ surface: "すもも", start: 0, end: 3, pos: "名詞,一般,*,*", unknown: false, extra: ["すもも", "スモモ"], … }, …]
+```
+
+Opening reads the dictionary's header. A split reads in three rounds: the
+term blocks of every substring of the text a word could be, the words found,
+and the matrix tiles holding the connections the lattice has; a round more
+where a file's payload offsets are in chunks. Tiles read stay read, for the
+next split, and so do the substrings looked up, up to 200,000. The lowest-cost
+path is chosen as MeCab chooses it, equal costs included, and unknown words
+are made from the characters' categories as MeCab makes them; PROFILES.md
+says how. A dictionary not bound
+to the matrix it is opened with is refused with a `MorphError`, as is one
+whose header, words or tiles are not in the profiles' form when they are
+read.
+
+The two files are written from a dictionary already parsed:
+
+```js
+import { writeDictionary, writeMatrix } from "mokuji/morph";
+
+const matrix = await writeMatrix({
+  leftSize: 1316,
+  rightSize: 1316,
+  matrix: costs, // rightSize rows of leftSize: row r, column l is right ID r then left ID l
+  columns: 256, // a tile's costs; leftSize, a row a tile, if left out
+  metadata: { sources: [{ contentHash: "sha2-256:…" }] },
+});
+const words = await writeDictionary(
+  {
+    entries: [{ surface: "東京", left: 1293, right: 1293, cost: 3003, pos: "名詞,固有名詞,地域,一般", extra: ["東京", "トウキョウ"] } /* … */],
+    categories: [{ name: "DEFAULT", invoke: false, group: true, length: 0 } /* … from char.def */],
+    ranges: [[0x20, 0x20, [1]] /* … */],
+    unknown: [[{ left: 5, right: 5, cost: 4769, pos: "記号,一般,*,*" }] /* … from unk.def, by category */],
+    metadata: { sources: [{ contentHash: "sha2-256:…" }] },
+  },
+  matrix,
+);
+```
+
+Parsing a dictionary's own files is the caller's: `demo/morph/build.mjs`
+reads IPADIC's. The files do not depend on the order surfaces come in; a
+surface's own entries keep theirs. `extra` adds the application's own values
+after the profile's four. A category's characters come from `ranges`,
+U+0020's included, and every category has at least one unknown-word entry.
+
+Tiles narrower than a row read less when the left IDs a split mostly needs
+come first. `dict.connections(text)` gives the connections a split of
+`text` costs, reading only words; counted over sentences like those the
+page will split, `leftOrder(counts)` numbers the left IDs most used first,
+0 kept, and the caller renumbers the matrix's columns and every entry's
+left ID by it before writing both files. `build.mjs` does that with
+`--order`.
+
 ## Install
 
 ```sh

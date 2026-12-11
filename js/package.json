@@ -18,6 +18,10 @@
     "./routing": {
       "types": "./dist/routing/index.d.ts",
       "default": "./dist/routing/index.js"
+    },
+    "./morph": {
+      "types": "./dist/morph/index.d.ts",
+      "default": "./dist/morph/index.js"
     }
   },
   "files": [

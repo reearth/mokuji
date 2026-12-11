@@ -82,7 +82,7 @@ languages, with the same API.
 | `mokuji::tokenize` | The tokenizers registered in `TOKENIZERS.md`, which a writer builds with and a reader searches with |
 | `mokuji::manifest` | Collections: a manifest over several files (`MANIFEST.md`) |
 | `mokuji::cli`, `src/main.rs` | The `mokuji` command, with the `cli` feature |
-| `js/` (`mokuji` on npm) | The reader in TypeScript, for browsers, workers and Node, and a writer; and `mokuji/routing`, routes over a road network in a `graph-cells` file, an engine (see [CONTRIBUTING.md](CONTRIBUTING.md#engines)) |
+| `js/` (`mokuji` on npm) | The reader in TypeScript, for browsers, workers and Node, and a writer; and two engines (see [CONTRIBUTING.md](CONTRIBUTING.md#engines)): `mokuji/routing`, routes over a road network in a `graph-cells` file, and `mokuji/morph`, Japanese split into words by MeCab's rules, with a dictionary in `morph-dict` and `morph-matrix` files |
 | `python/` (`mokuji` on PyPI) | The reader in Python, with no dependencies, and a writer |
 | `go/` (`github.com/reearth/mokuji/go`) | The reader in Go, and a writer |
 
