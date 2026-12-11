@@ -17,6 +17,21 @@ import pathlib
 import re
 
 HERE = pathlib.Path(__file__).parent
+NOT_FOUND = HERE / "not-found"
+
+
+def under(base: pathlib.Path, rest: str) -> pathlib.Path:
+    """`rest` joined to `base`, or a path that is never a file if it would leave it.
+
+    Checked on the path's words, not by resolving it, because a collection's
+    segments are often links to where they were built, and those are followed.
+    An empty segment matters as much as `..`: in `/js//etc/passwd` the rest is
+    `/etc/passwd`, and pathlib drops `base` when the right side is absolute.
+    """
+    parts = rest.split("/")
+    if any(part in ("", ".", "..") for part in parts[:-1]) or parts[-1] in (".", ".."):
+        return NOT_FOUND
+    return base / rest
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -40,10 +55,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         # The reader, built: mokuji.js re-exports ../../js/dist/index.js, which
         # a browser resolves to /js/dist/index.js.
         if name.startswith("/js/"):
-            rest = name[len("/js/"):]
-            if ".." not in rest.split("/"):
-                return str(HERE.parent.parent / "js" / rest)
-            return str(HERE / "not-found")
+            return str(under(HERE.parent.parent / "js", name[len("/js/"):]))
         if name == "/names.mokuji" and self.names_path:
             return str(self.names_path)
         # A collection is a manifest and the files beside it (MANIFEST.md), so
@@ -51,11 +63,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         # Links inside it are followed, since a segment is often linked in
         # from where it was built; a path climbing out of it is not.
         if name.startswith("/collection/") and self.collection_dir:
-            rest = name[len("/collection/"):]
-            if ".." not in rest.split("/"):
-                return str(self.collection_dir / rest)
-            return str(HERE / "not-found")
-        return str(HERE / name.lstrip("/"))
+            return str(under(self.collection_dir, name[len("/collection/"):]))
+        return str(under(HERE, name[1:]))
 
     def do_GET(self):
         path = pathlib.Path(self.translate_path(self.path))
@@ -69,11 +78,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         # costs nothing on a small index and seconds on a planet-sized one.
         size = path.stat().st_size
         content_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
-        match = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+        if match and not match.group(1) and not match.group(2):
+            match = None
 
         if match:
-            start = int(match.group(1))
-            end = int(match.group(2)) if match.group(2) else size - 1
+            if match.group(1):
+                start = int(match.group(1))
+                end = int(match.group(2)) if match.group(2) else size - 1
+            else:
+                # bytes=-N: the last N bytes, which a tool reading a footer asks for.
+                start = max(size - int(match.group(2)), 0)
+                end = size - 1
             end = min(end, size - 1)
             if start > end:
                 self.send_response(416)
