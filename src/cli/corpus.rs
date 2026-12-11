@@ -37,6 +37,12 @@ pub struct Corpus {
     /// a statement about the data, and the caller should know how much of it
     /// was set aside.
     pub duplicate_keys: usize,
+    /// Lines dropped because the tokenizer found no key in them.
+    ///
+    /// Only a key tokenizer produces these either, and they are reported for
+    /// the same reason: a record that is not in the index should not be missing
+    /// without a word.
+    pub empty_keys: usize,
 }
 
 /// Parses a tab-separated corpus.
@@ -54,6 +60,7 @@ pub fn parse(
     let mut attributes: Vec<Vec<String>> = vec![Vec::new(); columns];
     let mut postings: Postings = BTreeMap::new();
     let mut duplicate_keys = 0usize;
+    let mut empty_keys = 0usize;
     let mut positions: Option<Positions> = with_positions.then(BTreeMap::new);
 
     for (line_number, line) in text.lines().enumerate() {
@@ -91,6 +98,7 @@ pub fn parse(
             // equivalence between term and document IDs that lets the
             // dictionary state its own postings.
             let Some(key) = tokens.into_iter().next().filter(|k| !k.is_empty()) else {
+                empty_keys += 1;
                 continue;
             };
             if postings.contains_key(key.as_bytes()) {
@@ -135,6 +143,7 @@ pub fn parse(
         positions,
         attributes,
         duplicate_keys,
+        empty_keys,
     })
 }
 
@@ -190,6 +199,14 @@ mod tests {
         assert_eq!(corpus.payloads, [b"A".to_vec()]);
         assert_eq!(corpus.postings.len(), 1);
         assert_eq!(corpus.postings["丸の内1丁目".as_bytes()].len(), 1);
+    }
+
+    #[test]
+    fn a_key_tokenizer_counts_the_lines_it_finds_no_key_in() {
+        let corpus = parse("a\tP\n\tQ\n", Tokenizer::Identity, 0, false).unwrap();
+        assert_eq!(corpus.empty_keys, 1);
+        assert_eq!(corpus.duplicate_keys, 0);
+        assert_eq!(corpus.payloads, [b"P".to_vec()]);
     }
 
     #[test]

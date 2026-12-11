@@ -3,8 +3,9 @@
 //!
 //! `prefix` lists the terms a prefix matches, in dictionary order. This lists
 //! documents instead, first those the file ranks first: from the completions
-//! section when the prefix has an entry there, which costs no read before the
-//! payload, and otherwise from every term the prefix matches.
+//! section when the prefix has an entry there that reaches the limit, which
+//! costs no read before the payload, and otherwise from every term the prefix
+//! matches.
 
 use std::path::Path;
 
@@ -28,7 +29,13 @@ pub fn run(path: &Path, typed: &str, limit: usize) -> Result<(), Error> {
     };
     reader.reset();
 
-    let (docs, from_table) = block_on(index.complete(normalized.as_bytes(), limit))?;
+    // A limit of 0 asks for nothing, so nothing is read for it here rather
+    // than leaving what 0 means to the library.
+    let (docs, from_table) = if limit == 0 {
+        (Vec::new(), false)
+    } else {
+        block_on(index.complete(normalized.as_bytes(), limit))?
+    };
     let before_payload = reader.reads();
     let payloads = block_on(index.payload_span(&docs))?;
 
@@ -37,16 +44,29 @@ pub fn run(path: &Path, typed: &str, limit: usize) -> Result<(), Error> {
     }
 
     eprintln!();
-    let source = if from_table {
-        "the completions section"
+    let source = if limit == 0 {
+        "nothing read: none were asked for".to_string()
+    } else if from_table {
+        "from the completions section".to_string()
     } else {
         match index.completions() {
-            Some(c) if c.covers() => "the dictionary; the prefix has no entry, so it is cheap",
-            Some(_) => "the dictionary; the prefix has no entry",
-            None => "the dictionary; the file has no completions",
+            // An entry that is full answers only a limit it reaches, so a
+            // larger one walks the prefix's terms: the prefix is common, not
+            // missing from the table.
+            Some(c) => match c.get(normalized.as_bytes()) {
+                Some(listed) => format!(
+                    "from the dictionary; the prefix's entry lists {}, fewer than the {limit} asked for",
+                    listed.len()
+                ),
+                None if c.covers() => {
+                    "from the dictionary; the prefix has no entry, so it is cheap".to_string()
+                }
+                None => "from the dictionary; the prefix has no entry".to_string(),
+            },
+            None => "from the dictionary; the file has no completions".to_string(),
         }
     };
-    eprintln!("{} document(s), from {source}", docs.len());
+    eprintln!("{} document(s), {source}", docs.len());
     eprintln!("open:     {open_reads} read(s)");
     eprintln!(
         "query:    {} read(s) total - {before_payload} before the payload, {} payload",

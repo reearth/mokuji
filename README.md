@@ -350,8 +350,9 @@ the file is read; it is what lets a reader written by someone else answer the
 question the file was built for.
 
 Because the metadata names the source by content hash, `mokuji verify` can walk
-a whole file, check that everything it claims about itself holds, and confirm
-that it derives from the source it says it does.
+a whole file, check that everything it claims about itself holds — its digest
+against its contents, its token counts against its postings — and confirm that
+it derives from the source it says it does.
 
 ## Developing
 

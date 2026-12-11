@@ -51,7 +51,14 @@ pub fn run(path: &Path, query: &str, limit: usize, resident: bool) -> Result<(),
     // implied postings spends no read on them at all, and a breakdown that
     // asserted one would be reporting the code's expectations instead of what
     // the file cost.
-    let matches = block_on(index.prefix(prefix, limit))?;
+    //
+    // A limit of 0 asks for nothing, so nothing is read for it here rather
+    // than leaving what 0 means to the library.
+    let matches = if limit == 0 {
+        Vec::new()
+    } else {
+        block_on(index.prefix(prefix, limit))?
+    };
     let dictionary = reader.reads();
 
     let entries: Vec<_> = matches.iter().map(|(_, entry)| entry.clone()).collect();
@@ -59,8 +66,9 @@ pub fn run(path: &Path, query: &str, limit: usize, resident: bool) -> Result<(),
     let postings_reads = reader.reads() - dictionary;
 
     // A term may name several records — a postal code covers many addresses —
-    // so every document is a result, not just the first. Collected in document
-    // order so the payload reads share blocks.
+    // so every document is a result, not just the first. Cut to the limit in
+    // term order, so the records kept are those of the first terms, and only
+    // then sorted by document ID, so that the payload reads share blocks.
     let mut hits: Vec<(usize, u64)> = Vec::new();
     for (i, run) in postings.iter().enumerate() {
         for &doc in &run.docs {

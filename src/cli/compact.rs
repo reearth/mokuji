@@ -92,6 +92,18 @@ pub fn run(manifest_path: &Path, output: &Path) -> Result<(), Error> {
                 .extend(live.iter().map(|&d| from.values[d as usize]));
         }
     }
+    // Whether the documents, as numbered here, are still in the order the
+    // base records that it numbered them by (below).
+    let still_ordered = |name: &str| {
+        columns
+            .iter()
+            .find(|c| c.name == name)
+            .is_some_and(|c| c.values.windows(2).all(|w| w[0] >= w[1]))
+    };
+    let keeps_order_by = match base_meta.generator.params.get("order_by") {
+        Some(Value::Text(name)) => still_ordered(name),
+        _ => true,
+    };
     for column in columns {
         builder.add_column(column)?;
     }
@@ -110,7 +122,7 @@ pub fn run(manifest_path: &Path, output: &Path) -> Result<(), Error> {
     }
 
     // The inputs are the manifest and the segments it names, so those are
-    // what the provenance records. The build parameters are the base's.
+    // what the provenance records.
     let mut sources = vec![Source {
         content_hash: ContentHash::sha2_256(&crate::cli::build::hash_file(manifest_path)?),
         uri: Some(manifest_path.display().to_string()),
@@ -123,10 +135,18 @@ pub fn run(manifest_path: &Path, output: &Path) -> Result<(), Error> {
             ..Source::default()
         });
     }
+    // The build parameters are the base's: all but `order_by`, when it is no
+    // longer true. Documents are numbered
+    // segment by segment, so a later segment's highest-ranked document comes
+    // after every document of the earlier ones: the file is in the order of
+    // each segment, not of the column across them, and recording the column
+    // would claim an order the file does not have. Kept when the merged
+    // column happens still to descend, as it does for one segment.
     let mut params: Vec<(String, Value)> = match &base_meta.generator.params {
         Value::Map(entries) => entries
             .iter()
             .filter_map(|(k, v)| k.as_text().map(|k| (k.to_string(), v.clone())))
+            .filter(|(k, _)| keeps_order_by || k != "order_by")
             .collect(),
         _ => Vec::new(),
     };

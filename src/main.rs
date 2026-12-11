@@ -73,7 +73,8 @@ usage:
                                        from OpenStreetMap
         --attribution <text>           what to show alongside its results
 
-    mokuji dump <file>                  write the index back out as a corpus
+    mokuji dump <file>                  write the index back out as a corpus;
+                                       exactly, for a key tokenizer
     mokuji info <file>                  print the header and section table
     mokuji search <file> <term>... [-n <limit>] [--boost <column>]
                                    [--length-norm <0..1>] [--phrase]
@@ -355,6 +356,11 @@ fn build_command(input: &str, output: &str, flags: &[&str]) -> Result<(), Error>
                 let id = id.strip_prefix("0x").unwrap_or(id);
                 let id = u16::from_str_radix(id, 16)
                     .map_err(|_| Error::Usage(format!("'{id}' is not a hexadecimal section id")))?;
+                // A file holds one section per id, so a second would replace
+                // the first without a word.
+                if sections.iter().any(|&(taken, _)| taken == id) {
+                    return Err(Error::Usage(format!("--section {id:#06x} is given twice")));
+                }
                 sections.push((id, path.to_string()));
             }
             "--profile" => {
@@ -448,6 +454,15 @@ fn build_command(input: &str, output: &str, flags: &[&str]) -> Result<(), Error>
     }
     if profile_id.is_none() && !profile_params.is_empty() {
         return Err(Error::Usage("--profile-param needs a --profile".into()));
+    }
+    // A key is one term for the whole line, so it has no position within the
+    // line for a phrase to use; asked for anyway, the build would record none
+    // and fail for want of terms, which reads as a fault in the corpus.
+    if options.positions && tokenizer.is_key() {
+        return Err(Error::Usage(format!(
+            "--positions has nothing to record with the '{}' tokenizer, which makes one key of each line",
+            tokenizer.id()
+        )));
     }
     // The parameters are written as given, not checked against the registry:
     // the command does not know every profile, and a reader treats one it
