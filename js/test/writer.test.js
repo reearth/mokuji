@@ -244,6 +244,14 @@ test("an application's section reads back as written, raw or deflated", async ()
   assert.equal(index.stats.requests, empty);
   await assert.rejects(index.applicationSection(SECTION_PAYLOAD), /not an application's/);
   await assert.rejects(index.applicationSection(0x10000), /not an application's/);
+  // From a source that hands back Node Buffers, still a copy of its own at
+  // offset 0, which a caller may view as wider numbers.
+  const whole = Buffer.from(file);
+  const fromBuffers = await MokujiIndex.open({ size: whole.length, read: (at, n) => whole.subarray(at, at + n) });
+  const own = await fromBuffers.applicationSection(0x8001);
+  assert.deepEqual(new Uint8Array(own), data);
+  assert.equal(own.byteOffset, 0);
+  assert.equal(own.buffer.byteLength, data.length);
 
   // The same section deflated, as a writer may store it (SPEC.md §5.6): the
   // writer places it last, so it can be replaced in place.

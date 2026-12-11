@@ -1613,8 +1613,9 @@ export class MokujiIndex {
     if (section.codec !== CODEC_RAW && section.codec !== CODEC_DEFLATE) await this.unit(new Uint8Array(0), section.codec);
     if (section.length === 0) return new Uint8Array(0);
     // A copy, so that a caller may view it as wider numbers from offset 0,
-    // and keep it apart from the source's own buffer.
-    return (await this.unit(await this.read(section.offset, section.length), section.codec)).slice();
+    // and keep it apart from the source's own buffer. Not `.slice()`: on a
+    // Node Buffer, which a source may return, that is a view.
+    return new Uint8Array(await this.unit(await this.read(section.offset, section.length), section.codec));
   }
 
   /** @internal Payload for documents, as `as` asks. */
