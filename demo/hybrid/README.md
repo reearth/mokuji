@@ -77,7 +77,7 @@ and served by range, with their lengths known, as a server answers.
 | | Opening | A question, median | A question, most |
 |---|---|---|---|
 | model | 4 reads, 409 KB | 28 reads, 7 KB | 40 reads, 11 KB |
-| ivf | 4 reads, 1,342 KB | 16 reads, 140 KB | 16 reads, 178 KB |
+| ivf | 2 reads, 1,342 KB | 16 reads, 140 KB | 16 reads, 178 KB |
 | BM25 | 2 reads, 189 KB | 155 reads, 609 KB | 204 reads, 1,251 KB |
 
 The vector side is cheap once open: a read for each cluster probed, by
@@ -87,9 +87,5 @@ median, is some 50 bigrams, any of which may match, and each common one is
 a long run of postings. `--probe 16` reads only the 16 rarest, 261 KB,
 and costs BM25 0.058 (to 0.374) but hybrid only 0.015 (to 0.437): the
 vectors find much of what the dropped bigrams would have.
-
-The application section is read by the demo from the section table
-itself (SPEC.md §5.1, §5.2), as `demo/vector`'s `search.py` does through
-`mokuji info`: the readers have no call for one.
 
 [jqara]: https://huggingface.co/datasets/hotchpotch/JQaRA

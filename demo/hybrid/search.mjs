@@ -58,27 +58,6 @@ function counted(bytes) {
   };
 }
 
-/** Where an application section is, from the section table (SPEC.md §5.1,
- * §5.2), and its bytes: the reader has no call for one, so this reads the
- * table itself, as `demo/vector`'s search.py does through `mokuji info`. */
-async function applicationSection(source, id) {
-  const header = await source.read(0, 64);
-  const h = new DataView(header.buffer, header.byteOffset, 64);
-  const count = h.getUint32(12, true);
-  const at = Number(h.getBigUint64(32, true));
-  const table = await source.read(at, count * 24);
-  const t = new DataView(table.buffer, table.byteOffset, count * 24);
-  for (let i = 0; i < count; i++) {
-    if (t.getUint16(i * 24, true) !== id) continue;
-    if (t.getUint8(i * 24 + 2) !== 0) throw new Error(`section ${id.toString(16)} is compressed`);
-    const offset = Number(t.getBigUint64(i * 24 + 8, true));
-    const length = Number(t.getBigUint64(i * 24 + 16, true));
-    // A copy, at offset 0, to view as floats: a Node Buffer's slice is not.
-    return new Uint8Array(await source.read(offset, length));
-  }
-  throw new Error(`no section ${id.toString(16)}`);
-}
-
 /** The ivf-pq file opened: its quantizer, from the application section. */
 async function openIvf(source) {
   const index = await MokujiIndex.open(source);
@@ -87,7 +66,9 @@ async function openIvf(source) {
   const clusters = Number(a.clusters);
   const m = Number(a["code-bytes"]);
   const dims = Number(a.dims);
-  const blob = await applicationSection(source, Number(a.section));
+  // A copy of its own, at offset 0, so it can be viewed as floats.
+  const blob = await index.applicationSection(Number(a.section));
+  if (!blob) throw new Error(`no section ${a.section}`);
   const f32 = new Float32Array(blob.buffer, 0, clusters * dims + m * 256 * (dims / m));
   const sizes = new Int32Array(blob.buffer, f32.byteLength, clusters);
   const first = new Int32Array(clusters);
