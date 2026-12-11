@@ -37,23 +37,31 @@ fn scale(field: &str, decimals: u8) -> Result<i64, Error> {
         return Err(bad());
     }
 
+    // Checked throughout: a whole part near the top of i128 would otherwise
+    // wrap in a release build when scaled, and come back as a small number
+    // that fits in 64 bits and is stored as if it were the one given.
+    let too_large = || Error::Corpus(format!("'{field}' does not fit in 64 bits"));
     let width = usize::from(decimals);
     let mut value: i128 = if whole.is_empty() {
         0
     } else {
-        whole.parse::<i128>().map_err(|_| bad())?
+        whole.parse::<i128>().map_err(|_| too_large())?
     };
     for i in 0..width {
-        value = value * 10 + i128::from(fraction.as_bytes().get(i).map_or(0, |b| b - b'0'));
+        let digit = i128::from(fraction.as_bytes().get(i).map_or(0, |b| b - b'0'));
+        value = value
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(digit))
+            .ok_or_else(too_large)?;
     }
     // Half up on the first digit dropped, so that scaling down is rounding
     // rather than truncation.
     if fraction.as_bytes().get(width).is_some_and(|&b| b >= b'5') {
-        value += 1;
+        value = value.checked_add(1).ok_or_else(too_large)?;
     }
 
     let value = if negative { -value } else { value };
-    i64::try_from(value).map_err(|_| Error::Corpus(format!("'{field}' does not fit in 64 bits")))
+    i64::try_from(value).map_err(|_| too_large())
 }
 
 /// Renders a payload as text.
@@ -122,6 +130,19 @@ mod tests {
         assert!(parse_values("north", 6).is_err());
         assert!(parse_values("1.2.3", 6).is_err());
         assert!(parse_values("", 6).is_err());
+    }
+
+    #[test]
+    fn refuses_a_number_too_large_rather_than_wrapping() {
+        // Scaled by ten, this is 2^128 + 4, which wraps i128 to 4: stored at
+        // one decimal, it would have read back as 0.4.
+        let near_the_top = "34028236692093846346337460743176821146";
+        assert!(parse_values(near_the_top, 1).is_err());
+        assert!(parse_values(&format!("-{near_the_top}"), 1).is_err());
+        // Too many digits for i128 at all is the same refusal.
+        assert!(parse_values(&"9".repeat(60), 0).is_err());
+        assert_eq!(parse_values("9223372036854775807", 0).unwrap(), [i64::MAX]);
+        assert!(parse_values("9223372036854775808", 0).is_err());
     }
 
     #[test]

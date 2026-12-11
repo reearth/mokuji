@@ -891,7 +891,25 @@ fn verify_rejects_completions_that_break_their_promises() {
         .find(|s| s.id == SectionId::COMPLETIONS)
         .expect("a completions section")
         .offset as usize;
+    // Each broken promise is stamped with the digest of what it now holds, so
+    // that it is the promise verify refuses and not the digest (SPEC.md §5.9).
     let check = |bytes: &[u8], name: &str| {
+        use sha2::{Digest, Sha256};
+        let mut bytes = bytes.to_vec();
+        let mut digest = Sha256::new();
+        digest.update(&bytes[8..32]);
+        let mut stated = 0;
+        for s in sections(&bytes) {
+            if s.id == SectionId::DIGEST {
+                stated = s.offset as usize + 1;
+                continue;
+            }
+            digest.update(s.id.0.to_le_bytes());
+            digest.update([s.codec.byte()]);
+            digest.update(s.length.to_le_bytes());
+            digest.update(&bytes[s.offset as usize..(s.offset + s.length) as usize]);
+        }
+        bytes[stated..stated + 32].copy_from_slice(&digest.finalize());
         let path = dir.path().join(name);
         std::fs::write(&path, bytes).unwrap();
         mokuji(&["verify", path.to_str().unwrap()])
@@ -990,4 +1008,289 @@ fn search_refuses_a_boost_in_a_file_without_document_lengths() {
         stderr.contains("--boost needs a file with document lengths"),
         "{stderr}"
     );
+}
+
+fn ok(output: Output) -> Output {
+    assert!(
+        output.status.success(),
+        "{}{}",
+        stdout(&output),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn verify_rejects_a_file_its_digest_does_not_describe() {
+    // A byte of an application section: nothing decodes it, so only the
+    // digest can tell this file from the one that was written.
+    let dir = tempfile::tempdir().unwrap();
+    let corpus = dir.path().join("corpus.tsv");
+    let index = dir.path().join("index.mokuji");
+    let blob = dir.path().join("blob.bin");
+    std::fs::write(&corpus, CORPUS).unwrap();
+    std::fs::write(&blob, b"carried along").unwrap();
+    let i = index.to_str().unwrap();
+    ok(mokuji(&[
+        "build",
+        corpus.to_str().unwrap(),
+        i,
+        "--section",
+        &format!("0x8000={}", blob.to_str().unwrap()),
+    ]));
+    assert!(stdout(&ok(mokuji(&["verify", i]))).contains("which the file hashes to"));
+
+    let mut bytes = std::fs::read(&index).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    std::fs::write(&index, &bytes).unwrap();
+    let output = mokuji(&["verify", i]);
+    assert!(!output.status.success(), "{}", stdout(&output));
+    assert!(stderr(&output).contains("hash to"), "{}", stderr(&output));
+}
+
+#[test]
+fn build_refuses_positions_with_a_key_tokenizer() {
+    let dir = tempfile::tempdir().unwrap();
+    let corpus = dir.path().join("corpus.tsv");
+    std::fs::write(&corpus, "東京都千代田区\tA\n").unwrap();
+    for tokenizer in ["identity", "ja-address"] {
+        let output = mokuji(&[
+            "build",
+            corpus.to_str().unwrap(),
+            dir.path().join("out.mokuji").to_str().unwrap(),
+            "--tokenizer",
+            tokenizer,
+            "--positions",
+        ]);
+        assert!(!output.status.success());
+        assert!(
+            stderr(&output).contains("--positions"),
+            "{}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn build_refuses_one_section_given_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let corpus = dir.path().join("corpus.tsv");
+    let blob = dir.path().join("blob.bin");
+    std::fs::write(&corpus, CORPUS).unwrap();
+    std::fs::write(&blob, b"x").unwrap();
+    let section = format!("0x8000={}", blob.to_str().unwrap());
+    let output = mokuji(&[
+        "build",
+        corpus.to_str().unwrap(),
+        dir.path().join("out.mokuji").to_str().unwrap(),
+        "--section",
+        &section,
+        "--section",
+        &section,
+    ]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("given twice"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn build_reports_the_lines_it_found_no_key_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let corpus = dir.path().join("corpus.tsv");
+    std::fs::write(&corpus, "a\tA\n\tB\na\tC\n").unwrap();
+    let output = ok(mokuji(&[
+        "build",
+        corpus.to_str().unwrap(),
+        dir.path().join("out.mokuji").to_str().unwrap(),
+        "--tokenizer",
+        "identity",
+    ]));
+    let said = stdout(&output);
+    assert!(
+        said.contains("1 lines dropped: their key was already taken"),
+        "{said}"
+    );
+    assert!(
+        said.contains("1 lines dropped: identity normalization left no key"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_dump_of_a_key_index_builds_the_same_index_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let corpus = dir.path().join("corpus.tsv");
+    let first = dir.path().join("first.mokuji");
+    let dump = dir.path().join("dump.tsv");
+    let second = dir.path().join("second.mokuji");
+    std::fs::write(&corpus, "b\tQ\t-0.25\t7\na\tP\t1.5\t9\n").unwrap();
+    let build = |input: &Path, output: &Path| {
+        ok(mokuji(&[
+            "build",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            "--tokenizer",
+            "identity",
+            "--attribute",
+            "score:2",
+            "--attribute",
+            "n",
+        ]))
+    };
+    build(&corpus, &first);
+    let dumped = ok(mokuji(&["dump", first.to_str().unwrap()]));
+    assert_eq!(stdout(&dumped), "a\tP\t1.50\t9\nb\tQ\t-0.25\t7\n");
+    let said = stderr(&dumped);
+    assert!(!said.contains("warning"), "{said}");
+    assert!(
+        said.contains("--attribute score:2 --attribute n:0"),
+        "{said}"
+    );
+
+    std::fs::write(&dump, &dumped.stdout).unwrap();
+    build(&dump, &second);
+    let index = |path: &Path| {
+        let bytes = std::fs::read(path).unwrap();
+        let index = mokuji::read::block_on::block_on(mokuji::read::Index::open(
+            mokuji::read::SliceReader::new(bytes),
+        ))
+        .unwrap();
+        (*index.header(), index.columns().to_vec())
+    };
+    // Not byte for byte: the second records the dump as its source.
+    assert_eq!(index(&first), index(&second));
+    let again = ok(mokuji(&["dump", second.to_str().unwrap()]));
+    assert_eq!(again.stdout, dumped.stdout);
+}
+
+#[test]
+fn a_dump_of_a_splitting_index_says_what_it_leaves_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, index) = build_into(dir.path());
+    let dumped = ok(mokuji(&["dump", index.to_str().unwrap()]));
+    // chiyoda, chuo, osaka, shibuya, tokyo: the first documents of the five
+    // terms are 0, 1, 3, 2 and 0, which leaves none out.
+    assert_eq!(stdout(&dumped).lines().count(), 5);
+    let said = stderr(&dumped);
+    assert!(said.contains("only for a key tokenizer"), "{said}");
+    assert!(said.contains("0 of 4 documents are not written"), "{said}");
+
+    // `a` and `b` are both first in document 0, so document 1 is not written.
+    let corpus = dir.path().join("shared.tsv");
+    let shared = dir.path().join("shared.mokuji");
+    std::fs::write(&corpus, "a b\t1.5\na\t2\n").unwrap();
+    ok(mokuji(&[
+        "build",
+        corpus.to_str().unwrap(),
+        shared.to_str().unwrap(),
+        "--payload",
+        "ints:1",
+    ]));
+    let dumped = ok(mokuji(&["dump", shared.to_str().unwrap()]));
+    assert_eq!(stdout(&dumped), "a\t1.5\nb\t1.5\n");
+    let said = stderr(&dumped);
+    assert!(said.contains("1 of 2 documents are not written"), "{said}");
+    assert!(said.contains("--payload ints:1"), "{said}");
+}
+
+#[test]
+fn a_limit_of_zero_shows_and_reads_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, index) = build_into(dir.path());
+    let i = index.to_str().unwrap();
+    let prefix = ok(mokuji(&["prefix", i, "tok", "-n", "0"]));
+    assert_eq!(stdout(&prefix), "");
+    assert!(
+        stderr(&prefix).contains("query:    0 read(s)"),
+        "{}",
+        stderr(&prefix)
+    );
+
+    let names = names_index(dir.path(), "3,0,2");
+    let complete = ok(mokuji(&[
+        "complete",
+        names.to_str().unwrap(),
+        "b",
+        "-n",
+        "0",
+    ]));
+    assert_eq!(stdout(&complete), "");
+    assert!(
+        stderr(&complete).contains("query:    0 read(s)"),
+        "{}",
+        stderr(&complete)
+    );
+}
+
+#[test]
+fn complete_says_a_full_entry_did_not_reach_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    // `bl` has an entry of two names and four documents begin with it.
+    let index = names_index(dir.path(), "3,0,2");
+    let output = ok(mokuji(&[
+        "complete",
+        index.to_str().unwrap(),
+        "bl",
+        "-n",
+        "10",
+    ]));
+    let said = stderr(&output);
+    assert!(
+        said.contains("the prefix's entry lists 2, fewer than the 10"),
+        "{said}"
+    );
+    assert!(!said.contains("no entry"), "{said}");
+}
+
+#[test]
+fn compaction_drops_an_order_the_merged_file_does_not_have() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = |name: &str, corpus: &str| {
+        let tsv = dir.path().join(format!("{name}.tsv"));
+        let file = dir.path().join(format!("{name}.mokuji"));
+        std::fs::write(&tsv, corpus).unwrap();
+        ok(mokuji(&[
+            "build",
+            tsv.to_str().unwrap(),
+            file.to_str().unwrap(),
+            "--attribute",
+            "pop",
+            "--order-by",
+            "pop",
+        ]));
+        file
+    };
+    let order_by = |path: &Path| {
+        let bytes = std::fs::read(path).unwrap();
+        let index = mokuji::read::block_on::block_on(mokuji::read::Index::open(
+            mokuji::read::SliceReader::new(bytes),
+        ))
+        .unwrap();
+        let meta = mokuji::meta::Meta::parse(index.meta()).unwrap();
+        meta.generator.params.get("order_by").cloned()
+    };
+    let base = build("base", "tokyo\tA\t10\nosaka\tB\t900\n");
+    let manifest = dir.path().join("collection.json");
+    let m = manifest.to_str().unwrap();
+    ok(mokuji(&["manifest", "new", m, base.to_str().unwrap()]));
+
+    // One segment keeps its order, so the record is still true.
+    let one = dir.path().join("one.mokuji");
+    ok(mokuji(&["compact", m, one.to_str().unwrap()]));
+    assert!(order_by(&one).is_some());
+
+    // A later segment's 500 comes after the base's 10.
+    let delta = build("delta", "kyoto\tC\t500\n");
+    ok(mokuji(&["manifest", "add", m, delta.to_str().unwrap()]));
+    let two = dir.path().join("two.mokuji");
+    ok(mokuji(&["compact", m, two.to_str().unwrap()]));
+    assert_eq!(order_by(&two), None);
 }

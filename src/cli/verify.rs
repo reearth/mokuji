@@ -2,13 +2,14 @@
 //!
 //! A query touches a handful of blocks and trusts the rest. Publishing a file
 //! is a claim about all of it, so this reads every block, decodes every
-//! postings run, and fetches every payload. It is the one operation in the tool
-//! that is deliberately not bounded.
+//! postings run, and fetches every payload, and hashes what it read against the
+//! digest the file states. It is the one operation in the tool that is
+//! deliberately not bounded.
 
 use std::path::Path;
 
 use crate::codec::{bitpack, varint};
-use crate::format::{Flags, SectionId, HEADER_LEN, SECTION_ENTRY_LEN, SPEC_MINOR};
+use crate::format::{Flags, SectionId, DIGEST_HEADER, HEADER_LEN, SECTION_ENTRY_LEN, SPEC_MINOR};
 use crate::meta::{ContentHash, Meta};
 use crate::read::{block_on::block_on, term, CountingReader, Index, RangeReader, SliceReader};
 use sha2::{Digest, Sha256};
@@ -39,11 +40,8 @@ pub fn run(path: &Path, source: Option<&Path>) -> Result<(), Error> {
         stats.tokens,
         index.header().sum_doclen
     );
-    if stats.tokens != index.header().sum_doclen {
-        // Not an error. The header's total is the document length used for
-        // scoring, which may legitimately count tokens the tokenizer chose not
-        // to index. Worth reporting, not worth rejecting.
-        println!("                (these differ; the tokenizer may drop terms it does not index)");
+    for note in check_lengths(&index, &stats)? {
+        println!("                ({note})");
     }
     if let Some(completions) = index.completions() {
         let checked = block_on(check_completions(&index, &stats.first_bytes))?;
@@ -57,6 +55,10 @@ pub fn run(path: &Path, source: Option<&Path>) -> Result<(), Error> {
         println!("                {checked} prefixes checked for coverage");
     }
     println!("bytes read      {}", reader.stats().bytes);
+    // After the structure, so that a damaged file is refused for what is
+    // wrong with it where the walk can say, and after the count above, so
+    // that it measures the walk and not the hashing too.
+    block_on(check_digest(&index))?;
 
     match source {
         Some(source) => check_source(&meta, source)?,
@@ -163,6 +165,9 @@ struct Stats {
     blocks: u32,
     postings: u64,
     tokens: u64,
+    /// The occurrences walked in each document, kept only when the file
+    /// states document lengths to compare them with.
+    doc_tokens: Option<Vec<u64>>,
     /// Terms and postings bytes by first byte: the one-byte prefixes, which
     /// coverage starts from.
     first_bytes: Vec<(u64, u64)>,
@@ -175,6 +180,7 @@ impl Default for Stats {
             blocks: 0,
             postings: 0,
             tokens: 0,
+            doc_tokens: None,
             first_bytes: vec![(0, 0); 256],
         }
     }
@@ -186,6 +192,7 @@ async fn walk<R: RangeReader>(index: &Index<R>) -> Result<Stats, Error> {
     let boundaries = term_index.keys()?;
     let mut stats = Stats {
         blocks: term_index.block_count(),
+        doc_tokens: index.doc_lengths().map(|lengths| vec![0; lengths.len()]),
         ..Stats::default()
     };
 
@@ -272,6 +279,14 @@ async fn walk<R: RangeReader>(index: &Index<R>) -> Result<Stats, Error> {
             }
             stats.postings += postings.len() as u64;
             stats.tokens += postings.freqs.iter().sum::<u64>();
+            if let Some(doc_tokens) = stats.doc_tokens.as_mut() {
+                for (&doc, &freq) in postings.docs.iter().zip(&postings.freqs) {
+                    // The reader has held every ID below the document count.
+                    if let Some(slot) = doc_tokens.get_mut(doc as usize) {
+                        *slot += freq;
+                    }
+                }
+            }
             stats.terms += 1;
             expected_term_id += 1;
             previous_term = Some(term);
@@ -324,6 +339,96 @@ async fn check_reserved<R: RangeReader>(index: &Index<R>) -> Result<(), Error> {
             }
         }
     }
+    Ok(())
+}
+
+/// Checks the header's token total and each stated document length against
+/// the occurrences walked, and returns what is worth a note.
+///
+/// A stated value below the occurrences cannot be right: every occurrence the
+/// postings hold is a token of its document. One above them is allowed:
+/// `SPEC.md` §5.1 and §5.7 say only "length in tokens", and a writer may count
+/// tokens it does not index, such as stopwords, so the length a scorer
+/// normalizes by is the text's. The writers in this workspace count exactly
+/// what they index, so a file of theirs that differs is worth a note, but a
+/// file the format allows is not refused.
+///
+/// A file without frequencies stores none and each posting reads as one, so
+/// there the walk is only a floor, and a larger stated value is no news.
+fn check_lengths<R: RangeReader>(index: &Index<R>, stats: &Stats) -> Result<Vec<String>, Error> {
+    let exact = index.block_shape().freqs;
+    let mut notes = Vec::new();
+    let declared = index.header().sum_doclen;
+    if declared < stats.tokens {
+        return Err(Error::Invalid(format!(
+            "the header declares {declared} tokens where the postings hold at least {}",
+            stats.tokens
+        )));
+    }
+    if exact && declared > stats.tokens {
+        notes.push(format!(
+            "the header declares {} more tokens than are indexed; the writer counted tokens it does not index",
+            declared - stats.tokens
+        ));
+    }
+    if let (Some(stated), Some(walked)) = (index.doc_lengths(), &stats.doc_tokens) {
+        let mut longer = 0u64;
+        for (doc, (&stated, &walked)) in stated.iter().zip(walked).enumerate() {
+            if stated < walked {
+                return Err(Error::Invalid(format!(
+                    "document {doc} is stated to be {stated} tokens long where its postings hold at least {walked}"
+                )));
+            }
+            longer += u64::from(stated > walked);
+        }
+        if exact && longer > 0 {
+            notes.push(format!(
+                "{longer} document(s) are stated to be longer than their indexed tokens"
+            ));
+        }
+    }
+    Ok(notes)
+}
+
+/// Checks the digest the file states against the digest of the file as read
+/// (`SPEC.md` §5.9), which a reader holding the whole file may do and this one
+/// does: a file whose blocks still decode can still differ from the one that
+/// was written, and only this notices.
+async fn check_digest<R: RangeReader>(index: &Index<R>) -> Result<(), Error> {
+    let Some(stated) = index.digest() else {
+        println!("digest          none this reader knows; not checked");
+        return Ok(());
+    };
+    let reader = index.reader();
+    let mut hasher = Sha256::new();
+    hasher.update(
+        reader
+            .read_range(DIGEST_HEADER.start as u64, DIGEST_HEADER.len() as u32)
+            .await?,
+    );
+    for section in index.sections() {
+        if section.id == SectionId::DIGEST {
+            continue;
+        }
+        hasher.update(section.id.0.to_le_bytes());
+        hasher.update([section.codec.byte()]);
+        hasher.update(section.length.to_le_bytes());
+        // In pieces, since one read is at most 4 GiB and a section need not be.
+        let mut at = section.offset;
+        let end = section.offset.saturating_add(section.length);
+        while at < end {
+            let len = u32::try_from(end - at).unwrap_or(1 << 30);
+            hasher.update(reader.read_range(at, len).await?);
+            at += u64::from(len);
+        }
+    }
+    let computed = ContentHash::sha2_256(&hasher.finalize());
+    if computed != stated {
+        return Err(Error::Invalid(format!(
+            "the file states the digest {stated}, and its contents hash to {computed}"
+        )));
+    }
+    println!("digest          {stated}, which the file hashes to");
     Ok(())
 }
 
@@ -528,6 +633,92 @@ mod tests {
             let refused = check(&file).unwrap_err();
             assert!(refused.contains("reserved"), "byte {at}: {refused}");
         }
+    }
+
+    /// An index of "a a b" and "b", with or without frequencies, and what
+    /// walking it found.
+    fn walked(has_freqs: bool) -> (Index<SliceReader>, Stats) {
+        let mut builder = crate::write::Builder::new(crate::write::Options {
+            has_freqs,
+            doc_lengths: true,
+            ..crate::write::Options::default()
+        })
+        .unwrap();
+        builder.add_document(b"P".to_vec()).unwrap();
+        builder.add_document(b"Q".to_vec()).unwrap();
+        builder.add_posting(b"a", 0, 2).unwrap();
+        builder.add_posting(b"b", 0, 1).unwrap();
+        builder.add_posting(b"b", 1, 1).unwrap();
+        let bytes = builder.finish(b"\xa0").unwrap();
+        let index = block_on(Index::open(SliceReader::new(bytes))).unwrap();
+        let stats = block_on(walk(&index)).unwrap();
+        (index, stats)
+    }
+
+    #[test]
+    fn the_stated_lengths_are_the_occurrences_walked() {
+        let (index, stats) = walked(true);
+        assert_eq!(stats.tokens, 4);
+        assert_eq!(check_lengths(&index, &stats).unwrap(), Vec::<String>::new());
+
+        // Fewer stated than the postings hold can never be right.
+        let total = Stats {
+            tokens: 5,
+            ..walked(true).1
+        };
+        let refused = check_lengths(&index, &total).unwrap_err().to_string();
+        assert!(refused.contains("declares 4 tokens"), "{refused}");
+
+        let one = Stats {
+            doc_tokens: Some(vec![3, 2]),
+            ..walked(true).1
+        };
+        let refused = check_lengths(&index, &one).unwrap_err().to_string();
+        assert!(refused.contains("document 1"), "{refused}");
+
+        // More stated than indexed is a writer counting tokens it does not
+        // index, which the format allows: a note each, not a refusal.
+        let fewer = Stats {
+            tokens: 3,
+            doc_tokens: Some(vec![2, 1]),
+            ..walked(true).1
+        };
+        let notes = check_lengths(&index, &fewer).unwrap();
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains("1 more tokens"), "{notes:?}");
+        assert!(notes[1].contains("1 document(s)"), "{notes:?}");
+    }
+
+    #[test]
+    fn without_frequencies_the_walk_is_a_floor() {
+        // Each posting reads as one, so the walk finds 3 where 4 were written.
+        let (index, stats) = walked(false);
+        assert_eq!(stats.tokens, 3);
+        assert_eq!(check_lengths(&index, &stats).unwrap(), Vec::<String>::new());
+        let over = Stats {
+            tokens: 5,
+            ..walked(false).1
+        };
+        assert!(check_lengths(&index, &over).is_err());
+    }
+
+    #[test]
+    fn the_digest_is_the_contents_hashed() {
+        let reader = SliceReader::new(TINY.to_vec());
+        let index = block_on(Index::open(&reader)).unwrap();
+        assert!(block_on(check_digest(&index)).is_ok());
+
+        // The last byte of the stated digest, which nothing else reads.
+        let digest = index
+            .sections()
+            .iter()
+            .find(|s| s.id == SectionId::DIGEST)
+            .unwrap();
+        let mut file = TINY.to_vec();
+        file[(digest.offset + digest.length - 1) as usize] ^= 1;
+        let index = block_on(Index::open(SliceReader::new(file))).unwrap();
+        let refused = block_on(check_digest(&index)).unwrap_err().to_string();
+        assert!(refused.contains("hash to"), "{refused}");
     }
 
     #[test]

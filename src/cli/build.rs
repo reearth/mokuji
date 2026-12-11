@@ -306,6 +306,13 @@ pub fn run(
             tokenizer.id()
         );
     }
+    if corpus.empty_keys > 0 {
+        println!(
+            "{} lines dropped: {} normalization left no key in them",
+            corpus.empty_keys,
+            tokenizer.id()
+        );
+    }
     if let Some(license) = &meta.license {
         println!("licensed as {license}");
     }
