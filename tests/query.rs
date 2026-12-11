@@ -498,7 +498,7 @@ fn lookup_prefix_takes_the_reading_longest_in_characters() {
         license: None,
         attribution: None,
     };
-    let bytes = builder.finish(&meta.encode()).unwrap();
+    let bytes = builder.finish(&meta.encode().unwrap()).unwrap();
     let index = block_on(MokujiIndex::open(SliceReader::new(bytes))).unwrap();
     let hits = block_on(lookup_prefix(
         &index,
