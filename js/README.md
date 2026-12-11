@@ -607,6 +607,46 @@ already parsed: `demo/embed/build.mjs` parses a sentence-transformers model's
 dimensions of each vector, as a Matryoshka model allows, and `quantization:
 "int8"` stores each in a byte, scaled by its largest magnitude.
 
+## A value on a grid
+
+`mokuji/grid` is an engine too: it writes and reads files of the
+[`grid-tiles`](../PROFILES.md#grid-tiles) profile candidate, recorded as
+`x-grid-tiles` until it is registered: a regular grid of integers, a geoid
+model or the height of the ground say, cut into tiles that overlap by a row and a column, a tile a
+document. A point gives its tile and the tile's document ID by arithmetic,
+so a value reads that one tile and never the dictionary. It interpolates
+bilinearly, as japan-geoid-go's `GetHeight` does, to the same number. It is
+in TypeScript only, and experimental: its API, and the profile, may change
+in any release.
+
+```js
+import { GridTiles } from "mokuji/grid";
+
+const ground = await GridTiles.open("https://example.com/fuji.mokuji");
+const metres = await ground.value(138.7274, 35.3606); // NaN off the grid or where it has no value
+const stored = await ground.at(445, 413); // the integer at a grid point, or null
+```
+
+Opening reads what opening any file reads. A value, or a grid point, reads
+one tile, in one request, where the payload offsets are resident, as a
+writer leaves them for up to 8,192 tiles: about 7 KB for a point of EGM2008
+in tiles of 128 points a side, and 1.6 KB for terrain at an arcsecond in
+tiles of 32 (`demo/grid`). Where a grid's columns go round the Earth
+(`wrap-x`), any longitude is taken round to the grid's. The 64 tiles most
+recently used stay read, decoded; `clearTiles` drops them.
+
+`writeGrid` writes such a file from a grid of 32-bit integers, row by row
+from the south, with its origin, its spacing, its tile size, and how a
+stored integer becomes metres: as a power of ten (`scale`), or as
+`scaleFactor` and `addOffset`. It writes the same documents and terms as
+`demo/grid/tiles.py` from the same grid, and the same parameters where it is
+given them as tiles.py holds them: `scaleFactor` and `addOffset` as the text
+the publisher wrote, which it keeps, and `xMin` and `yMin` as the float64
+tiles.py computes. Given tiles.py's generator name and version too, a small
+file is the same byte for byte; a larger one may not be, where a section is
+compressed, since this writer's deflate is the runtime's and Python's is
+zlib at level 9.
+
 ## Install
 
 ```sh
