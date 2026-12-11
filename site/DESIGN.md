@@ -46,7 +46,9 @@ searching anyway.
   (`figures.js`): the geohash cells are computed, the bigrams cut, the lists
   sorted. The route is what demo/routing's search read, on Overture's
   roads, written to `routing.json` by its `figure.py`; rebuild it there.
-  Only the point clouds and postings are seeded noise. A figure shows
+  The split's words are the lattice MeCab builds with IPADIC (`mecab -a`),
+  which mokuji/morph reads the same. Only the point clouds, the postings
+  and the two ranked lists that fusion joins are seeded noise. A figure shows
   what a term is in that kind of search; it does not decorate.
 - **One accent.** Vermilion (`--shu`) marks what was read, the words a
   query found in a passage (faintly, `--shu-soft`), the selected tab, and

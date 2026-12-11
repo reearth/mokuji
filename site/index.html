@@ -261,12 +261,32 @@
             </a>
           </li>
           <li class="card">
+            <a href="https://github.com/reearth/mokuji/tree/main/demo/morph">
+              <div class="figure" data-figure="morph"></div>
+              <div class="card-text">
+                <h3><span lang="en">Japanese, split into words</span><span lang="ja">日本語の単語分け</span></h3>
+                <p><span lang="en">A dictionary's words are terms, so the words at each position are one prefix range. mokuji/morph splits as MeCab does, reading the dictionary in pieces.</span><span lang="ja">辞書の単語が語なので、各位置の候補は前方一致の1範囲。mokuji/morph は辞書を少しずつ読んで、MeCab と同じに分ける。</span></p>
+                <p class="card-foot"><span class="who">Search</span><span class="cost"><span lang="en">15–74 reads · 26–123 KB</span><span lang="ja">15–74 回 · 26–123 KB</span></span></p>
+              </div>
+            </a>
+          </li>
+          <li class="card">
             <a href="https://github.com/reearth/mokuji/tree/main/demo/vector">
               <div class="figure" data-figure="vector"></div>
               <div class="card-text">
                 <h3><span lang="en">Nearest-neighbour vectors</span><span lang="ja">ベクトルの近傍探索</span></h3>
                 <p><span lang="en">A cluster is a term and its vectors the postings, which is IVF, the structure vector databases run.</span><span lang="ja">クラスタが語、その中のベクトルがポスティング。ベクトル DB が使う IVF そのもの。</span></p>
                 <p class="card-foot"><span class="who">AI</span><span class="cost"><span lang="en">8 reads</span><span lang="ja">8 回</span></span></p>
+              </div>
+            </a>
+          </li>
+          <li class="card">
+            <a href="https://github.com/reearth/mokuji/tree/main/demo/hybrid">
+              <div class="figure" data-figure="hybrid"></div>
+              <div class="card-text">
+                <h3><span lang="en">By meaning and by words</span><span lang="ja">意味と言葉で探す</span></h3>
+                <p><span lang="en">mokuji/embed turns the question into a vector in the page, reading only its pieces of the model. Fused with BM25, it finds more than either.</span><span lang="ja">mokuji/embed がページの中で質問をベクトルにする。読むのはモデルのうち、その質問の分だけ。BM25 と合わせると、どちらよりもよく見つかる。</span></p>
+                <p class="card-foot"><span class="who">AI</span><span class="cost"><span lang="en">nDCG@10 0.452, against 0.432 and 0.388</span><span lang="ja">nDCG@10 0.452（単独 0.432 / 0.388）</span></span></p>
               </div>
             </a>
           </li>
@@ -287,6 +307,16 @@
                 <h3><span lang="en">Routing on roads</span><span lang="ja">道路の経路探索</span></h3>
                 <p><span lang="en">A geohash cell is a term, its roads the payload, and an edge names the next cell to read. Contraction hierarchies, in a second file, take the quickest route in a few rounds.</span><span lang="ja">語はジオハッシュのセル、その道路がペイロード。辺が次に読むセルを指す。縮約階層を別のファイルに持てば、最速の経路が数往復で見つかる。</span></p>
                 <p class="card-foot"><span class="who">GIS</span><span class="cost"><span lang="en">6–7 rounds · 384–520 KB</span><span lang="ja">6–7 往復 · 384–520 KB</span></span></p>
+              </div>
+            </a>
+          </li>
+          <li class="card">
+            <a href="https://github.com/reearth/mokuji/tree/main/demo/grid">
+              <div class="figure" data-figure="grid"></div>
+              <div class="card-text">
+                <h3><span lang="en">A value on a grid</span><span lang="ja">格子の上の値</span></h3>
+                <p><span lang="en">A tile is a document, and its ID is computed from the point, so no dictionary is read. mokuji/grid reads geoid heights and terrain this way.</span><span lang="ja">タイルが1件の文書で、その番号は点から計算できる。辞書は読まない。mokuji/grid はジオイド高も地形もこうして読む。</span></p>
+                <p class="card-foot"><span class="who">GIS</span><span class="cost"><span lang="en">1 read · 1.6–6.6 KB</span><span lang="ja">1 回 · 1.6–6.6 KB</span></span></p>
               </div>
             </a>
           </li>

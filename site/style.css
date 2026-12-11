@@ -974,33 +974,9 @@ html[data-lang="ja"] .card h3 {
   .cards {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  /* Nine cards in two columns leave the last alone: it takes the row, with
-     its figure beside its text. */
-  .card-yours {
-    grid-column: 1 / -1;
-  }
-  .card-yours a {
-    flex-direction: row;
-  }
-  .card-yours .figure {
-    flex: 0 0 50%;
-    padding-bottom: 14px;
-  }
-  .card-yours .card-text {
-    padding-top: 20px;
-  }
+  /* Twelve cards fill two columns as they fill three. */
 }
 @media (max-width: 560px) {
-  .card-yours a {
-    flex-direction: column;
-  }
-  .card-yours .figure {
-    flex: none;
-    padding-bottom: 0;
-  }
-  .card-yours .card-text {
-    padding-top: 10px;
-  }
   .cards {
     /* minmax(0, …), as above: a bare 1fr lets the track grow to a figure's
        min-content width, which Safari takes from the SVG and not the page. */

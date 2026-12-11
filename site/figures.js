@@ -2,7 +2,8 @@
 // kind. Each is drawn from the mechanism it shows, not from a picture of it:
 // the geohash cells are computed for the point, the bigrams cut from the
 // strings, the sorted lists sorted. The route is what demo/routing's search
-// read, on real roads. The point clouds are seeded noise.
+// read, on real roads; the words of the split are IPADIC's. The point clouds
+// and the two ranked lists are seeded noise.
 
 const W = 320;
 const H = 200;
@@ -322,6 +323,155 @@ async function routing() {
   );
 }
 
+// --- a dictionary's words are terms; a split is the cheapest path ----------
+
+/** The lattice MeCab builds over 東京都に住む with IPADIC, which mokuji/morph
+ *  reads from a Mokuji file and splits the same: every word the dictionary
+ *  has at each position (`mecab -a`), and the path of least cost. Each
+ *  position's words are a prefix lookup, so one range of terms. */
+function morph() {
+  const text = Array.from("東京都に住む");
+  const words = [
+    ["東", 0, 1],
+    ["東京", 0, 2],
+    ["京", 1, 2],
+    ["京都", 1, 3],
+    ["都", 2, 3],
+    ["に", 3, 4],
+    ["住", 4, 5],
+    ["住む", 4, 6],
+    ["む", 5, 6],
+  ];
+  const best = new Set(["東京", "都", "に", "住む"]);
+  const cw = 44;
+  const x0 = (W - text.length * cw) / 2;
+  // Each word on the first row it does not overlap.
+  const rows = [];
+  const placed = words.map(([w, s, e]) => {
+    let r = best.has(w) ? 0 : 1;
+    while ((rows[r] ??= []).some(([a, b]) => s < b && a < e)) r++;
+    rows[r].push([s, e]);
+    return [w, s, e, r];
+  });
+  const y = (r) => 66 + r * 32;
+  return svg(
+    text.map((c, i) => `<text class="tx-ja dim" x="${x0 + i * cw + cw / 2}" y="34" text-anchor="middle">${esc(c)}</text>`).join("") +
+      `<line class="rule" x1="${x0}" x2="${x0 + text.length * cw}" y1="44" y2="44"/>` +
+      placed
+        .map(([w, s, e, r]) => {
+          const on = best.has(w);
+          const x = x0 + s * cw + 3;
+          const width = (e - s) * cw - 6;
+          return (
+            `<rect class="${on ? "hi" : "chip"}" x="${x}" y="${y(r)}" width="${width}" height="22" rx="3"/>` +
+            `<text class="tx-ja ${on ? "on" : "dim"}" x="${x + width / 2}" y="${y(r) + 15}" text-anchor="middle">${esc(w)}</text>`
+          );
+        })
+        .join("") +
+      `<text class="tx-m dim" x="${x0}" y="186">${words.length} words, ${text.length} lookups</text>`,
+  );
+}
+
+// --- two lists, one ranking -----------------------------------------------------
+
+/** Reciprocal rank fusion, as demo/hybrid ranks: each passage scores
+ *  1/(60 + rank) in each list it is in. The lists are seeded noise; the
+ *  fusion is computed. */
+function hybrid() {
+  const r = rng(5);
+  const pool = Array.from({ length: 14 }, (_, i) => i);
+  const pick = () => {
+    const p = [...pool];
+    for (let i = p.length - 1; i > 0; i--) {
+      const j = Math.floor(r() * (i + 1));
+      [p[i], p[j]] = [p[j], p[i]];
+    }
+    return p.slice(0, 6);
+  };
+  const vec = pick();
+  const words = pick();
+  const score = new Map();
+  for (const list of [vec, words]) list.forEach((d, k) => score.set(d, (score.get(d) ?? 0) + 1 / (60 + k + 1)));
+  const fused = [...score].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([d]) => d);
+  const both = new Set(vec.filter((d) => words.includes(d)));
+  const xs = [40, 280, 160]; // vector, BM25, and the fusion between them
+  const yAt = (k) => 50 + k * 22;
+  // The fused list is what the query gets; a passage in both lists is what
+  // fusion lifts, so its links are drawn in the accent.
+  const chip = (d, x, k, on) =>
+    `<rect class="${on ? "hi" : "chip"}" x="${x - 14}" y="${yAt(k) - 8}" width="28" height="16" rx="3"/>` +
+    `<text class="tx-m ${on ? "on" : "dim"}" x="${x}" y="${yAt(k) + 3.5}" text-anchor="middle">${d + 1}</text>`;
+  const links = (list, x) =>
+    list
+      .map((d, k) => {
+        const to = fused.indexOf(d);
+        if (to < 0) return "";
+        const [a, b] = x < xs[2] ? [x + 15, xs[2] - 15] : [x - 15, xs[2] + 15];
+        return `<line class="${both.has(d) ? "hi-s thin" : "rule"}" x1="${a}" y1="${yAt(k)}" x2="${b}" y2="${yAt(to)}"/>`;
+      })
+      .join("");
+  return svg(
+    `<text class="tx-m dim" x="${xs[0]}" y="26" text-anchor="middle">vector</text>` +
+      `<text class="tx-m dim" x="${xs[1]}" y="26" text-anchor="middle">BM25</text>` +
+      `<text class="tx-m hi-t" x="${xs[2]}" y="26" text-anchor="middle">hybrid</text>` +
+      links(vec, xs[0]) +
+      links(words, xs[1]) +
+      vec.map((d, k) => chip(d, xs[0], k, false)).join("") +
+      words.map((d, k) => chip(d, xs[1], k, false)).join("") +
+      fused.map((d, k) => chip(d, xs[2], k, true)).join("") +
+      `<text class="tx-m dim" x="${xs[2]}" y="${yAt(6) + 14}" text-anchor="middle">1/(60+rank)</text>`,
+  );
+}
+
+// --- a tile is a document, found without the dictionary ----------------------
+
+/** demo/grid's layout: tiles of T points a side, overlapping by one, each a
+ *  document whose ID is r × across + c, computed from the point. The read
+ *  is that tile's payload; the four points around the point are in it. */
+function grid() {
+  const cols = 6;
+  const rows = 4;
+  const T = 4; // points a side of a tile, drawn small
+  const step = 9;
+  const tw = T * step;
+  const ox = 22;
+  const oy = 22;
+  const p = [ox + 4.4 * tw, oy + 1.55 * tw]; // the point asked
+  const c = Math.floor((p[0] - ox) / tw);
+  const rFromTop = Math.floor((p[1] - oy) / tw);
+  const r = rows - 1 - rFromTop; // rows count from the south
+  const doc = r * cols + c;
+  const pts = [];
+  for (let i = 0; i <= cols * T; i++)
+    for (let j = 0; j <= rows * T; j++) pts.push(`<circle class="dot" cx="${ox + i * step}" cy="${oy + j * step}" r="0.9"/>`);
+  const lines = [];
+  for (let i = 0; i <= cols; i++) lines.push(`M${ox + i * tw} ${oy}v${rows * tw}`);
+  for (let j = 0; j <= rows; j++) lines.push(`M${ox} ${oy + j * tw}h${cols * tw}`);
+  const tx = ox + c * tw;
+  const ty = oy + rFromTop * tw;
+  const gx = Math.floor((p[0] - ox) / step);
+  const gy = Math.floor((p[1] - oy) / step);
+  const four = [
+    [gx, gy],
+    [gx + 1, gy],
+    [gx, gy + 1],
+    [gx + 1, gy + 1],
+  ];
+  const lx = ox + cols * tw + 14;
+  return svg(
+    // The tile: T + 1 points a side, its edges shared with its neighbours.
+    `<rect class="hi-band" x="${tx - 3}" y="${ty - 3}" width="${tw + 6}" height="${tw + 6}" rx="2"/>` +
+      pts.join("") +
+      `<path class="grid" d="${lines.join("")}"/>` +
+      four.map(([i, j]) => `<circle class="hi" cx="${ox + i * step}" cy="${oy + j * step}" r="2"/>`).join("") +
+      `<circle class="pt ring" cx="${p[0]}" cy="${p[1]}" r="4"/><circle class="pt" cx="${p[0]}" cy="${p[1]}" r="1.6"/>` +
+      `<text class="tx-m hi-t" x="${lx}" y="${oy + 50}">r${r}c${c}</text>` +
+      `<text class="tx-m dim" x="${lx}" y="${oy + 64}">= ${r}×${cols}+${c}</text>` +
+      `<text class="tx-m dim" x="${lx}" y="${oy + 78}">= doc ${doc}</text>` +
+      `<text class="tx-m dim" x="${ox}" y="${oy + rows * tw + 26}">1 read, no lookup</text>`,
+  );
+}
+
 // --- your own --------------------------------------------------------------
 
 function yours() {
@@ -343,7 +493,7 @@ function yours() {
   );
 }
 
-const FIGURES = { address, postal, fuzzy, reverse, bm25, vector, stac, routing, yours };
+const FIGURES = { address, postal, fuzzy, reverse, bm25, morph, vector, hybrid, stac, routing, grid, yours };
 
 for (const el of document.querySelectorAll("[data-figure]")) {
   // A figure drawn from a file comes when the file does.
