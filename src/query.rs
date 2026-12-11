@@ -44,6 +44,9 @@ pub struct PrefixHit {
 /// each reading given, which the bound in SPEC.md §4, counting terms, does
 /// not count. `normalized` and `readings` are already
 /// normalized, as the file's tokenizer does ([`MokujiIndex::normalize`]).
+///
+/// `limit` counts documents, unlike [`MokujiIndex::lookup`]'s, which counts
+/// terms. A `limit` of zero is asked for nothing, and reads nothing.
 pub async fn lookup_prefix<R: RangeReader>(
     index: &MokujiIndex<R>,
     normalized: &str,

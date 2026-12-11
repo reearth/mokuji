@@ -6,7 +6,7 @@ import unittest
 
 import support  # noqa: F401  (puts the package on the path)
 
-from mokuji import SPLITTERS, bigram, ja_address, name_list
+from mokuji import SPLITTERS, TOKENIZERS, bigram, ja_address, name_list
 
 
 class JaAddress(unittest.TestCase):
@@ -70,6 +70,13 @@ class Bigram(unittest.TestCase):
         # Devanagari vowel signs are combining marks by category and
         # `Alphabetic` by property, so `हिंदी` is one run, not three.
         self.assertEqual(bigram("हिंदी"), ["हि", "िं", "ंद", "दी"])
+
+    def test_a_prefix_is_lowercased_as_its_terms_are(self):
+        # The terms are lowercased, so a prefix typed in capitals has to be, or
+        # completion finds nothing that a search of the same text finds.
+        self.assertEqual(TOKENIZERS["bigram"]("ＴＯＫ"), "tok")
+        self.assertEqual(TOKENIZERS["bigram"]("LOD2の"), "lod2の")
+        self.assertEqual(TOKENIZERS["ja-address-bigram"]("ABC丸の内一丁目"), "abc丸の内1丁目")
 
 
 class NameList(unittest.TestCase):

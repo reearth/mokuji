@@ -71,8 +71,15 @@ impl Tokenizer {
             // A prefix is a prefix of a term, so it goes through whatever
             // rewriting the terms went through — but not through splitting,
             // which would destroy the thing being prefixed.
-            Tokenizer::SpaceSplit | Tokenizer::Identity | Tokenizer::Bigram => query.to_string(),
-            Tokenizer::JaAddress | Tokenizer::JaAddressBigram => ja_address(query),
+            Tokenizer::SpaceSplit | Tokenizer::Identity => query.to_string(),
+            Tokenizer::JaAddress => ja_address(query),
+            // The bigram tokenizers lowercase each piece, so a prefix is
+            // lowercased too, or `TOK` finds nothing where `TOKYO` is found.
+            Tokenizer::Bigram => {
+                use unicode_normalization::UnicodeNormalization;
+                query.nfkc().collect::<String>().to_lowercase()
+            }
+            Tokenizer::JaAddressBigram => ja_address(query).to_lowercase(),
             // What was typed is a prefix of one name, so it is normalized as a
             // name and not split.
             Tokenizer::NameList => name(query),
@@ -409,6 +416,18 @@ mod tests {
             "東京都千代田区丸の内1丁目"
         );
         assert_eq!(Tokenizer::Identity.normalize_query("一丁目"), "一丁目");
+    }
+
+    #[test]
+    fn a_bigram_prefix_is_lowercased_as_its_terms_are() {
+        // The terms are lowercased, so a prefix typed in capitals has to be,
+        // or completion finds nothing that a search of the same text finds.
+        assert_eq!(Tokenizer::Bigram.normalize_query("ＴＯＫ"), "tok");
+        assert_eq!(Tokenizer::Bigram.normalize_query("LOD2の"), "lod2の");
+        assert_eq!(
+            Tokenizer::JaAddressBigram.normalize_query("ABC丸の内一丁目"),
+            "abc丸の内1丁目"
+        );
     }
 
     #[test]

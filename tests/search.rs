@@ -93,17 +93,13 @@ fn ranks_as_mokuji_search_and_the_typescript_reader_do() {
 
     // A probe of zero reads no postings, so nothing is matched, and both
     // present terms are skipped.
-    // An intersection is where it panicked, indexing the first of no runs; a
-    // union of none was already empty.
-    for any in [false, true] {
-        let zero = SearchOptions {
-            any,
-            probe: Some(0),
-            ..SearchOptions::default()
-        };
-        let found = block_on(tiny.search("tokyo chuo", &zero)).unwrap();
-        assert_eq!((found.matched, found.skipped), (0, 2));
-    }
+    let zero = SearchOptions {
+        any: true,
+        probe: Some(0),
+        ..SearchOptions::default()
+    };
+    let found = block_on(tiny.search("tokyo chuo", &zero)).unwrap();
+    assert_eq!((found.matched, found.skipped), (0, 2));
 
     let none = block_on(tiny.search("tokyo nowhere", &SearchOptions::default())).unwrap();
     assert_eq!(none.matched, 0);
@@ -144,12 +140,15 @@ fn a_phrase_holds_its_terms_where_they_were_typed() {
     assert_eq!(docs(&ask("osaka chuo", &phrase)), [3]);
 
     // `probe` reads the rarer term alone; a phrase of one term is the term.
+    // A probe leaving a term out is a union's: an intersection refuses it.
     let probed = SearchOptions {
         probe: Some(1),
+        any: true,
         ..phrase.clone()
     };
     let plain = SearchOptions {
         probe: Some(1),
+        any: true,
         ..SearchOptions::default()
     };
     let found = ask("tokyo chuo", &probed);
@@ -266,4 +265,85 @@ fn a_term_typed_twice_in_a_phrase_reads_its_positions_once() {
     // Its dictionary block, with the postings inline, and its positions once;
     // nothing matched, so no payload.
     assert_eq!(tiny.stats().reads, 2);
+}
+
+#[test]
+fn an_intersection_refuses_a_probe_that_leaves_a_term_out() {
+    // It would return documents lacking the terms it did not read, as `mokuji
+    // search` refuses to. A probe that reads every term changes nothing.
+    let tiny = block_on(MokujiIndex::open_file(fixture("tiny"))).unwrap();
+    tiny.reset_stats();
+    for probe in [0, 1] {
+        let short = SearchOptions {
+            probe: Some(probe),
+            ..SearchOptions::default()
+        };
+        let refused = block_on(tiny.search("tokyo chuo", &short)).unwrap_err();
+        assert!(matches!(refused, mokuji::Error::Usage(_)), "{refused}");
+        let terms = ["tokyo".to_string(), "chuo".to_string()];
+        let refused = block_on(mokuji::rank(tiny.index(), &terms, None, &short)).unwrap_err();
+        assert!(matches!(refused, mokuji::Error::Usage(_)), "{refused}");
+    }
+    assert_eq!(tiny.stats().reads, 0);
+    let every = SearchOptions {
+        probe: Some(2),
+        ..SearchOptions::default()
+    };
+    assert_eq!(
+        docs(&block_on(tiny.search("tokyo chuo", &every)).unwrap()),
+        docs(&block_on(tiny.search("tokyo chuo", &SearchOptions::default())).unwrap())
+    );
+}
+
+#[test]
+fn a_boost_without_document_lengths_is_refused() {
+    // No document lengths, no scores: the column would have nothing to be
+    // added to, and the results would come in document order unboosted.
+    let dict = block_on(MokujiIndex::open_file(fixture("dict"))).unwrap();
+    dict.reset_stats();
+    let boost = SearchOptions {
+        boost: Some("importance".into()),
+        ..SearchOptions::default()
+    };
+    let refused = block_on(dict.search("東京都千代田区丸の内1丁目1番1号", &boost)).unwrap_err();
+    assert!(refused
+        .to_string()
+        .contains("this index carries no document lengths"));
+    assert_eq!(dict.stats().reads, 0);
+}
+
+#[test]
+fn a_limit_of_zero_reads_nothing() {
+    let tiny = block_on(MokujiIndex::open_file(fixture("tiny"))).unwrap();
+    let names = block_on(MokujiIndex::open_file(fixture("names"))).unwrap();
+    tiny.reset_stats();
+    names.reset_stats();
+    let zero = SearchOptions {
+        limit: 0,
+        ..SearchOptions::default()
+    };
+    let found = block_on(tiny.search("tokyo chuo", &zero)).unwrap();
+    assert!(found.results.is_empty());
+    assert_eq!(found.matched, 0);
+    assert!(block_on(tiny.lookup("c", 0)).unwrap().results.is_empty());
+    assert!(block_on(tiny.lookup("", 0)).unwrap().results.is_empty());
+    assert!(block_on(tiny.complete("o", 0)).unwrap().docs.is_empty());
+    // From the completions section, or past it, alike.
+    assert!(block_on(names.complete("t", 0)).unwrap().docs.is_empty());
+    assert!(block_on(names.complete("tokyo", 0))
+        .unwrap()
+        .docs
+        .is_empty());
+    assert!(block_on(tiny.index().prefix(b"", 0)).unwrap().is_empty());
+    assert_eq!(tiny.stats().reads, 0);
+    assert_eq!(names.stats().reads, 0);
+
+    // What the options refuse is refused all the same.
+    let phrase = SearchOptions {
+        limit: 0,
+        phrase: true,
+        ..SearchOptions::default()
+    };
+    let dict = block_on(MokujiIndex::open_file(fixture("dict"))).unwrap();
+    assert!(block_on(dict.search("東京都", &phrase)).is_err());
 }

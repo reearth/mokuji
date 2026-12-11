@@ -169,6 +169,10 @@ The CJK characters are those in these ranges:
 | U+F900–U+FAFF | CJK Compatibility Ideographs |
 | U+20000–U+3FFFF | Supplementary and Tertiary Ideographic Planes |
 
+A query looked up as a prefix goes through NFKC and the lowercasing, and is
+not split, since what was typed is a prefix of one term: `ＴＯＫ` is looked up
+as `tok`.
+
 `建築物` becomes `建築`, `築物`. `CityGML` becomes `citygml`. `LOD2の建物`
 becomes `lod2`, `の建`, `建物`, and so does `ＬＯＤ２の建物`, because the
 split comes after NFKC. `3D都市` becomes `3d`, `都市`. `Zürich` is not split,
@@ -237,6 +241,9 @@ ASCII kept whole while any other becomes its character bigrams, or its single
 character.
 
 Parameters: none.
+
+A query looked up as a prefix goes through the normalization of `ja-address`
+and the lowercasing, and is not split.
 
 `東京都千代田区丸の内一丁目` normalizes to `東京都千代田区丸の内1丁目` and
 becomes `東京`, `京都`, `都千`, … `内1`, `1丁`, `丁目`.

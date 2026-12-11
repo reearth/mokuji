@@ -1056,7 +1056,9 @@ impl<R: RangeReader> Index<R> {
         Ok(decoded)
     }
 
-    /// Terms beginning with `prefix`, in order, at most `limit` of them.
+    /// Terms beginning with `prefix`, in order, at most `limit` of them. A
+    /// `limit` of zero is asked for nothing, and reads nothing; `usize::MAX`
+    /// is every one.
     ///
     /// This is the query a hierarchical key is for — an address, a path, a
     /// statute number. It is not a feature layered on top of the dictionary but
@@ -1066,6 +1068,9 @@ impl<R: RangeReader> Index<R> {
     /// Cost is one read per block the range spans, which is a function of how
     /// many terms match rather than of how long the prefix is.
     pub async fn prefix(&self, prefix: &[u8], limit: usize) -> Result<Vec<(Vec<u8>, TermEntry)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         let index = TermIndex::new(&self.term_index)?;
         let boundaries = index.keys()?;
         if nothing_begins_with(&boundaries, prefix) {
@@ -1150,7 +1155,8 @@ impl<R: RangeReader> Index<R> {
     }
 
     /// Terms from `low` to `high`, both inclusive, in order, at most `limit`
-    /// of them; a `limit` of zero means all, as for [`Index::prefix`].
+    /// of them; a `limit` of zero means all, where [`Index::prefix`] takes it
+    /// as asking for none.
     ///
     /// The same walk as `prefix`, with a different test for where it stops:
     /// the dictionary is sorted, so a range of keys is a run of neighbouring
@@ -1204,8 +1210,13 @@ impl<R: RangeReader> Index<R> {
     /// united, and the documents come back in document order — which is the
     /// order a writer that ranks by numbering would have listed them in, and
     /// no ranking otherwise. Where the file declares coverage, a prefix with no
-    /// entry is known to be cheap, so the walk is bounded (§4.1.1).
+    /// entry is known to be cheap, so the walk is bounded (§4.1.1). A `limit`
+    /// of zero is asked for nothing, and reads nothing: no documents, and not
+    /// from the section.
     pub async fn complete(&self, prefix: &[u8], limit: usize) -> Result<(Vec<u64>, bool)> {
+        if limit == 0 {
+            return Ok((Vec::new(), false));
+        }
         if let Some(c) = &self.completions {
             if let Some(docs) = c.get(prefix) {
                 // An entry lists `docs_per_entry` documents, or every document

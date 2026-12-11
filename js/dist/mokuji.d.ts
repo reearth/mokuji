@@ -137,19 +137,25 @@ export interface Column {
 }
 /** How `search` combines and ranks the terms of a query. */
 export interface SearchOptions {
-    /** How many results to return with their payload. */
+    /** How many results to return with their payload; ten without it. Zero is
+     * asked for nothing, and `search` then reads nothing and matches nothing;
+     * a negative limit is refused with a RangeError. `rank` does not use it. */
     limit?: number;
     /** The union of the terms rather than their intersection: what an n-gram
      * query wants, since a misspelling shares every gram but two. */
     any?: boolean;
     /** Fetch postings for only this many of the terms, the rarest, which the
-     * dictionary says without reading any postings. */
+     * dictionary says without reading any postings. Only with `any`, unless it
+     * is at least the number of terms: an intersection needs every term, and
+     * one that read only some would return documents lacking the rest, so
+     * fewer is refused with a `MokujiError`. */
     probe?: number;
     /** BM25's `b`, from 0 to 1. Zero for a corpus whose long documents are its
      * good ones. */
     lengthNorm?: number;
     /** An attribute column added to each score as `ln(1 + value)`, a static
-     * prior. */
+     * prior. A file without document lengths has no scores to add it to, so a
+     * boost there is refused rather than ignored. */
     boost?: string;
     /** Keep only the documents this accepts, by document ID, before they are
      * ranked and before any payload is read, so that discarding a document costs
@@ -187,6 +193,11 @@ export type PayloadOf<P extends PayloadAs> = P extends "bytes" ? Uint8Array : st
 export interface PayloadOptions<P extends PayloadAs = PayloadAs> {
     payloadAs?: P;
 }
+/** @internal Refuses a limit, a need or a probe that is not zero or more (a
+ * negative one, or NaN) before anything is read. A limit of zero is asked for
+ * nothing, and every query that takes one answers it with nothing, at no
+ * read, except `range`, whose limit of zero is every term. */
+export declare function checkLimit(limit: number, what?: string): void;
 /** @internal Refuses what is neither, before anything is read. */
 export declare function payloadAsOf(options: PayloadOptions | undefined): PayloadAs;
 /** What `search` found, and what deciding it took. */
@@ -374,7 +385,8 @@ export declare class MokujiIndex {
      * together is the difference between reading it once and reading it twice.
      */
     exactMany(termTexts: string[]): Promise<(TermEntry | null)[]>;
-    /** Terms beginning with `prefix`, at most `limit` of them. */
+    /** Terms beginning with `prefix`, at most `limit` of them; `Infinity` is
+     * every one. A limit of zero is asked for nothing, and reads nothing. */
     prefix(prefixText: string, limit?: number): Promise<TermEntry[]>;
     /** Terms beginning with each of several prefixes, every one of them.
      *
@@ -387,7 +399,8 @@ export declare class MokujiIndex {
      * per block per prefix.
      */
     prefixMany(prefixTexts: string[]): Promise<TermEntry[][]>;
-    /** Terms from `low` to `high`, both inclusive, at most `limit` of them.
+    /** Terms from `low` to `high`, both inclusive, at most `limit` of them; a
+     * limit of zero, unlike `prefix`'s, is every one.
      *
      * The same walk as `prefix`, with a different test for where it stops: the
      * dictionary is sorted, so a range of keys is a run of neighbouring entries,
@@ -441,6 +454,12 @@ export declare class MokujiIndex {
      * by something of its own. `terms` are already split by the file's
      * tokenizer; `limit` is not used. */
     rank(terms: string[], options?: SearchOptions): Promise<Ranking>;
+    /** What a search is refused for before anything is read, in the order the
+     * other readers check it: a column the file lacks, a phrase in a file
+     * without positions, a boost in a file without document lengths, which has
+     * no score to add it to, and a probe that would leave an intersection short
+     * of a term. Returns the column to boost by. */
+    private refuse;
     /** The documents in which the terms read occur at consecutive positions, in
      * the order they were typed: some position `p` at which each term, typed at
      * `at` in the query, occurs at `p + at`. A document lacking one of them —
@@ -453,7 +472,8 @@ export declare class MokujiIndex {
      * the limit — or lists fewer than it may, so lists them all — which costs no
      * request before the payload. Otherwise every term the prefix matches, whose
      * runs are united and returned in document order. The payload is text
-     * unless `payloadAs` asks for bytes.
+     * unless `payloadAs` asks for bytes. A limit of zero is asked for nothing,
+     * and reads nothing; a negative one is refused with a RangeError.
      */
     complete<P extends PayloadAs = "text">(typed: string, limit?: number, options?: PayloadOptions<P>): Promise<Completion<PayloadOf<P>>>;
     /** `complete` for a prefix already normalized, without the payload. */
@@ -466,6 +486,11 @@ export declare class MokujiIndex {
      * The query goes through the index's own tokenizer first. Without that, an
      * index built from `一丁目` is unreachable by anyone typing `一丁目`. The
      * payload is text unless `payloadAs` asks for bytes.
+     *
+     * `limit` counts terms, not documents: a term that names several documents
+     * returns all of them, so there can be more results than `limit`. A limit
+     * of zero is asked for nothing, and reads nothing; a negative one is
+     * refused with a RangeError.
      */
     lookup<P extends PayloadAs = "text">(prefixText: string, limit?: number, options?: PayloadOptions<P>): Promise<{
         normalized: string;
@@ -539,7 +564,10 @@ export declare class MokujiCollection {
      * independent, so opening them costs one round trip however many there are.
      * `sourceFor(url)` may supply a byte source instead of fetching, and
      * `fetch` what fetches the manifest and the segments in place of the global
-     * one. The manifest is checked as `parseManifest` checks it.
+     * one. The manifest is checked as `parseManifest` checks it. Each of
+     * `countries` is two ASCII letters, taken in either case; anything else is
+     * refused with a RangeError before anything is read, where it would
+     * otherwise match no region and leave out every segment that states one.
      */
     static open(url: string | Manifest, sourceFor?: (url: string) => string | Source | Blob, { countries, fetch: fetchUrl }?: {
         countries?: string[] | null;
@@ -550,6 +578,9 @@ export declare class MokujiCollection {
     get stats(): Stats & {
         roundTrips: number;
     };
+    /** What a query goes through, the same in every segment. A collection with
+     * no segment, which a region can leave, has no tokenizer, and takes the
+     * text as typed; it answers every query with nothing. */
     normalize(typed: string): string;
     /** One segment's first `need` live documents: the entry, then all it
      * lists, then as many again as the segment has deletes (MANIFEST.md §3.2). */
@@ -558,11 +589,15 @@ export declare class MokujiCollection {
         fromTable: boolean;
     }>;
     /** The first `limit` live documents, in collection order, with their
-     * payload as text unless `payloadAs` asks for bytes. */
+     * payload as text unless `payloadAs` asks for bytes. A limit of zero is
+     * asked for nothing, and reads nothing; a negative one is refused with a
+     * RangeError. */
     complete<P extends PayloadAs = "text">(typed: string, limit?: number, options?: PayloadOptions<P>): Promise<CollectionCompletion<PayloadOf<P>>>;
     /** Every segment's own first `limit`, asked at once, for a caller that
      * ranks across segments by a score of its own (MANIFEST.md §3.3). The
-     * payload is text unless `payloadAs` asks for bytes. */
+     * payload is text unless `payloadAs` asks for bytes. A limit of zero is
+     * asked for nothing: no segment is consulted, and nothing is read. A
+     * negative one is refused with a RangeError. */
     candidates<P extends PayloadAs = "text">(typed: string, limit?: number, options?: PayloadOptions<P>): Promise<CollectionCompletion<PayloadOf<P>>>;
     /**
      * The live documents holding every term the query becomes, in collection
@@ -570,7 +605,9 @@ export declare class MokujiCollection {
      * comparable across segments (MANIFEST.md §3.3), so order is the
      * collection's. Each segment is asked on its own, at what a search of it
      * alone costs, and the segments at once. The payload is text unless
-     * `payloadAs` asks for bytes.
+     * `payloadAs` asks for bytes. A limit of zero is asked for nothing: nothing
+     * is read, and `matched` is zero too. A negative one is refused with a
+     * RangeError.
      */
     search<P extends PayloadAs = "text">(query: string, limit?: number, options?: PayloadOptions<P>): Promise<CollectionSearch<PayloadOf<P>>>;
     /** Refuses a segment the collection does not have, rather than reading

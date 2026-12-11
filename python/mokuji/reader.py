@@ -813,6 +813,15 @@ def _check_payload_as(payload_as):
         raise ValueError('payload_as is "text" or "bytes"')
 
 
+def _check_limit(limit, what="limit"):
+    """Refuses a negative limit, need or probe before anything is read. A
+    limit of zero is asked for nothing, and every query that takes one
+    answers it with nothing, at no read, except `range`, whose zero and None
+    are every term; None, where a query takes it, is every one."""
+    if limit is not None and limit < 0:
+        raise ValueError(f"{what} is zero or more, not {limit}")
+
+
 class MokujiIndex:
     """One open Mokuji file: its resident set held, everything else read on demand."""
 
@@ -1520,7 +1529,11 @@ class MokujiIndex:
         return prefix < first and not _starts_with(first, prefix)
 
     def prefix(self, prefix_text, limit=20):
-        """Terms beginning with `prefix_text`, at most `limit` of them (None: all)."""
+        """Terms beginning with `prefix_text`, at most `limit` of them (None: all).
+        A limit of zero is asked for nothing, and reads nothing."""
+        _check_limit(limit)
+        if limit == 0:
+            return []
         prefix = prefix_text.encode()
         if self._nothing_begins_with(prefix):
             return []
@@ -1578,7 +1591,7 @@ class MokujiIndex:
 
     def range(self, low_text, high_text, limit=None):
         """Terms from `low_text` to `high_text`, both inclusive, at most `limit`
-        of them (None: all).
+        of them (None, or zero, unlike `prefix`'s: all).
 
         The same walk as `prefix`, with a different test for where it stops:
         the dictionary is sorted, so a range of keys is a run of neighbouring
@@ -1786,15 +1799,25 @@ class MokujiIndex:
         document ID. Without document lengths the order is by document ID and
         the scores are None.
 
+        `limit` is how many results come with their payload. Zero is asked for
+        nothing: what the options refuse is still refused, and otherwise
+        nothing is read, so `matched` is zero too; `rank` is the half that
+        counts the matches without payload. A negative limit is refused with
+        ValueError.
+
         `any` takes the union of the terms rather than their intersection: what
         an n-gram query wants, since a misspelling shares every gram but two.
         `probe` fetches postings for only that many of the terms, the rarest,
-        which the dictionary says without reading any postings. `boost` names
-        an attribute column added to each score as `ln(1 + value)`, a static
-        prior. `filter` keeps only the documents it returns true for, by
-        document ID, before they are ranked and before any payload is read, so
-        that discarding a document costs no payload; `matched` counts what it
-        kept. `phrase` keeps only the documents where the terms read occur at
+        which the dictionary says without reading any postings; only with
+        `any`, unless it is at least the number of terms, since an
+        intersection needs every term and one that read only some would return
+        documents lacking the rest, so fewer is refused with MokujiError.
+        `boost` names an attribute column added to each score as
+        `ln(1 + value)`, a static prior; a file without document lengths has
+        no scores to add it to, so a boost there is refused. `filter` keeps
+        only the documents it returns true for, by document ID, before they are
+        ranked and before any payload is read, so that discarding a document
+        costs no payload; `matched` counts what it kept. `phrase` keeps only the documents where the terms read occur at
         consecutive positions, in the order they were typed; the file must
         carry positions. `payload_as="bytes"` gives each payload as the bytes
         stored, as `payload_bytes` does, at the same reads as text.
@@ -1804,8 +1827,12 @@ class MokujiIndex:
         per term for its positions, then the payload of the first `limit`.
         """
         _check_payload_as(payload_as)
+        _check_limit(limit)
         split = SPLITTERS.get(self.tokenizer_id, lambda q: [q])
         terms = split(query)
+        if limit == 0:
+            self._refuse(terms, any=any, probe=probe, boost=boost, phrase=phrase)
+            return SearchResult(terms=terms, probed=[], skipped=0, matched=0, results=[])
         ranking = self.rank(
             terms, any=any, probe=probe, length_norm=length_norm, boost=boost, filter=filter, phrase=phrase
         )
@@ -1828,11 +1855,7 @@ class MokujiIndex:
         the file's tokenizer; the options are `search`'s, and `limit`, which
         only decides how many payloads `search` reads, is ignored.
         """
-        column = None if boost is None else self.column(boost)
-        if boost is not None and column is None:
-            raise NoColumnError(boost)
-        if phrase and not self.flags & FLAG_HAS_POSITIONS:
-            raise MokujiError("this index carries no positions, so it cannot test a phrase")
+        column = self._refuse(terms, any=any, probe=probe, boost=boost, phrase=phrase)
         if not terms:
             return Ranking([], [], 0)
 
@@ -1900,6 +1923,24 @@ class MokujiIndex:
         ranked.sort(key=lambda r: (-r.score, r.doc))
         return Ranking(ranked, probed, skipped)
 
+    def _refuse(self, terms, *, any, probe, boost, phrase):
+        """What a search is refused for before anything is read, in the order
+        the other readers check it: a column the file lacks, a phrase in a file
+        without positions, a boost in a file without document lengths, which
+        has no score to add it to, and a probe that would leave an
+        intersection short of a term. Returns the column to boost by."""
+        column = None if boost is None else self.column(boost)
+        if boost is not None and column is None:
+            raise NoColumnError(boost)
+        if phrase and not self.flags & FLAG_HAS_POSITIONS:
+            raise MokujiError("this index carries no positions, so it cannot test a phrase")
+        if column is not None and self.doc_lengths is None:
+            raise MokujiError("this index carries no document lengths, so it has no scores to boost")
+        _check_limit(probe, "probe")
+        if not any and probe is not None and probe < len(terms):
+            raise MokujiError("a probe leaving out terms needs `any`: an intersection needs every term")
+        return column
+
     def _phrase(self, present, runs, matched):
         """The documents of `matched` where every term read occurs at its place
         in the query from one starting position: one read per term, for its
@@ -1933,9 +1974,12 @@ class MokujiIndex:
         the limit — or lists fewer than it may, so lists them all — which costs
         no request before the payload. Otherwise every term the prefix matches,
         whose runs are united and returned in document order.
-        `payload_as="bytes"` gives the payloads as the bytes stored.
+        `payload_as="bytes"` gives the payloads as the bytes stored. A limit of
+        zero is asked for nothing, and reads nothing; a negative one is refused
+        with ValueError.
         """
         _check_payload_as(payload_as)
+        _check_limit(limit)
         normalized = self.normalize(typed)
         docs, from_table = self.complete_docs(normalized, limit)
         requests_before_payload = self.stats.requests
@@ -1945,6 +1989,9 @@ class MokujiIndex:
     def complete_docs(self, normalized, limit):
         """`complete` for a prefix already normalized, without the payload:
         (docs, from_table)."""
+        _check_limit(limit)
+        if limit == 0:
+            return [], False
         listed = self.completions.entries.get(normalized.encode()) if self.completions else None
         if listed is not None and (limit <= len(listed) or len(listed) < self.completions.docs_per_entry):
             return listed[:limit], True
@@ -1958,10 +2005,14 @@ class MokujiIndex:
 
         The query goes through the index's own tokenizer first. Without that,
         an index built from `一丁目` is unreachable by anyone typing `一丁目`.
-        `limit` is how many terms; a term may name more than one document.
-        `payload_as="bytes"` gives the payloads as the bytes stored.
+        `limit` counts terms, not documents: a term that names several
+        documents returns all of them, so there can be more results than
+        `limit`. A limit of zero is asked for nothing, and reads nothing; a
+        negative one is refused with ValueError. `payload_as="bytes"` gives the
+        payloads as the bytes stored.
         """
         _check_payload_as(payload_as)
+        _check_limit(limit)
         normalized = self.normalize(prefix_text)
         entries = self.prefix(normalized, limit)
         postings = self.postings_span(entries)
@@ -2164,6 +2215,17 @@ def parse_manifest(text):
     return check_manifest(value)
 
 
+def _country_codes(countries):
+    """Countries as a manifest writes them (MANIFEST.md §2): two ASCII
+    letters, upper-cased, so that `jp` finds the segments of `JP`."""
+    out = []
+    for code in countries:
+        if not (isinstance(code, str) and len(code) == 2 and code.isascii() and code.isalpha()):
+            raise ValueError(f"a country is two ASCII letters, an ISO 3166-1 alpha-2 code, not {code!r}")
+        out.append(code.upper())
+    return out
+
+
 def within(manifest, countries):
     """The collection within these countries: every segment whose region
     includes one of them, and every segment with no region, in the same order
@@ -2284,8 +2346,13 @@ class MokujiCollection:
         location (MANIFEST.md §2), and `source_for(location)` may supply a
         source for it instead of the reader opening it — a dict of files in
         memory, say. With `countries`, only the segments whose region includes
-        one of them, and those with none, are opened (MANIFEST.md §7).
+        one of them, and those with none, are opened (MANIFEST.md §7). Each
+        country is two ASCII letters, taken in either case; anything else
+        raises ValueError before anything is read, where it would otherwise
+        match no region and leave out every segment that states one.
         """
+        if countries is not None:
+            countries = _country_codes(countries)
         base = None
         if isinstance(manifest, (str, os.PathLike)):
             base = os.fspath(manifest)
@@ -2352,6 +2419,9 @@ class MokujiCollection:
         )
 
     def normalize(self, typed):
+        """What a query goes through, the same in every segment. A collection
+        with no segment, which a region can leave, has no tokenizer, and takes
+        the text as typed; it answers every query with nothing."""
         return self.segments[0].normalize(typed) if self.segments else typed
 
     def live_in(self, at, normalized, need):
@@ -2360,6 +2430,7 @@ class MokujiCollection:
         §3.2). Returns (live, from_table)."""
         if not 0 <= at < len(self.segments):
             raise MokujiError(f"the collection has no segment {at}")
+        _check_limit(need, "need")
         index = self.segments[at]
         deleted = self.deletes[at]
         listed = index.completions.docs_per_entry if index.completions else 0
@@ -2375,8 +2446,11 @@ class MokujiCollection:
 
     def complete(self, typed, limit=10, *, payload_as="text"):
         """The first `limit` live documents, in collection order.
-        `payload_as="bytes"` gives the payloads as the bytes stored."""
+        `payload_as="bytes"` gives the payloads as the bytes stored. A limit of
+        zero is asked for nothing, and reads nothing; a negative one is refused
+        with ValueError."""
         _check_payload_as(payload_as)
+        _check_limit(limit)
         normalized = self.normalize(typed)
         hits = []
         consulted = []
@@ -2394,10 +2468,14 @@ class MokujiCollection:
     def candidates(self, typed, limit=10, *, payload_as="text"):
         """Every segment's own first `limit`, for a caller that ranks across
         segments by a score of its own (MANIFEST.md §3.3).
-        `payload_as="bytes"` gives the payloads as the bytes stored."""
+        `payload_as="bytes"` gives the payloads as the bytes stored. A limit of
+        zero is asked for nothing: no segment is consulted, and nothing is
+        read. A negative one is refused with ValueError."""
         _check_payload_as(payload_as)
+        _check_limit(limit)
         normalized = self.normalize(typed)
-        lists = [self.live_in(at, normalized, limit) for at in range(len(self.segments))]
+        asked = range(len(self.segments)) if limit else ()
+        lists = [self.live_in(at, normalized, limit) for at in asked]
         hits = [Hit(segment, doc) for segment, (live, _) in enumerate(lists) for doc in live]
         requests_before_payload = self.stats.requests
         return CollectionCompletion(
@@ -2439,13 +2517,18 @@ class MokujiCollection:
         lacks a term or has nothing left of the intersection is asked no
         further, as the Rust crate's `Collection::search` does. `matched` counts
         every live document; the first `limit` come with their payload, as the
-        bytes stored when `payload_as` is "bytes".
+        bytes stored when `payload_as` is "bytes". A limit of zero is asked for
+        nothing: nothing is read, and `matched` is zero too. A negative one is
+        refused with ValueError.
         """
         _check_payload_as(payload_as)
+        _check_limit(limit)
         if not self.segments:
             return CollectionSearch([query], 0, [], [])
         split = SPLITTERS.get(self.segments[0].tokenizer_id, lambda q: [q])
         terms = split(query)
+        if limit == 0:
+            return CollectionSearch(terms, 0, [], [])
         hits = []
         for at, index in enumerate(self.segments):
             matched = None

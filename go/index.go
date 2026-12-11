@@ -1747,11 +1747,18 @@ func (ix *Index) ExactMany(ctx context.Context, terms []string) ([]*TermEntry, e
 	return out, nil
 }
 
-// Prefix is the terms beginning with prefix, at most limit of them; a limit
-// of zero or less means all.
+// Prefix is the terms beginning with prefix, at most limit of them;
+// math.MaxInt is every one. A limit of zero is asked for nothing, and reads
+// nothing; a negative one is refused with ErrNegativeLimit.
 func (ix *Index) Prefix(ctx context.Context, prefix string, limit int) ([]TermEntry, error) {
+	if err := checkLimit(limit); err != nil {
+		return nil, err
+	}
 	key := []byte(prefix)
 	found := []TermEntry{}
+	if limit == 0 {
+		return found, nil
+	}
 	if ix.nothingBeginsWith(key) {
 		return found, nil
 	}

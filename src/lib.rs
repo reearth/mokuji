@@ -163,6 +163,10 @@ pub enum Error {
     /// An application section was asked for by an identifier below 0x8000,
     /// which this specification reserves (`SPEC.md` §5.2).
     NotApplicationSection(u16),
+    /// An argument no file could answer, whatever it holds: a `probe` that
+    /// leaves out terms an intersection needs, or a country that is not two
+    /// letters.
+    Usage(&'static str),
 }
 
 impl std::fmt::Display for Error {
@@ -187,6 +191,7 @@ impl std::fmt::Display for Error {
                 f,
                 "section {id:#06x} is not an application's: they are 0x8000 to 0xffff"
             ),
+            Error::Usage(detail) => write!(f, "{detail}"),
         }
     }
 }
@@ -260,19 +265,25 @@ pub type DocFilter = Arc<dyn Fn(u64) -> bool + Send + Sync>;
 /// search`'s, and the TypeScript reader's.
 #[derive(Clone)]
 pub struct SearchOptions {
-    /// How many results to return with their payload.
+    /// How many results to return with their payload. Zero is asked for
+    /// nothing, and [`MokujiIndex::search`] then reads nothing and matches
+    /// nothing; [`rank`] does not use it.
     pub limit: usize,
     /// The union of the terms rather than their intersection: what an n-gram
     /// query wants, since a misspelling shares every gram but two.
     pub any: bool,
     /// Fetch postings for only this many of the terms, the rarest, which the
-    /// dictionary says without reading any postings.
+    /// dictionary says without reading any postings. Only with `any`, unless
+    /// it is at least the number of terms: an intersection needs every term,
+    /// and one that read only some would return documents lacking the rest,
+    /// so fewer is refused with [`Error::Usage`].
     pub probe: Option<usize>,
     /// BM25's `b`, from 0 to 1. Zero for a corpus whose long documents are its
     /// good ones.
     pub length_norm: f64,
     /// An attribute column added to each score as `ln(1 + value)`, a static
-    /// prior.
+    /// prior. A file without document lengths has no scores to add it to, so
+    /// a boost there is refused rather than ignored.
     pub boost: Option<String>,
     /// Require the terms at consecutive positions, in the order they were
     /// typed; the file must carry them. Of the terms `probe` leaves out,
@@ -471,6 +482,10 @@ impl<R: RangeReader> MokujiIndex<R> {
     /// The terms beginning with what was typed, at most `limit` of them, and
     /// every document each names, with its payload.
     ///
+    /// `limit` counts terms, not documents: a term that names several
+    /// documents returns all of them, so there can be more results than
+    /// `limit`. A `limit` of zero is asked for nothing, and reads nothing.
+    ///
     /// The query a hierarchical key is for: an address, a postal code, a path.
     /// A contiguous range of terms is contiguous in every section, so this
     /// costs the same few reads at any file size.
@@ -509,7 +524,8 @@ impl<R: RangeReader> MokujiIndex<R> {
     }
 
     /// The first `limit` documents holding a term that begins with what was
-    /// typed, from the completions section when it answers.
+    /// typed, from the completions section when it answers. A `limit` of zero
+    /// is asked for nothing, and reads nothing.
     ///
     /// An entry answers in the order its writer listed, when it reaches the
     /// limit or lists every document there is; otherwise the prefix's terms
@@ -532,6 +548,10 @@ impl<R: RangeReader> MokujiIndex<R> {
 
     /// The documents matching what was typed, split into terms by the file's
     /// tokenizer, ranked by BM25 when the file carries document lengths.
+    ///
+    /// A `limit` of zero is asked for nothing: what the options would refuse
+    /// is still refused, and otherwise nothing is read, so `matched` is zero
+    /// too. [`rank`] is the half that counts the matches without payload.
     pub async fn search(&self, query: &str, options: &SearchOptions) -> Result<SearchResult> {
         let terms: Vec<String> = match self.tokenizer {
             Some(t) => t.split(query),
@@ -545,6 +565,16 @@ impl<R: RangeReader> MokujiIndex<R> {
             ),
             None => None,
         };
+        if options.limit == 0 {
+            refuse(&self.index, &terms, column, options)?;
+            return Ok(SearchResult {
+                terms,
+                probed: Vec::new(),
+                skipped: 0,
+                matched: 0,
+                results: Vec::new(),
+            });
+        }
         let ranking = rank(&self.index, &terms, column, options).await?;
 
         // The best `limit`, fetched in document order so that neighbours share
@@ -586,7 +616,37 @@ pub struct Ranking {
     pub skipped: usize,
 }
 
+/// What a search is refused for before anything is read, in the order the
+/// other readers check it: a phrase in a file without positions, a boost in a
+/// file without document lengths, which has no score to add it to, and a
+/// probe that would leave an intersection short of a term.
+fn refuse<R: RangeReader>(
+    index: &Index<R>,
+    terms: &[String],
+    boost: Option<&Column>,
+    options: &SearchOptions,
+) -> Result<()> {
+    if options.phrase && !index.has_positions() {
+        return Err(Error::File(FormatError::Malformed {
+            detail: "this index carries no positions, so it cannot test a phrase",
+        }));
+    }
+    if boost.is_some() && index.doc_lengths().is_none() {
+        return Err(Error::File(FormatError::Malformed {
+            detail: "this index carries no document lengths, so it has no scores to boost",
+        }));
+    }
+    if !options.any && options.probe.is_some_and(|probe| probe < terms.len()) {
+        return Err(Error::Usage(
+            "a probe leaving out terms needs `any`: an intersection needs every term",
+        ));
+    }
+    Ok(())
+}
+
 /// Matches and ranks `terms`, already put through the tokenizer.
+///
+/// Refuses what [`SearchOptions`] says it refuses, before any read.
 ///
 /// The ranking is a sample, not part of the format. `SPEC.md` §1 puts scoring
 /// outside the specification, since which model is right is a property of the
@@ -614,11 +674,7 @@ pub async fn rank<R: RangeReader>(
         probed,
         skipped,
     };
-    if phrase && !index.has_positions() {
-        return Err(Error::File(FormatError::Malformed {
-            detail: "this index carries no positions, so it cannot test a phrase",
-        }));
-    }
+    refuse(index, terms, boost, options)?;
 
     // One read per dictionary block the terms fall in, and the entries carry
     // `doc_freq` — so what each term's postings will cost is known before any

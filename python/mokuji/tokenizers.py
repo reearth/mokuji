@@ -274,11 +274,13 @@ SPLITTERS = {
 TOKENIZERS = {
     "space-split": lambda q: q,
     "identity": lambda q: q,
-    "bigram": lambda q: q,
+    # Each piece of a term is lowercased after NFKC, so a prefix is too, and
+    # not split.
+    "bigram": lambda q: unicodedata.normalize("NFKC", q).lower(),
     "ja-address": ja_address,
-    # The same normalization as `ja-address`; only the token boundary differs,
-    # and a prefix is not split in either.
-    "ja-address-bigram": ja_address,
+    # The same normalization as `ja-address`, and lowercased as the bigrams
+    # are; a prefix is not split.
+    "ja-address-bigram": lambda q: ja_address(q).lower(),
     # What was typed is a prefix of one name, so it is normalized, not split.
     "name-list": name_list,
 }

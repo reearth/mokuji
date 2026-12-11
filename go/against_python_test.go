@@ -48,7 +48,7 @@ var questions = []question{
 	{Fixture: "tiny", Method: "complete", Text: "o", Limit: 10},
 	{Fixture: "dict", Method: "lookup", Text: "東京都千代田区丸の内", Limit: 100},
 	{Fixture: "dict", Method: "lookup", Text: "大阪", Limit: 2},
-	{Fixture: "dict", Method: "search", Text: "東京都港区赤坂1丁目1番1号", Limit: 10, Probe: -1, LengthNorm: 0.75, Boost: "importance"},
+	{Fixture: "dict", Method: "search", Text: "東京都港区赤坂1丁目1番1号", Limit: 10, Probe: -1, LengthNorm: 0.75},
 	{Fixture: "dict", Method: "complete", Text: "東京都", Limit: 2},
 	{Fixture: "dict-deflate", Method: "lookup", Text: "東京都", Limit: 100},
 	{Fixture: "names", Method: "complete", Text: "bl", Limit: 2},

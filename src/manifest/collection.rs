@@ -259,8 +259,13 @@ impl<R: RangeReader> Collection<R> {
     /// score the segments share, and scores are outside the format (`SPEC.md`
     /// §1) — so this returns the lists and leaves the ranking to the caller. It
     /// costs every segment's reads rather than stopping once `limit` are found;
-    /// the segments are independent, so they can be asked at once.
+    /// the segments are independent, so they can be asked at once. A `limit`
+    /// of zero is asked for nothing: every list is empty, no segment is
+    /// consulted, and nothing is read.
     pub async fn candidates(&self, prefix: &[u8], limit: usize) -> Result<Vec<Completion>> {
+        if limit == 0 {
+            return Ok(vec![Completion::default(); self.members.len()]);
+        }
         let mut out = Vec::with_capacity(self.members.len());
         for segment in 0..self.members.len() {
             out.push(self.complete_in(segment, prefix, limit).await?);

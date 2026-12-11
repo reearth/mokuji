@@ -52,10 +52,11 @@ test("phrase: the terms at consecutive positions, in the order typed", async () 
 test("phrase: a probe tests the terms it read, at the places they were typed", async () => {
   const tiny = await fixture("tiny");
   // `chuo` is the rarer, so it alone is read, and alone it is a phrase
-  // wherever it occurs: ranked as the plain search with the same probe.
-  const probed = await tiny.search("tokyo chuo", { phrase: true, probe: 1 });
+  // wherever it occurs: ranked as the plain search with the same probe. A
+  // probe leaving a term out is a union's: an intersection refuses it.
+  const probed = await tiny.search("tokyo chuo", { phrase: true, any: true, probe: 1 });
   assert.deepEqual(probed.probed.map((p) => p.term), ["chuo"]);
-  assert.deepEqual(docs(probed), docs(await tiny.search("tokyo chuo", { probe: 1 })));
+  assert.deepEqual(docs(probed), docs(await tiny.search("tokyo chuo", { any: true, probe: 1 })));
   assert.deepEqual(docs(probed), [1, 3]);
 });
 
@@ -561,4 +562,139 @@ test("a URL is fetched with the fetch it is given", async () => {
   const index = await MokujiIndex.open("https://example.invalid/tiny.mokuji", { fetch: fakeFetch });
   assert.deepEqual(docs(await index.search("tokyo chuo")), [1]);
   assert.ok(asked.length > 0 && asked.every((url) => url === "https://example.invalid/tiny.mokuji"));
+});
+
+// --- query arguments -------------------------------------------------------------
+
+test("an intersection refuses a probe that leaves a term out", async () => {
+  // It would return documents lacking the terms it did not read, as `mokuji
+  // search` refuses to. A probe that reads every term changes nothing.
+  const tiny = await fixture("tiny");
+  tiny.resetStats();
+  for (const probe of [0, 1]) {
+    await assert.rejects(tiny.search("tokyo chuo", { probe }), /an intersection needs every term/);
+    await assert.rejects(tiny.rank(["tokyo", "chuo"], { probe }), MokujiError);
+  }
+  assert.equal(tiny.stats.requests, 0);
+  assert.deepEqual(docs(await tiny.search("tokyo chuo", { probe: 2 })), docs(await tiny.search("tokyo chuo")));
+});
+
+test("a boost without document lengths is refused", async () => {
+  // No document lengths, no scores: the column would have nothing to be
+  // added to, and the results would come in document order unboosted.
+  const dict = await fixture("dict");
+  dict.resetStats();
+  await assert.rejects(
+    dict.search("東京都千代田区丸の内1丁目1番1号", { boost: "importance" }),
+    (error) => error instanceof MokujiError && /no document lengths/.test(error.message),
+  );
+  assert.equal(dict.stats.requests, 0);
+});
+
+test("a limit of zero reads nothing, and a negative one is refused", async () => {
+  const tiny = await fixture("tiny");
+  const names = await fixture("names");
+  tiny.resetStats();
+  names.resetStats();
+  const found = await tiny.search("tokyo chuo", { limit: 0 });
+  assert.deepEqual([found.results, found.matched], [[], 0]);
+  assert.deepEqual((await tiny.lookup("c", 0)).results, []);
+  assert.deepEqual((await tiny.lookup("", 0)).results, []);
+  assert.deepEqual((await tiny.complete("o", 0)).docs, []);
+  // From the completions section, or past it, alike.
+  assert.deepEqual((await names.complete("t", 0)).docs, []);
+  assert.deepEqual((await names.complete("tokyo", 0)).docs, []);
+  assert.deepEqual(await tiny.prefix("", 0), []);
+  assert.deepEqual(await lookupPrefix(tiny, "c", 0, ["chuo"]), []);
+  assert.equal(tiny.stats.requests, 0);
+  assert.equal(names.stats.requests, 0);
+
+  for (const ask of [
+    () => tiny.search("tokyo", { limit: -1 }),
+    () => tiny.lookup("c", -1),
+    () => tiny.complete("o", -1),
+    () => tiny.completeDocs("o", -1),
+    () => tiny.prefix("c", -1),
+    () => lookupPrefix(tiny, "c", -1),
+    () => tiny.search("tokyo", { any: true, probe: -1 }),
+  ]) {
+    await assert.rejects(ask(), RangeError);
+  }
+  assert.equal(tiny.stats.requests, 0);
+
+  // What the options refuse is refused all the same.
+  const dict = await fixture("dict");
+  await assert.rejects(dict.search("東京都", { limit: 0, phrase: true }), MokujiError);
+});
+
+test("a collection asked for nothing reads nothing, and refuses a negative limit", async () => {
+  const collection = await MokujiCollection.of(
+    [await fixture("names"), await fixture("names-delta")],
+    parseManifest(await readFile(`${FIXTURES}collection.json`, "utf8")),
+  );
+  collection.resetStats();
+  const complete = await collection.complete("t", 0);
+  assert.deepEqual([complete.hits, complete.consulted], [[], []]);
+  const candidates = await collection.candidates("t", 0);
+  assert.deepEqual([candidates.hits, candidates.consulted], [[], []]);
+  const search = await collection.search("tokyo", 0);
+  assert.deepEqual([search.hits, search.matched], [[], 0]);
+  assert.equal(collection.stats.requests, 0);
+  for (const ask of [
+    () => collection.complete("t", -1),
+    () => collection.candidates("t", -1),
+    () => collection.search("tokyo", -1),
+    () => collection.liveIn(0, "t", -1),
+  ]) {
+    await assert.rejects(ask(), RangeError);
+  }
+});
+
+test("a region that leaves no segment answers nothing", async () => {
+  // Every segment states a region and none is France's, so none is left: the
+  // collection opens, and every question has the empty answer.
+  const manifest = parseManifest(await readFile(`${FIXTURES}collection.json`, "utf8"));
+  manifest.segments = manifest.segments.filter((s) => s.region);
+  const delta = await fixtureBytes("names-delta");
+  const collection = await MokujiCollection.open(manifest, () => bytesSource(delta), { countries: ["FR"] });
+  assert.equal(collection.segments.length, 0);
+  assert.equal(collection.normalize("Tokyo"), "Tokyo");
+  assert.deepEqual((await collection.complete("Tokyo")).hits, []);
+  assert.deepEqual((await collection.candidates("Tokyo")).hits, []);
+  const search = await collection.search("Tokyo");
+  assert.deepEqual([search.terms, search.matched], [["Tokyo"], 0]);
+});
+
+test("lookupPrefix: the longest reading is the longest in characters", async () => {
+  // `𠀀𠀁` is two characters and four UTF-16 units; `丁目番` is three of
+  // each. The longer in characters is the one the fallback takes.
+  const builder = new MokujiBuilder();
+  for (const term of ["丁目番", "𠀀𠀁"]) {
+    builder.addDocument(term);
+  }
+  builder.addPosting("丁目番", 0);
+  builder.addPosting("𠀀𠀁", 1);
+  const index = await MokujiIndex.open(
+    bytesSource(
+      await builder.finish(
+        encodeMetadata({ generation: 1, sources: [{ contentHash: "sha2-256:" + "0".repeat(64) }], tokenizerId: "identity" }),
+      ),
+    ),
+  );
+  const hits = await lookupPrefix(index, "丁目番地Z", 10, ["𠀀𠀁Z", "丁目番Z"]);
+  assert.deepEqual(hits.map((h) => [h.term, h.match]), [["丁目番", "within"]]);
+});
+
+test("a country is two letters in either case", async () => {
+  // `jp` is `JP`, rather than a code no region states, which would leave out
+  // every segment that states one.
+  const manifest = parseManifest(await readFile(`${FIXTURES}collection.json`, "utf8"));
+  const bytes = {};
+  for (const s of manifest.segments) bytes[s.path] = await fixtureBytes(s.path.replace(/\.mokuji$/, ""));
+  const sourceFor = (path) => bytesSource(bytes[path]);
+  const lower = await MokujiCollection.open(manifest, sourceFor, { countries: ["jp"] });
+  assert.equal(lower.segments.length, 2);
+  for (const code of ["JPN", "J", "1P", "日本", ""]) {
+    await assert.rejects(MokujiCollection.open(manifest, sourceFor, { countries: [code] }), RangeError, code);
+  }
 });

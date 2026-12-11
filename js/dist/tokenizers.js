@@ -164,11 +164,13 @@ export const SPLITTERS = {
 export const TOKENIZERS = {
     "space-split": (q) => q,
     identity: (q) => q,
-    bigram: (q) => q,
+    // Each piece of a term is lowercased after NFKC, so a prefix is too, and
+    // not split.
+    bigram: (q) => q.normalize("NFKC").toLowerCase(),
     "ja-address": jaAddress,
-    // The same normalization as `ja-address`; only the token boundary differs,
-    // and a prefix is not split in either.
-    "ja-address-bigram": jaAddress,
+    // The same normalization as `ja-address`, and lowercased as the bigrams
+    // are; a prefix is not split.
+    "ja-address-bigram": (q) => jaAddress(q).toLowerCase(),
     // What was typed is a prefix of one name, so it is normalized, not split.
     "name-list": nameList,
 };

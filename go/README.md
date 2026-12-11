@@ -40,6 +40,19 @@ hits, err := fuzzy.Search(ctx, "和光市", mokuji.Boost("municipality"))
 fuzzy.Search(ctx, "千代田区丸乃内", mokuji.Any(), mokuji.Probe(6), mokuji.LengthNorm(0))
 ```
 
+`Probe` belongs with `Any`: an intersection needs every term, so a probe that
+leaves one out without `Any` is refused with `ErrProbeIntersection` rather
+than return documents lacking the terms it did not read. A `Boost` in a file
+without document lengths is refused too, as a `*FormatError`, since there are
+no scores to add it to.
+
+A limit is how many come back. Zero asks for nothing and reads nothing —
+`Search` then matches nothing, and `Rank` is what counts the matches — and a
+negative limit is refused with `ErrNegativeLimit`. `Prefix` takes
+`math.MaxInt` for every term. `Lookup`'s limit counts terms, not documents,
+since a term can name several; `LookupPrefix`, `Complete` and a collection's
+queries count documents.
+
 `Filter` keeps only the documents a function accepts, before ranking and
 before any payload is read. Asking for more results and discarding some costs
 the payload of every one discarded, and the payload is most of what a query
@@ -116,8 +129,11 @@ in one.
 A refusal is a `*FormatError` for a file or a manifest that cannot be read, a
 `*NoColumnError` for a boost column the file lacks, and a `*BuildError` for
 what a `Builder` will not write; `Locate` returns `ErrNotCoverings` and
-`ErrRings`, and `ApplicationSection` an error that is
-`ErrNotApplicationSection`.
+`ErrRings`, `ApplicationSection` an error that is
+`ErrNotApplicationSection`, a query an error that is `ErrNegativeLimit` for
+a negative limit or probe or `ErrProbeIntersection` for a probe without `Any`
+that leaves a term out, and a collection's countries an error that is
+`ErrCountryCode` for a code that is not two letters.
 
 ### A collection
 
@@ -135,6 +151,10 @@ found, err := collection.Search(ctx, "Tokyo", 10) // found.Hits, found.Payloads,
 `ParseManifest` reads a manifest with the checks a collection opens with,
 `Within` restricts it to some countries, and `JSON` writes it as the Rust
 crate does, byte for byte, so that one collection is written down one way.
+`CollectionOptions.Countries` are two ASCII letters each, in either case
+(`jp` is `JP`); anything else is refused with `ErrCountryCode`, where it would
+match no region and leave out every segment that states one. `Within` itself
+matches codes as the manifest writes them.
 
 `CollectionOf(indexes, manifest)` makes a collection of files already open,
 in the order given, with the checks `NewCollection` makes and no read. With

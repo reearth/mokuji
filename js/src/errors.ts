@@ -2,9 +2,11 @@
 //
 // A file that breaks a rule of SPEC.md, a query the file cannot answer and a
 // server that does not honour a range are refused with `MokujiError`; a
-// builder given what it cannot write refuses with `BuildError`. Anything else
-// that escapes — a TypeError, a RangeError — is the library tripping, and a
-// bug.
+// builder given what it cannot write refuses with `BuildError`. An argument
+// no call could take is refused as JavaScript refuses one: a `payloadAs` that
+// is neither with a TypeError, a negative limit or probe, or a country that is
+// not two letters, with a RangeError. Anything
+// else that escapes is the library tripping, and a bug.
 
 /** A file, a manifest or a query refused: what the Rust reader's `Error` and
  * the Python reader's `MokujiError` say. */

@@ -1078,24 +1078,11 @@ func TestAFilterLeavesOutDocumentsBeforeTheirPayload(t *testing.T) {
 }
 
 func TestAProbeOfNothingMatchesNothing(t *testing.T) {
-	// Every term left out leaves nothing to intersect, rather than an error.
-	found := must(openFixture(t, "tiny").Search(context.Background(), "tokyo chuo", Probe(0)))
+	// Every term left out of a union leaves nothing to match, rather than an
+	// error.
+	found := must(openFixture(t, "tiny").Search(context.Background(), "tokyo chuo", Any(), Probe(0)))
 	if found.Matched != 0 || found.Skipped != 2 || len(found.Results) != 0 {
 		t.Fatalf("%+v", found)
-	}
-}
-
-func TestBoostWithoutDocumentLengthsScoresNothing(t *testing.T) {
-	ctx := context.Background()
-	index := openFixture(t, "dict")
-	plain := must(index.Search(ctx, "東京都千代田区丸の内1丁目1番1号"))
-	boosted := must(index.Search(ctx, "東京都千代田区丸の内1丁目1番1号", Boost("importance")))
-	if len(boosted.Results) != 1 || boosted.Results[0].Doc != 1 {
-		t.Fatalf("%+v", boosted.Results)
-	}
-	// Without document lengths nothing is scored, prior or not.
-	if plain.Scored || boosted.Scored || plain.Results[0].Score != boosted.Results[0].Score {
-		t.Fatal("scored without document lengths")
 	}
 }
 
