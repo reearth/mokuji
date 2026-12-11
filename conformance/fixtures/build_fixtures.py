@@ -271,6 +271,10 @@ def locate(data, lat, lon):
     has_positions = bool(flags & FLAG_HAS_POSITIONS)
     num_docs = int.from_bytes(header[16:24], "little")
     meta = decode_cbor(resident[SEC_META])
+    tokenizer = meta.get("tokenizer")
+    assert isinstance(tokenizer, dict) and isinstance(tokenizer.get("id"), str) and tokenizer["id"], (
+        "a tokenizer with no id"
+    )
     if "profile" in meta:
         params = meta["profile"]["params"]
         precisions, geometry, fields = params["precisions"], params["geometry"], params.get("fields")
@@ -1100,6 +1104,10 @@ def load_resident(f):
         assert held, "the digest section is empty"
         assert held[0] != DIGEST_SHA2_256 or len(held) == DIGEST_LEN, "a SHA-256 digest is not 33 bytes"
     meta = decode_cbor(resident[SEC_META])
+    tokenizer = meta.get("tokenizer")
+    assert isinstance(tokenizer, dict) and isinstance(tokenizer.get("id"), str) and tokenizer["id"], (
+        "a tokenizer with no id"
+    )
     if "profile" in meta:
         # Which profiles there are is the registry's; the shape is SPEC.md 6's.
         profile = meta["profile"]
@@ -1180,7 +1188,9 @@ def term_entries(block, has_positions, has_freqs, num_docs):
     expected = first_term_id
     for i in range(count):
         term_id = first_term_id + i
+        previous = key
         key, pos = read_front_coded(block, pos, key)
+        assert i == 0 or key > previous, "terms within a block do not increase"
         doc_freq, pos = read_varint(block, pos)
         delta, pos = read_varint(block, pos)
         offset = delta if offset is None else offset + delta
@@ -2271,6 +2281,48 @@ def malformed_digest_length(d):
     return d
 
 
+def built_dict_with_tokenizer(tokenizer):
+    # Built rather than edited: `dict`, its metadata's tokenizer replaced.
+    data, _ = build(
+        documents=DICT_DOCUMENTS,
+        decimals=6,
+        corpus_name="dict.corpus.txt",
+        tokenizer_id="identity",
+        columns=[("importance", 0, [40, 90, 85, 70, 60])],
+        meta={"tokenizer": tokenizer},
+    )
+    return bytearray(data)
+
+
+def malformed_tokenizer_no_id(_):
+    # A tokenizer with params and no id (SPEC.md 6).
+    return built_dict_with_tokenizer({"params": {}})
+
+
+def malformed_tokenizer_id_empty(_):
+    # A tokenizer whose id is empty text, which names none (SPEC.md 6).
+    return built_dict_with_tokenizer({"id": "", "params": {}})
+
+
+def malformed_term_block_out_of_order(d):
+    # `tiny`'s second block holds `osaka` then `shibuya`, which shares nothing
+    # with it; as `ahibuya` it sorts before it. Asked for `shibuya`, a reader
+    # that does not check the order finds nothing and says nothing.
+    fields = entry_fields(d, "osaka")
+    block_at = u(d, section_entries(d)[SEC_TERM_BLOCK_OFFSETS][1] + fields["ordinal"] * 8, 8)
+    at = d.index(b"shibuya", block_at)
+    assert d[at - 2 : at] == bytes([0, 7]), d[at - 2 : at]
+    return set_byte(d, at, ord("a"))
+
+
+def malformed_table_length_huge(d):
+    # A section table of 4 GiB, starting where it does, in a file of a few
+    # hundred bytes: refused before it is read, and before anything is sized
+    # from it (SPEC.md 8).
+    put(d, 40, 4, 0xFFFFFFFF)
+    return d
+
+
 def malformed_column_twice(_):
     # Built rather than edited: two columns by one name.
     data, _ = build(
@@ -2408,6 +2460,10 @@ MALFORMED = {
     "varint-overlong": ("dict-deflate", malformed_varint_overlong),
     "unit-trailing-bytes": ("dict-deflate", malformed_unit_trailing_bytes),
     "column-name-not-utf8": ("dict", malformed_column_name_not_utf8),
+    "tokenizer-no-id": ("dict", malformed_tokenizer_no_id),
+    "tokenizer-id-empty": ("dict", malformed_tokenizer_id_empty),
+    "term-block-out-of-order": ("tiny", malformed_term_block_out_of_order),
+    "table-length-huge": ("tiny", malformed_table_length_huge),
 }
 
 

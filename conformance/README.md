@@ -64,6 +64,13 @@ it refuses the file with its own error, on opening it or on the case's
 question, rather than answering, crashing, or allocating what a forged count
 asks for. `build_fixtures.py` makes them, and says for each what it broke.
 
+A case's `refused_at` names the step where the refusal has to come: `open`,
+or for a term `lookup`, `postings` or `payload`, or for a prefix `complete`.
+Refused with any error at all, a file with a postings run naming a document
+past the end passes in a reader that reads the run as it is and only trips
+over the payload of the document that is not there. Naming the step makes
+the case about the rule it broke.
+
 Byte flips and fuzzing show that a reader survives garbage; they do not show
 which rules it enforces, since a reader that checks only that its reads stay in
 the file survives most of them. These cases name the rule.

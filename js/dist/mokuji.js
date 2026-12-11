@@ -86,11 +86,10 @@ function scaled(value, exponent) {
     if (exponent >= 0)
         return String(value) + "0".repeat(exponent);
     const digits = -exponent;
-    const unit = 10 ** digits;
-    const sign = value < 0 ? "-" : "";
-    const magnitude = Math.abs(value);
-    const whole = Math.floor(magnitude / unit);
-    return `${sign}${whole}.${String(magnitude % unit).padStart(digits, "0")}`;
+    const unit = 10n ** BigInt(digits);
+    const sign = value < 0n ? "-" : "";
+    const magnitude = value < 0n ? -value : value;
+    return `${sign}${magnitude / unit}.${String(magnitude % unit).padStart(digits, "0")}`;
 }
 // How much to ask for when opening. The resident set is sized to be fetched in
 // one request; this is a reader's guess at how large that is, not a property of
@@ -352,6 +351,21 @@ class Cursor {
             if ((byte & 0x80) === 0)
                 return value;
             shift *= 128;
+        }
+        throw new MokujiError("varint is longer than ten bytes");
+    }
+    /** A varint as `varint` reads it, exactly, past 2^53 too. */
+    varintBig() {
+        let value = 0n;
+        for (let i = 0; i < 10; i++) {
+            const byte = this.bytes[this.pos++];
+            if (byte === undefined)
+                throw new MokujiError("truncated varint");
+            if (i === 9 && (byte & 0x7f) > 1)
+                throw new MokujiError("varint overflows 64 bits");
+            value |= BigInt(byte & 0x7f) << BigInt(7 * i);
+            if ((byte & 0x80) === 0)
+                return value;
         }
         throw new MokujiError("varint is longer than ten bytes");
     }
@@ -635,13 +649,16 @@ const isMap = (value) => value !== null && typeof value === "object" && !Array.i
 const field = (value, key) => isMap(value) ? value[key] : undefined;
 /**
  * The file a metadata source entry binds this one to (SPEC.md §6.1), null
- * when it states none, or a reason when it states one wrongly: a digest that
- * is not text in `<algorithm>:<lowercase hex>` form, or one without a length.
+ * when it states none, or a reason when it states one wrongly: an entry that
+ * is not a map, as every entry is (SPEC.md §6), a digest that is not text in
+ * `<algorithm>:<lowercase hex>` form, or one without a length.
  * `boundTo` refuses such an entry when it is asked about a pair, as Rust's
  * `Index::bound_to` does; Rust's `MokujiIndex`, which decodes the metadata
  * into types when it opens a file, refuses the file then.
  */
 function boundOf(entry) {
+    if (!isMap(entry))
+        return "a metadata source is not a map";
     const digest = field(entry, "digest");
     if (digest === undefined)
         return null;
@@ -670,11 +687,10 @@ export class MokujiIndex {
     /** Called with every range request, so a page can show the requests
      * themselves rather than a count of them. */
     onRequest = null;
-    /** The file's length, once a response has said. */
+    /** The file's length, once the source has said it: a `Blob` and a source
+     * with a `size` do from the start, a URL in its first answer, by a
+     * Content-Range total or a whole body; undefined where it never does. */
     fileLength;
-    /** @internal Bytes the opening read found, so at least the file's length
-     * where that length is not known. */
-    openedBytes = 0;
     /** What fetches a URL; the global `fetch` unless `open` was given one. */
     fetchUrl;
     /** The whole term blocks section and where it starts, when it is held
@@ -783,17 +799,40 @@ export class MokujiIndex {
         const response = await fetchUrl(this.source, {
             headers: { Range: `bytes=${offset}-${offset + length - 1}` },
         });
-        if (response.status !== 206) {
-            throw new MokujiError(`the server ignored the Range header (status ${response.status}); ` +
-                `Mokuji needs range requests to be honoured`);
+        const ignored = () => new MokujiError(`the server ignored the Range header (status ${response.status}); ` +
+            `Mokuji needs range requests to be honoured`);
+        let bytes;
+        if (response.status === 200 && offset === 0) {
+            // Some servers answer a range that reaches past the end of a small
+            // file with the whole of it. The whole body is the file, and says its
+            // length; a body longer than was asked is a server that ignored the
+            // range, and is refused as one, before it is read where it says so.
+            const declared = response.headers.get("Content-Length");
+            if (declared !== null && Number(declared) > length)
+                throw ignored();
+            bytes = new Uint8Array(await response.arrayBuffer());
+            if (bytes.length > length)
+                throw ignored();
+            this.fileLength ??= bytes.length;
         }
-        const range = response.headers.get("Content-Range");
-        // `bytes 0-99/*` says the length is not known, and is left so; only a
-        // total of digits is a length, as the other languages read it.
-        const total = range?.split("/")[1]?.trim() ?? "";
-        if (/^[0-9]+$/.test(total) && this.fileLength === undefined)
-            this.fileLength = Number(total);
-        const bytes = new Uint8Array(await response.arrayBuffer());
+        else {
+            if (response.status !== 206)
+                throw ignored();
+            // `bytes first-last/total`. A range that starts anywhere but where it
+            // was asked to is other bytes, however many there are of them (SPEC.md
+            // §8). `bytes 0-99/*` says the length is not known, and is left so;
+            // only a total of digits is a length, as the other languages read it.
+            // Read alike in every language: spaces and tabs around it, one space
+            // after the unit, ASCII digits.
+            const range = /^[ \t]*bytes ([0-9]+)-([0-9]+)\/([0-9]+|\*)[ \t]*$/.exec(response.headers.get("Content-Range") ?? "");
+            if (!range || Number(range[1]) !== offset) {
+                throw new MokujiError(`the server answered bytes ${offset}-${offset + length - 1} with ` +
+                    `${response.headers.get("Content-Range") ?? "no Content-Range"}`);
+            }
+            if (range[3] !== "*" && this.fileLength === undefined)
+                this.fileLength = Number(range[3]);
+            bytes = new Uint8Array(await response.arrayBuffer());
+        }
         this.stats.requests += 1;
         this.stats.bytes += bytes.length;
         if (this.onRequest)
@@ -819,16 +858,23 @@ export class MokujiIndex {
         // a layout that puts all of it at the head of the file for exactly this.
         const expected = options.expectedLength;
         const hint = Number.isSafeInteger(expected) && expected >= HEADER_LEN ? expected : undefined;
-        let asked = openPrefixLength(index.fileLength ?? hint);
-        // Where the expected length would be read whole, one byte more shows a
-        // longer file, whose read is then not short, as the length it is not.
-        if (index.fileLength === undefined && asked === hint)
-            asked += 1;
+        const asked = openPrefixLength(index.fileLength ?? hint);
         const prefix = await index.read(0, asked, true);
-        index.openedBytes = prefix.length;
-        // Fewer bytes than asked for is the whole file.
-        if (prefix.length < asked)
-            index.fileLength ??= prefix.length;
+        // A source may learn the length from its first answer, as a URL does,
+        // and say it then, as Go's Sizer and Python's `size` may.
+        const size = typeof index.source === "string" ? undefined : index.source.size;
+        if (index.fileLength === undefined && Number.isSafeInteger(size) && size >= 0)
+            index.fileLength = size;
+        // Fewer bytes than asked for is the whole file only where the source
+        // says how long the file is, as a size, a Content-Range total or a whole
+        // body does, and says this. Otherwise a short read is indistinguishable
+        // from a source that stopped early, and a file cut short would open as
+        // whole, as the Rust reader refuses to (SPEC.md §8).
+        if (prefix.length < asked && index.fileLength !== prefix.length) {
+            throw new MokujiError(index.fileLength === undefined
+                ? `the source answered ${prefix.length} of the ${asked} bytes asked when opening, and cannot say how long the file is`
+                : `the source answered ${prefix.length} of the ${asked} bytes asked when opening, of a file of ${index.fileLength}`);
+        }
         if (prefix.length < HEADER_LEN)
             throw new MokujiError("not a Mokuji file");
         const view = new DataView(prefix.buffer, prefix.byteOffset);
@@ -953,7 +999,14 @@ export class MokujiIndex {
         // One item and nothing after it, as the Rust reader requires: bytes past
         // the item are a section that says more than it can be read as.
         index.meta = decodeCbor(await resident(SECTION.META));
-        index.tokenizerId = text(field(field(index.meta, "tokenizer"), "id")) ?? "identity";
+        // Required (SPEC.md §6), as the Rust reader requires it: read as
+        // `identity`, a file of normalized terms would be searched as typed and
+        // miss them without saying why. An empty id names none, and is refused
+        // as a missing one is.
+        const tokenizerId = text(field(field(index.meta, "tokenizer"), "id"));
+        if (!tokenizerId)
+            throw new MokujiError("metadata tokenizer has no id");
+        index.tokenizerId = tokenizerId;
         const generation = field(index.meta, "generation");
         index.generation = Number.isSafeInteger(generation) && generation >= 0 ? generation : 0;
         // SPEC.md §6 makes its shape the format's, so a profile without an id or a
@@ -1206,7 +1259,14 @@ export class MokujiIndex {
         // an inline entry's first document is written against (SPEC.md §5.3.4).
         let expected = firstTermId;
         for (let i = 0; i < entryCount; i++) {
+            const previous = key;
             key = cursor.key(key);
+            // A lookup stops at the first term past the one it wants, so a block
+            // out of order would hide the terms after it (SPEC.md §5.3.4), as the
+            // other readers refuse it.
+            if (i > 0 && compare(key, previous) <= 0) {
+                throw new MokujiError("terms within a block are not strictly increasing");
+            }
             const termId = firstTermId + i;
             const docFreq = cursor.varint();
             const delta = cursor.varint();
@@ -1231,7 +1291,17 @@ export class MokujiIndex {
                 if (docs[0] < 0 || docs[docs.length - 1] >= this.numDocs) {
                     throw new MokujiError("inline postings name a missing document");
                 }
-                const freqs = docs.map(() => (hasFreqs ? cursor.varint() + 1 : 1));
+                // As a run's frequencies are read (`group`): one past 2^53 is no
+                // number this reader holds exactly, and is refused, which refuses
+                // the frequency of 2^64 the Rust reader refuses with it.
+                const freqs = docs.map(() => {
+                    if (!hasFreqs)
+                        return 1;
+                    const stored = cursor.varint();
+                    if (stored >= 2 ** 53)
+                        throw new MokujiError("a frequency exceeds what this reader can hold exactly");
+                    return stored + 1;
+                });
                 entry.inline = { docs, freqs };
                 expected = docs[docs.length - 1] + 1;
             }
@@ -1255,8 +1325,8 @@ export class MokujiIndex {
      * without a digest.
      *
      * Both are held once the files are open, so this costs no read. A source
-     * entry whose digest is malformed is refused here, as the Rust reader
-     * refuses it.
+     * entry that is not a map, or whose digest is malformed, makes this throw
+     * rather than answer, as the Rust reader does (SPEC.md §6.1).
      */
     boundTo(source) {
         const digest = source.digest;
@@ -1490,11 +1560,18 @@ export class MokujiIndex {
             if (cursor.bytes[cursor.pos++] !== 0)
                 throw new MokujiError("unsupported postings codec");
             const count = cursor.varint();
+            // As the other readers refuse them (SPEC.md §8): a run of another
+            // length than its entry's doc_freq, or naming a document the file
+            // does not have, would be answered with documents that are not there.
+            if (count !== entry.docFreq)
+                throw new MokujiError("a postings run disagrees with its doc_freq");
             const docs = [];
             let current = null;
             // The first value is a document ID; the rest are gaps less one.
             for (const value of cursor.values(count)) {
                 current = current === null ? value : current + value + 1;
+                if (current >= this.numDocs)
+                    throw new MokujiError("a postings run names a document outside the index");
                 docs.push(current);
             }
             const freqs = hasFreqs ? cursor.values(count).map((f) => f + 1) : docs.map(() => 1);
@@ -1666,11 +1743,15 @@ export class MokujiIndex {
                 // Every entry up to the wanted one has to be decoded, because each is a
                 // difference from the one before it. A block is what gets fetched
                 // anyway, and it is sized so that this is cheap.
-                const values = new Array(valuesPerDoc).fill(0);
+                // In bigints, so that a value past 2^53 comes out exactly, and each
+                // sum wraps at 64 bits as the writer wrapped the difference that made
+                // it (SPEC.md §5.5.3), so that it reads as the other readers read it.
+                const values = new Array(valuesPerDoc).fill(0n);
                 for (let entry = 0; entry <= index; entry++) {
                     for (let i = 0; i < valuesPerDoc; i++) {
-                        const delta = unzigzag(cursor.varint());
-                        values[i] = entry === 0 ? delta : values[i] + delta;
+                        const raw = cursor.varintBig();
+                        const delta = raw & 1n ? -((raw + 1n) >> 1n) : raw >> 1n;
+                        values[i] = entry === 0 ? delta : BigInt.asIntN(64, values[i] + delta);
                     }
                 }
                 out.push(values.map((v) => scaled(v, exponent)).join(","));
@@ -1881,14 +1962,14 @@ export class MokujiIndex {
 }
 /** What a manifest says of one segment, against the file opened for it. */
 function checkSegment(s, index) {
-    // A reader MUST reject a segment whose length differs from the manifest's.
-    // One that cannot say its length is refused only when opening read more of
-    // it than the manifest says, and is otherwise taken on trust.
-    if (index.fileLength !== undefined && index.fileLength !== s.length) {
-        throw new MokujiError(`${s.path} is ${index.fileLength} bytes, not the ${s.length} the manifest says`);
+    // A reader MUST reject a segment whose length differs from the manifest's
+    // (MANIFEST.md §2), so one whose source cannot say its length, which
+    // could be any length, is refused as well rather than taken on trust.
+    if (index.fileLength === undefined) {
+        throw new MokujiError(`${s.path} cannot be checked against the ${s.length} bytes the manifest says: its source does not say its length`);
     }
-    if (index.fileLength === undefined && index.openedBytes > s.length) {
-        throw new MokujiError(`${s.path} is more than the ${s.length} bytes the manifest says`);
+    if (index.fileLength !== s.length) {
+        throw new MokujiError(`${s.path} is ${index.fileLength} bytes, not the ${s.length} the manifest says`);
     }
     const deletes = s.deletes ?? [];
     if (deletes.some((d, j) => d >= index.numDocs || (j > 0 && d <= deletes[j - 1]))) {
@@ -1967,14 +2048,10 @@ export class MokujiCollection {
         const base = typeof url === "string" ? new URL(url, here) : null;
         const segments = await Promise.all(manifest.segments.map(async (s) => {
             // The manifest says each file's length, so even a URL is opened with a
-            // read sized to it. Not a source `sourceFor` makes: one that says its
-            // length only by reading short would then not say it, and a file of
-            // another length would go unnoticed.
+            // read sized to it. A source that says its length is read as its
+            // length says, and one that cannot is refused below.
             const source = sourceFor(base ? new URL(s.path, base).href : s.path);
-            const index = await MokujiIndex.open(source, {
-                fetch: fetchUrl,
-                expectedLength: typeof source === "string" ? s.length : undefined,
-            });
+            const index = await MokujiIndex.open(source, { fetch: fetchUrl, expectedLength: s.length });
             // As each opens, so that a file the manifest misdescribes is refused
             // without waiting on the rest; `of` checks it again, at no cost.
             checkSegment(s, index);

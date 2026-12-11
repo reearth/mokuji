@@ -139,6 +139,21 @@ fn decode_rings_closes_each_ring_and_contains_is_even_odd() {
     assert!(matches!(decode_rings("0,x", 1.0), Err(Error::Rings)));
 }
 
+#[test]
+fn decode_rings_refuses_a_ring_of_an_odd_number_of_values() {
+    // Half a vertex is not dropped: the ring would close on another polygon.
+    assert!(matches!(
+        decode_rings("0,0,10,0,0,10,5", 1.0),
+        Err(Error::Rings)
+    ));
+    assert!(matches!(
+        decode_rings("0,0,10,0,0,10;7", 1.0),
+        Err(Error::Rings)
+    ));
+    // An empty ring holds no values, which is an even number of them.
+    assert_eq!(decode_rings("", 1.0).unwrap(), vec![Vec::<[f64; 2]>::new()]);
+}
+
 /// Rings as delta-int-1e5: the first vertex, then differences, unclosed.
 fn encode_rings(rings: &[Vec<[f64; 2]>]) -> String {
     rings

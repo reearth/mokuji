@@ -26,7 +26,10 @@ export declare const SECTION_POSITIONS: 96;
 export interface Source {
     read(offset: number, length: number): Promise<Uint8Array> | Uint8Array;
     /** The file's length in bytes, if the source knows it: offsets are then
-     * checked against it, and the opening read is sized to the file. */
+     * checked against it, and the opening read is sized to the file. Read
+     * before the opening read and again after it, so a source that learns the
+     * length from its first answer may say it then. Without it, a short
+     * opening read is refused, since nothing says the file ends there. */
     size?: number;
 }
 /** How to open a file. */
@@ -48,10 +51,8 @@ export interface OpenOptions {
      * `length`, for a source that cannot say it before the first read, as a URL
      * cannot; one shorter than a header is ignored. The opening read is sized
      * to it, as to a known length. Nothing else trusts it: offsets are checked
-     * against what the source says. A source that says its length only by
-     * reading short then says it only of a file shorter than this, so
-     * `MokujiCollection.open` passes it for a URL, which says its length in its
-     * first answer, and for nothing else. */
+     * against what the source says, and a read that comes back short of it is
+     * refused unless the source says the file is that long. */
     expectedLength?: number;
 }
 /** What a query cost, so a page can show it rather than claim it. */
@@ -234,11 +235,10 @@ export declare class MokujiIndex {
     /** Called with every range request, so a page can show the requests
      * themselves rather than a count of them. */
     onRequest: ((request: RequestInfo) => void) | null;
-    /** The file's length, once a response has said. */
+    /** The file's length, once the source has said it: a `Blob` and a source
+     * with a `size` do from the start, a URL in its first answer, by a
+     * Content-Range total or a whole body; undefined where it never does. */
     fileLength: number | undefined;
-    /** @internal Bytes the opening read found, so at least the file's length
-     * where that length is not known. */
-    openedBytes: number;
     /** What fetches a URL; the global `fetch` unless `open` was given one. */
     private readonly fetchUrl;
     /** The whole term blocks section and where it starts, when it is held
@@ -341,8 +341,8 @@ export declare class MokujiIndex {
      * without a digest.
      *
      * Both are held once the files are open, so this costs no read. A source
-     * entry whose digest is malformed is refused here, as the Rust reader
-     * refuses it.
+     * entry that is not a map, or whose digest is malformed, makes this throw
+     * rather than answer, as the Rust reader does (SPEC.md §6.1).
      */
     boundTo(source: MokujiIndex): boolean;
     /** One named column of per-document numbers, or undefined.

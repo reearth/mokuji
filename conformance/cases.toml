@@ -651,48 +651,62 @@ reads = 5
 # column read. Cleanly means the reader's own error, not a crash, a panic, or
 # an error the language raises for a bug such as an index out of range, and
 # without allocating what a count or length in the file asks for.
+#
+# `refused_at` says at which step the refusal has to come: `open`; for a
+# query, `lookup` (its dictionary entry), `postings` or `payload`; for a
+# prefix, `complete`. A rule enforced is refused where it is met, so a reader
+# that lets it through and is stopped later by another rule fails the case.
+# `term-index-out-of-order` states none: the Rust reader checks the term
+# index's order as a lookup walks it, and the others when they open the file.
 
 [[malformed]]
 name = "bad-magic"
 fixture = "malformed/bad-magic"
 rule = "SPEC.md §5.1: the magic does not match"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "unknown-major"
 fixture = "malformed/unknown-major"
 rule = "SPEC.md §5.1: a spec_major this version does not define"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "table-past-end"
 fixture = "malformed/table-past-end"
 rule = "SPEC.md §8: the section table runs past the end of the file"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "section-count-huge"
 fixture = "malformed/section-count-huge"
 rule = "SPEC.md §8: a section count of four billion, in a table of nine entries"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "section-past-end"
 fixture = "malformed/section-past-end"
 rule = "SPEC.md §8: the metadata section runs past the end of the file"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "block-past-end"
 fixture = "malformed/block-past-end"
 rule = "SPEC.md §8: the last term block ends past the end of the file"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "block-count-huge"
 fixture = "malformed/block-count-huge"
 rule = "SPEC.md §8: a term index of four billion blocks, in a few dozen bytes"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "term-index-out-of-order"
@@ -705,48 +719,56 @@ name = "implied-doc-freq"
 fixture = "malformed/implied-doc-freq"
 rule = "SPEC.md §5.3.4: implied postings with a doc_freq of 2"
 query = "chiyoda"
+refused_at = "postings"
 
 [[malformed]]
 name = "implied-past-index"
 fixture = "malformed/implied-past-index"
 rule = "SPEC.md §5.3.4: implied postings naming document 5 of 5"
 query = "東京都港区赤坂1丁目1番1号"
+refused_at = "postings"
 
 [[malformed]]
 name = "inline-doc-freq-zero"
 fixture = "malformed/inline-doc-freq-zero"
 rule = "SPEC.md §5.3.4: inline postings with a doc_freq of 0"
 query = "osaka"
+refused_at = "lookup"
 
 [[malformed]]
 name = "inline-past-index"
 fixture = "malformed/inline-past-index"
 rule = "SPEC.md §5.3.4: inline postings naming document 7 of 4"
 query = "osaka"
+refused_at = "lookup"
 
 [[malformed]]
 name = "run-past-index"
 fixture = "malformed/run-past-index"
 rule = "SPEC.md §5.4.2: a postings run naming document 7 of 6"
 query = "tokyo"
+refused_at = "postings"
 
 [[malformed]]
 name = "unit-length"
 fixture = "malformed/unit-length"
 rule = "SPEC.md §5.6: a compressed unit one byte shorter than it declares"
 query = "東京都千代田区丸の内1丁目1番1号"
+refused_at = "open"
 
 [[malformed]]
 name = "unit-length-huge"
 fixture = "malformed/unit-length-huge"
 rule = "SPEC.md §5.6, §8: a compressed unit declaring 2^62 bytes"
 query = "東京都千代田区丸の内1丁目1番1号"
+refused_at = "open"
 
 [[malformed]]
 name = "positions-without-freqs"
 fixture = "malformed/positions-without-freqs"
 rule = "SPEC.md §5.1.1: HAS_POSITIONS without HAS_FREQS"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "completion-order"
@@ -754,6 +776,7 @@ fixture = "malformed/completion-order"
 rule = "SPEC.md §5.3.5: completion prefixes that do not increase"
 prefix = "bl"
 limit = 2
+refused_at = "open"
 
 [[malformed]]
 name = "completion-past-index"
@@ -761,6 +784,7 @@ fixture = "malformed/completion-past-index"
 rule = "SPEC.md §5.3.5: a completion listing document 6 of 6"
 prefix = "bl"
 limit = 2
+refused_at = "open"
 
 [[malformed]]
 name = "completion-twice"
@@ -768,60 +792,70 @@ fixture = "malformed/completion-twice"
 rule = "SPEC.md §5.3.5: a completion listing one document twice"
 prefix = "bl"
 limit = 2
+refused_at = "open"
 
 [[malformed]]
 name = "column-twice"
 fixture = "malformed/column-twice"
 rule = "SPEC.md §5.8: two attribute columns by one name"
 attribute = "importance"
+refused_at = "open"
 
 [[malformed]]
 name = "unassigned-postings-codec"
 fixture = "malformed/unassigned-postings-codec"
 rule = "SPEC.md §5.4: a postings run in codec 1, which is unassigned"
 query = "tokyo"
+refused_at = "postings"
 
 [[malformed]]
 name = "unknown-section-codec"
 fixture = "malformed/unknown-section-codec"
 rule = "SPEC.md §5.6: term blocks in section codec 3, which this version does not define"
 query = "tokyo"
+refused_at = "lookup"
 
 [[malformed]]
 name = "unknown-payload-codec"
 fixture = "malformed/unknown-payload-codec"
 rule = "SPEC.md §5.5.1: payload in codec 2, which this version does not define"
 query = "tokyo"
+refused_at = "payload"
 
 [[malformed]]
 name = "digest-length"
 fixture = "malformed/digest-length"
 rule = "SPEC.md §5.9: a SHA-256 digest section of 32 bytes, not 33"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "chunk-index-alone"
 fixture = "malformed/chunk-index-alone"
 rule = "SPEC.md §5.5.1a: a payload offset chunk index without the chunks"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "chunk-holds-none"
 fixture = "malformed/chunk-holds-none"
 rule = "SPEC.md §5.5.1a: payload offset chunks of zero blocks"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "chunk-past-payload"
 fixture = "malformed/chunk-past-payload"
 rule = "SPEC.md §8: a chunk places a payload block past the end of the payload section"
 query = "osaka"
+refused_at = "payload"
 
 [[malformed]]
 name = "chunk-both-forms"
 fixture = "malformed/chunk-both-forms"
 rule = "SPEC.md §5.5.1a: payload offsets both resident and in chunks"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "chunk-overlap"
@@ -829,123 +863,172 @@ fixture = "malformed/chunk-overlap"
 rule = "SPEC.md §5.5.1a: a chunk that does not begin where the chunk before it ends"
 # `chuo` names documents 1 and 3, in the first chunk and the second.
 query = "chuo"
+refused_at = "payload"
 
 [[malformed]]
 name = "chunk-zero-length"
 fixture = "malformed/chunk-zero-length"
 rule = "SPEC.md §5.5.1a: a payload block of length zero"
 query = "tokyo"
+refused_at = "payload"
 
 [[malformed]]
 name = "profile-no-id"
 fixture = "malformed/profile-no-id"
 rule = "SPEC.md §6: a profile with no id"
 query = "outer"
+refused_at = "open"
 
 [[malformed]]
 name = "profile-no-params"
 fixture = "malformed/profile-no-params"
 rule = "SPEC.md §6: a profile with no params map"
 query = "outer"
+refused_at = "open"
 
 [[malformed]]
 name = "postings-not-raw"
 fixture = "malformed/postings-not-raw"
 rule = "SPEC.md §5.2, §5.6: a postings section in codec 1"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "positions-not-raw"
 fixture = "malformed/positions-not-raw"
 rule = "SPEC.md §5.2, §5.6: a positions section in codec 1, which a term's postings never read"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "positions-not-raw-unflagged"
 fixture = "malformed/positions-not-raw-unflagged"
 rule = "SPEC.md §5.2: a positions section in codec 1, in a file without HAS_POSITIONS"
 query = "東京都千代田区丸の内1丁目1番1号"
+refused_at = "open"
 
 [[malformed]]
 name = "postings-missing"
 fixture = "malformed/postings-missing"
 rule = "SPEC.md §5.2: no postings section"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "positions-missing"
 fixture = "malformed/positions-missing"
 rule = "SPEC.md §5.2: HAS_POSITIONS, and no positions section"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "run-outside-section"
 fixture = "malformed/run-outside-section"
 rule = "SPEC.md §8: a postings run ending a byte past its section, still in the file"
 query = "tokyo"
+refused_at = "postings"
 
 [[malformed]]
 name = "term-block-outside-section"
 fixture = "malformed/term-block-outside-section"
 rule = "SPEC.md §8: the last term block ending a byte past its section, still in the file"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "term-block-offsets-repeat"
 fixture = "malformed/term-block-offsets-repeat"
 rule = "SPEC.md §5.3.3: two term block offsets that are equal, an empty block"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "payload-offsets-repeat"
 fixture = "malformed/payload-offsets-repeat"
 rule = "SPEC.md §5.5.1: two payload offsets that are equal, an empty block"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "term-block-offsets-longer"
 fixture = "malformed/term-block-offsets-longer"
 rule = "SPEC.md §5.3.3: term block offsets eight bytes longer than block_count + 1 offsets"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "payload-offsets-longer"
 fixture = "malformed/payload-offsets-longer"
 rule = "SPEC.md §5.5.1: payload offsets eight bytes longer than block_count + 1 offsets"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "docs-per-block-zero"
 fixture = "malformed/docs-per-block-zero"
 rule = "SPEC.md §5.5.1: a docs_per_block of zero"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "doc-lengths-trailing"
 fixture = "malformed/doc-lengths-trailing"
 rule = "SPEC.md §5.7: document lengths with a byte after their values"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "doc-lengths-cut-short"
 fixture = "malformed/doc-lengths-cut-short"
 rule = "SPEC.md §5.4.1: a bit-packed group of document lengths with its byte cut off"
 query = "tokyo"
+refused_at = "open"
 
 [[malformed]]
 name = "varint-overlong"
 fixture = "malformed/varint-overlong"
 rule = "SPEC.md §5.3.1: a compressed unit's length as a varint of eleven bytes"
 query = "東京都千代田区丸の内1丁目1番1号"
+refused_at = "open"
 
 [[malformed]]
 name = "unit-trailing-bytes"
 fixture = "malformed/unit-trailing-bytes"
 rule = "SPEC.md §5.6: a compressed unit with a byte after its deflate stream"
 query = "東京都千代田区丸の内1丁目1番1号"
+refused_at = "open"
 
 [[malformed]]
 name = "column-name-not-utf8"
 fixture = "malformed/column-name-not-utf8"
 rule = "SPEC.md §5.8: an attribute column whose name is not UTF-8, beside the one asked for"
 attribute = "importance"
+refused_at = "open"
+
+[[malformed]]
+name = "tokenizer-no-id"
+fixture = "malformed/tokenizer-no-id"
+rule = "SPEC.md §6: a tokenizer with no id"
+query = "東京都千代田区丸の内1丁目1番1号"
+refused_at = "open"
+
+[[malformed]]
+name = "tokenizer-id-empty"
+fixture = "malformed/tokenizer-id-empty"
+rule = "SPEC.md §6: a tokenizer whose id is empty"
+query = "東京都千代田区丸の内1丁目1番1号"
+refused_at = "open"
+
+[[malformed]]
+name = "term-block-out-of-order"
+fixture = "malformed/term-block-out-of-order"
+rule = "SPEC.md §5.3.4: terms within a block that do not increase"
+query = "shibuya"
+refused_at = "lookup"
+
+[[malformed]]
+name = "table-length-huge"
+fixture = "malformed/table-length-huge"
+rule = "SPEC.md §8: a section table of 4 GiB, in a file of a few hundred bytes"
+query = "tokyo"
+refused_at = "open"

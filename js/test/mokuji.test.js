@@ -16,10 +16,14 @@ import { MokujiCollection, MokujiError, MokujiIndex, bigram, jaAddress, nameList
 
 const CONFORMANCE = fileURLToPath(new URL("../../conformance/", import.meta.url));
 
+/** A byte source over bytes in memory, which says their length as a file does. */
+const sourceOf = (bytes) => ({ size: bytes.length, read: (offset, length) => bytes.subarray(offset, offset + length) });
+
 /** A byte source over a file, so the reader can be run without a server. */
 async function fileSource(name) {
   const bytes = new Uint8Array(await readFile(`${CONFORMANCE}fixtures/${name}.mokuji`));
   return {
+    size: bytes.length,
     read: (offset, length) => bytes.subarray(offset, offset + length),
   };
 }
@@ -186,7 +190,7 @@ test("gives a file's digest, and states a bound source's", async () => {
 
 test("a digest by an algorithm the reader does not know is none, and nothing is bound to it", async () => {
   const bytes = new Uint8Array(await readFile(`${CONFORMANCE}fixtures/names.mokuji`));
-  const names = await MokujiIndex.open({ read: (offset, length) => bytes.subarray(offset, offset + length) });
+  const names = await MokujiIndex.open(sourceOf(bytes));
   const at = names.sections.get(0x0002).offset;
   const unknown = bytes.slice();
   unknown[at] = 2;
@@ -195,7 +199,7 @@ test("a digest by an algorithm the reader does not know is none, and nothing is 
   const entry = 64 + 24;
   assert.equal(unknown[entry], 0x02);
   new DataView(unknown.buffer).setBigUint64(entry + 16, 32n, true);
-  const index = await MokujiIndex.open({ read: (offset, length) => unknown.subarray(offset, offset + length) });
+  const index = await MokujiIndex.open(sourceOf(unknown));
   assert.equal(index.digest, null);
   const companion = await MokujiIndex.open(await fileSource("names-companion"));
   assert.equal(companion.boundTo(names), true);
@@ -210,7 +214,7 @@ test("a malformed binding opens, and is refused when asked about", async () => {
   const at = bytes.findIndex((_, i) => key.every((b, j) => bytes[i + j] === b)) + key.length;
   assert.ok(at >= key.length, "the companion states a digest");
   bytes[at] = "G".charCodeAt(0);
-  const companion = await MokujiIndex.open({ read: (offset, length) => bytes.subarray(offset, offset + length) });
+  const companion = await MokujiIndex.open(sourceOf(bytes));
   const names = await MokujiIndex.open(await fileSource("names"));
   assert.throws(() => companion.boundTo(names), MokujiError);
 });
@@ -220,15 +224,15 @@ test("a source of another length is not the one a file was bound to", async () =
   const companion = await MokujiIndex.open(await fileSource("names-companion"));
   names.fileLength += 1;
   assert.equal(companion.boundTo(names), false);
-  // A source that cannot say its length says it all the same when the
-  // opening read comes back short, so one byte more is still told apart.
+  // A source that cannot say its length cannot say where a file shorter
+  // than the opening read ends, and such a file is refused rather than taken
+  // to end where the read did (SPEC.md §8).
   const bytes = new Uint8Array(await readFile(`${CONFORMANCE}fixtures/names.mokuji`));
   const unsized = (data) => MokujiIndex.open({ read: (offset, length) => data.subarray(offset, offset + length) });
-  const longer = new Uint8Array(bytes.length + 1);
-  longer.set(bytes);
-  assert.equal(companion.boundTo(await unsized(longer)), false);
-  // Past the opening read it cannot, and the digest alone is compared: bytes
-  // after the last section leave it as it is.
+  await assert.rejects(unsized(bytes), /cannot say how long the file is/);
+  // A longer file it reads, and the digest alone is compared, as SPEC.md §6.1
+  // allows where the length is not known: bytes after the last section
+  // leave it as it is.
   const padded = new Uint8Array(bytes.length + 300 * 1024);
   padded.set(bytes);
   const far = await unsized(padded);
@@ -493,6 +497,7 @@ test("exact costs one dictionary read", async () => {
   );
   let reads = 0;
   const index = await MokujiIndex.open({
+    size: bytes.length,
     read: (offset, length) => {
       reads += 1;
       return bytes.subarray(offset, offset + length);
@@ -573,33 +578,53 @@ test("a filter leaves out documents before ranking", async () => {
 });
 
 /**
- * Opens a malformed fixture and asks the case's question. Columns are decoded
- * when the file is opened, so an attribute case asks nothing more.
+ * Opens a malformed fixture and asks the case's question, step by step, and
+ * returns the step that refused it — `open`, `lookup`, `postings`, `payload`
+ * or `complete`, as `refused_at` names them — with what it threw, or null
+ * when every step answered. Columns are decoded when the file is opened, so
+ * an attribute case asks nothing more.
  */
-async function askMalformed(testCase) {
-  const index = await MokujiIndex.open(await fileSource(testCase.fixture));
+async function refusedAt(testCase) {
+  const step = async (name, run) => {
+    try {
+      return { value: await run() };
+    } catch (error) {
+      return { refused: { at: name, error } };
+    }
+  };
+  const opened = await step("open", async () => MokujiIndex.open(await fileSource(testCase.fixture)));
+  if (opened.refused) return opened.refused;
+  const index = opened.value;
   if (testCase.query !== undefined) {
-    const entry = await index.exact(index.normalize(testCase.query));
-    if (!entry) return;
-    const [postings] = await index.postingsSpan([entry]);
-    await index.payloadSpan(postings.docs);
-  } else if (testCase.prefix !== undefined) {
-    await index.complete(testCase.prefix, testCase.limit);
+    const found = await step("lookup", () => index.exact(index.normalize(testCase.query)));
+    if (found.refused || !found.value) return found.refused ?? null;
+    const postings = await step("postings", () => index.postingsSpan([found.value]));
+    if (postings.refused) return postings.refused;
+    return (await step("payload", () => index.payloadSpan(postings.value[0].docs))).refused ?? null;
   }
+  if (testCase.prefix !== undefined) {
+    return (await step("complete", () => index.complete(testCase.prefix, testCase.limit))).refused ?? null;
+  }
+  return null;
 }
 
 for (const testCase of tables.malformed ?? []) {
   test(`malformed: ${testCase.name}`, async () => {
+    const refused = await refusedAt(testCase);
+    assert.ok(refused, `accepted: ${testCase.rule}`);
+    const { at, error } = refused;
     // Refused with the reader's own error (SPEC.md §8). A TypeError or a
     // RangeError is the reader tripping over the file rather than refusing it.
-    await assert.rejects(askMalformed(testCase), (error) => {
-      assert.ok(error instanceof MokujiError, `${testCase.rule}: threw ${error}`);
-      assert.ok(
-        !(error instanceof TypeError || error instanceof RangeError || error instanceof ReferenceError),
-        `${testCase.rule}: ${error.name}: ${error.message}`,
-      );
-      return true;
-    }, `accepted: ${testCase.rule}`);
+    assert.ok(error instanceof MokujiError, `${testCase.rule}: threw ${error}`);
+    assert.ok(
+      !(error instanceof TypeError || error instanceof RangeError || error instanceof ReferenceError),
+      `${testCase.rule}: ${error.name}: ${error.message}`,
+    );
+    // Where the case says, so that a rule let through and caught by another
+    // later on is not taken for the rule enforced.
+    if (testCase.refused_at !== undefined) {
+      assert.equal(at, testCase.refused_at, `${testCase.rule}: refused at ${at}: ${error.message}`);
+    }
   });
 }
 
@@ -652,7 +677,6 @@ function group(values, width) {
   return Uint8Array.of(width, ...packed);
 }
 
-const sourceOf = (bytes) => ({ read: (offset, length) => bytes.subarray(offset, offset + length) });
 const tinyBytes = new Uint8Array(await readFile(`${CONFORMANCE}fixtures/tiny.mokuji`));
 const DOC_LENGTHS = 0x0032;
 const DOC_ATTRIBUTES = 0x0033;

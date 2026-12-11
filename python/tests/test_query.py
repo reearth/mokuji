@@ -146,6 +146,14 @@ class CoveringsTest(unittest.TestCase):
                 decode_rings(hostile, 1)
         self.assertEqual(decode_rings(" +1 , -2 ", 1)[0][0], (1, -2))
 
+    def test_decode_rings_refuses_a_ring_of_an_odd_number_of_values(self):
+        # Half a vertex is not dropped: the ring would close on another polygon.
+        for odd in ("0,0,10,0,0,10,5", "0,0,10,0,0,10;7"):
+            with self.assertRaisesRegex(MokujiError, "half a vertex", msg=odd):
+                decode_rings(odd, 1)
+        # An empty ring holds no values, which is an even number of them.
+        self.assertEqual(decode_rings("", 1), [[]])
+
     def test_locate_the_polygons_holding_a_point_named_by_the_files_fields(self):
         index = coverings()
         found = locate(index, 35.6801, 139.7601)

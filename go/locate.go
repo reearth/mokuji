@@ -355,12 +355,21 @@ type Rings [][][2]float64
 // DecodeRings reads rings as `geometry=delta-int-1e…` writes them: `;`
 // between rings, each the first vertex then the difference from the vertex
 // before, in integers of 1/scale degree, without the closing vertex, which is
-// put back.
+// put back. A ring of an odd number of values is refused (PROFILES.md,
+// geohash-cover): its last is half a vertex. An empty ring, as a payload
+// without rings has, is no vertices.
 func DecodeRings(text string, scale float64) (Rings, error) {
 	parts := strings.Split(text, ";")
 	rings := make(Rings, len(parts))
 	for r, part := range parts {
-		values := strings.Split(part, ",")
+		var values []string
+		// ASCII whitespace only, as every reader takes it.
+		if strings.Trim(part, " \t\n\r") != "" {
+			values = strings.Split(part, ",")
+		}
+		if len(values)%2 != 0 {
+			return nil, ErrRings
+		}
 		ring := [][2]float64{}
 		var x, y int64
 		for i := 0; i+1 < len(values); i += 2 {

@@ -31,7 +31,7 @@ import {
 } from "../dist/index.js";
 
 const FIXTURES = fileURLToPath(new URL("../../conformance/fixtures/", import.meta.url));
-const bytesSource = (bytes) => ({ read: (offset, length) => bytes.subarray(offset, offset + length) });
+const bytesSource = (bytes) => ({ size: bytes.length, read: (offset, length) => bytes.subarray(offset, offset + length) });
 const fixtureBytes = async (name) => new Uint8Array(await readFile(`${FIXTURES}${name}.mokuji`));
 const fixture = async (name, options) => MokujiIndex.open(bytesSource(await fixtureBytes(name)), options);
 const docs = (found) => found.results.map((r) => r.doc);

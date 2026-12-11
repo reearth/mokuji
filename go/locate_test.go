@@ -110,6 +110,19 @@ func TestDecodeRingsClosesEachRingAndContainsIsEvenOdd(t *testing.T) {
 	}
 }
 
+func TestDecodeRingsRefusesARingOfAnOddNumberOfValues(t *testing.T) {
+	// Half a vertex is not dropped: the ring would close on another polygon.
+	for _, odd := range []string{"0,0,10,0,0,10,5", "0,0,10,0,0,10;7"} {
+		if _, err := DecodeRings(odd, 1); !errors.Is(err, ErrRings) {
+			t.Fatalf("%q: got %v", odd, err)
+		}
+	}
+	// An empty ring holds no values, which is an even number of them.
+	if rings := must(DecodeRings("", 1)); len(rings) != 1 || len(rings[0]) != 0 {
+		t.Fatalf("got %v", rings)
+	}
+}
+
 // encodeRings writes rings as delta-int-1e5: the first vertex, then
 // differences, unclosed.
 func encodeRings(rings [][][2]float64) string {

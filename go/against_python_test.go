@@ -84,6 +84,7 @@ from mokuji.tokenizers import _OTHER_ALPHABETIC
 class Bytes:
     def __init__(self, data):
         self.data = data
+        self.size = len(data)
     def read(self, offset, length):
         return self.data[offset : offset + length]
 

@@ -75,7 +75,16 @@ pub fn decode(run: &[u8], has_freqs: bool, num_docs: u64) -> Result<Postings> {
     let freqs = if has_freqs {
         let (raw, next) = bitpack::decode(run, pos, count)?;
         pos = next;
-        raw.into_iter().map(|v| v + 1).collect()
+        // A frequency is stored less one, so the largest value a group can
+        // hold names one past what a u64 holds: refused, as an inline entry's
+        // is, rather than wrapped to zero.
+        raw.into_iter()
+            .map(|v| {
+                v.checked_add(1).ok_or(Error::Malformed {
+                    detail: "frequency overflows",
+                })
+            })
+            .collect::<Result<Vec<_>>>()?
     } else {
         vec![1; count]
     };
@@ -122,6 +131,20 @@ mod tests {
         assert!(matches!(
             decode(&run, true, 4),
             Err(Error::Malformed { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_a_frequency_past_a_u64() {
+        // Document 0, then a frequency group of width 64 holding u64::MAX,
+        // which is the frequency less one.
+        let mut run = vec![0x00, 0x01, 0x00, 64];
+        run.extend_from_slice(&[0xff; 8]);
+        assert!(matches!(
+            decode(&run, true, 4),
+            Err(Error::Malformed {
+                detail: "frequency overflows"
+            })
         ));
     }
 

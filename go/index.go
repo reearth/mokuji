@@ -195,12 +195,6 @@ type Completions struct {
 // The exported fields describe the file and are set by Open; treat them as
 // read-only. Queries may run from several goroutines at once.
 type Index struct {
-	// The file's length when the opening read came back short, which says
-	// it; -1 otherwise.
-	shortLength int64
-	// Bytes the opening read found, so at least the file's length where
-	// that length is not known.
-	openedBytes int64
 	// What opening read, from the start of the file, until OpenWith is done.
 	opening []byte
 	// Header fields (SPEC.md §5.1).
@@ -211,7 +205,7 @@ type Index struct {
 
 	// The metadata section, decoded (see decodeCBOR for the Go types).
 	Meta any
-	// The tokenizer the index records, "identity" when it records none.
+	// The tokenizer the index records; a file that records none is refused.
 	TokenizerID string
 	// The index's license and the credit its results carry (SPEC.md §6),
 	// empty when the file states none. A caller that shows results owes the
@@ -308,16 +302,15 @@ type OpenOptions struct {
 	// `length`, for a source that cannot say it before the first read, as a
 	// URL cannot; 0 for none, and one shorter than a header is taken as none.
 	// The opening read is sized to it, as to a known length. Nothing else
-	// trusts it: offsets are checked against what the source says. A source
-	// that says its length only by reading short then says it only of a file
-	// shorter than this, so OpenCollection passes it for a URL, which says
-	// its length in its first answer, and for nothing else.
+	// trusts it: offsets are checked against what the source says, and a
+	// read that comes back short of it is refused unless the source says the
+	// file is that long.
 	ExpectedLength int64
 }
 
 // OpenWith is Open, holding what options say.
 func OpenWith(ctx context.Context, src Source, options OpenOptions) (*Index, error) {
-	ix := &Index{source: src, Coalesce: true, shortLength: -1}
+	ix := &Index{source: src, Coalesce: true}
 	if err := ix.open(ctx, options.ExpectedLength); err != nil {
 		return nil, err
 	}
@@ -413,16 +406,13 @@ func (ix *Index) ResetStats() {
 }
 
 // FileLength is the file's length, once the source has said it: a path
-// always does, a URL after the first response, and any other source if it
-// implements Sizer, or if the file is shorter than the opening read.
+// always does, a URL in its first response, by a Content-Range total or a
+// whole body, and any other source if it implements Sizer.
 func (ix *Index) FileLength() (int64, bool) {
 	if sized, ok := ix.source.(Sizer); ok {
 		if n := sized.Size(); n >= 0 {
 			return n, true
 		}
-	}
-	if ix.shortLength >= 0 {
-		return ix.shortLength, true
 	}
 	return 0, false
 }
@@ -441,8 +431,9 @@ func (ix *Index) Digest() (string, bool) {
 // it was built against (SPEC.md §6.1): whether one of its source entries
 // states source's digest and, when source's length is known, its length. A
 // file bound to nothing is bound to no file, and no file is bound to one
-// without a digest. It is an error for a source entry to state a digest that
-// is not `<algorithm>:<lowercase hex>`, or to state one without a length.
+// without a digest. It is an error for a source entry not to be a map, as
+// every one is (SPEC.md §6), to state a digest that is not
+// `<algorithm>:<lowercase hex>`, or to state one without a length.
 //
 // Both are held once the files are open, so this costs no read.
 func (ix *Index) BoundTo(source *Index) (bool, error) {
@@ -455,9 +446,13 @@ func (ix *Index) BoundTo(source *Index) (bool, error) {
 	entries, _ := field(ix.Meta, "source").([]any)
 	var bound []Provenance
 	for _, entry := range entries {
+		// A malformed entry, which makes the answer an error (SPEC.md §6.1).
+		m, ok := entry.(map[any]any)
+		if !ok {
+			return false, malformed("a metadata source is not a map")
+		}
 		// Absent is no binding; present and null is a digest that is not
 		// text, as the other readers take it.
-		m, _ := entry.(map[any]any)
 		value, present := m["digest"]
 		if !present {
 			continue
@@ -517,6 +512,12 @@ func (ix *Index) read(ctx context.Context, offset, length uint64) ([]byte, error
 }
 
 func (ix *Index) readExact(ctx context.Context, offset, length uint64) ([]byte, error) {
+	// Checked before the source is asked, where the file's length is known:
+	// a source that allocates what it is asked for before it reads would
+	// otherwise let a length the file states size a buffer (SPEC.md §8).
+	if size, sized := ix.FileLength(); sized && (offset > uint64(size) || length > uint64(size)-offset) {
+		return nil, malformed("%d bytes at %d lie past the end of the file", length, offset)
+	}
 	data, err := ix.read(ctx, offset, length)
 	if err != nil {
 		return nil, err
@@ -554,19 +555,23 @@ func (ix *Index) open(ctx context.Context, expectedLength int64) error {
 		length, known = expectedLength, true
 	}
 	asked := openPrefixLength(length, known)
-	// Where the expected length would be read whole, one byte more shows a
-	// longer file, whose read is then not short, as the length it is not.
-	if hinted && asked == uint64(length) {
-		asked++
-	}
 	prefix, err := ix.read(ctx, 0, asked)
 	if err != nil {
 		return err
 	}
-	ix.openedBytes = int64(len(prefix))
-	// Fewer bytes than asked for is the whole file.
+	// Fewer bytes than asked for is the whole file only where the source
+	// says how long the file is, as a Sizer, a Content-Range total or a whole
+	// body does, and says this. Otherwise a short read is indistinguishable
+	// from a source that stopped early, and a file cut short would open as
+	// whole, as the Rust reader refuses to (SPEC.md §8).
 	if uint64(len(prefix)) < asked {
-		ix.shortLength = int64(len(prefix))
+		size, sized := ix.FileLength()
+		if !sized {
+			return malformed("the source answered %d of the %d bytes asked when opening, and cannot say how long the file is", len(prefix), asked)
+		}
+		if size != int64(len(prefix)) {
+			return malformed("the source answered %d of the %d bytes asked when opening, of a file of %d", len(prefix), asked, size)
+		}
 	}
 	if len(prefix) < headerLen || string(prefix[:8]) != magic && string(prefix[:8]) != magicV0 {
 		return malformed("not a Mokuji file")
@@ -593,6 +598,11 @@ func (ix *Index) open(ctx context.Context, expectedLength int64) error {
 	}
 	if tableLength < count*sectionEntryLen {
 		return malformed("the section table is shorter than its entries")
+	}
+	// Before the table is read, so that its stated length sizes nothing
+	// (SPEC.md §8).
+	if size, sized := ix.FileLength(); sized && (tableOffset > uint64(size) || tableLength > uint64(size)-tableOffset) {
+		return malformed("the section table lies past the end of the file")
 	}
 	var table []byte
 	if tableOffset <= uint64(len(prefix)) && tableLength <= uint64(len(prefix))-tableOffset {
@@ -864,11 +874,15 @@ func increasing(offsets []byte, within Section) error {
 }
 
 func (ix *Index) readMeta() error {
-	tokenizer := field(field(ix.Meta, "tokenizer"), "id")
-	ix.TokenizerID = text(tokenizer)
-	if ix.TokenizerID == "" {
-		ix.TokenizerID = "identity"
+	// Required (SPEC.md §6), as the Rust reader requires it: read as
+	// identity, a file of normalized terms would be searched as typed and
+	// miss them without saying why. An empty id names none, and is refused
+	// as a missing one is.
+	tokenizer, ok := field(field(ix.Meta, "tokenizer"), "id").(string)
+	if !ok || tokenizer == "" {
+		return malformed("metadata tokenizer has no id")
 	}
+	ix.TokenizerID = tokenizer
 	ix.License = text(field(ix.Meta, "license"))
 	ix.Attribution = text(field(ix.Meta, "attribution"))
 	generator := field(ix.Meta, "generator")
@@ -991,6 +1005,10 @@ func decodeCompletions(data []byte, numDocs int) (*Completions, error) {
 			return nil, malformed("a completion lists too few or too many")
 		}
 		docs := make([]int, 0, min(n, uint64(c.remaining())))
+		// A set beside the list, as the Rust reader keeps one: the list is
+		// bounded only by the section's bytes, and searching it for each
+		// document would take time quadratic in a forged entry's length.
+		seen := make(map[int64]bool, len(docs))
 		var last int64
 		for j := uint64(0); j < n; j++ {
 			v, err := c.varint()
@@ -1002,9 +1020,10 @@ func decodeCompletions(data []byte, numDocs int) (*Completions, error) {
 				return nil, malformed("a completion lists a document outside the index, or twice")
 			}
 			last += step
-			if last < 0 || last >= int64(numDocs) || slices.Contains(docs, int(last)) {
+			if last < 0 || last >= int64(numDocs) || seen[last] {
 				return nil, malformed("a completion lists a document outside the index, or twice")
 			}
+			seen[last] = true
 			docs = append(docs, int(last))
 		}
 		out.Entries[string(key)] = docs
@@ -1453,8 +1472,15 @@ func (ix *Index) decodeTermBlock(raw []byte) ([]TermEntry, error) {
 	// an inline entry's first document is written against (SPEC.md §5.3.4).
 	expected := firstTermID
 	for i := uint64(0); i < entryCount; i++ {
+		previous := key
 		if key, err = c.key(key); err != nil {
 			return nil, err
+		}
+		// A lookup stops at the first term past the one it wants, so a block
+		// out of order would hide the terms after it (SPEC.md §5.3.4), as the
+		// other readers refuse it.
+		if i > 0 && bytes.Compare(key, previous) <= 0 {
+			return nil, malformed("terms within a block are not strictly increasing")
 		}
 		termID := firstTermID + i
 		docFreq, err := c.varint()

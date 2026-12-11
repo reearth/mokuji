@@ -101,6 +101,13 @@ struct Malformed {
     limit: Option<usize>,
     #[serde(default)]
     attribute: Option<String>,
+    /// Where the refusal has to come: `open`, or for a term, `lookup`,
+    /// `postings` or `payload`, or for a prefix, `complete`. A reader that
+    /// refuses at another step fails the case: earlier, it refused for
+    /// another reason than the rule; later, it let the rule through and was
+    /// stopped by another.
+    #[serde(default)]
+    refused_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -466,6 +473,27 @@ fn a_malformed_binding_is_refused_when_asked_about() {
 }
 
 #[test]
+fn a_source_entry_that_is_not_a_map_is_refused_when_asked_about() {
+    // SPEC.md §6 makes every source entry a map; one that is not is a
+    // malformed entry, and SPEC.md §6.1 makes the answer an error.
+    use mokuji::meta::{cbor_map, encode, Value};
+    use mokuji::write::{Builder, Options};
+    let names = block_on(Index::open(SliceReader::new(load("names")))).unwrap();
+    let mut builder = Builder::new(Options::default()).unwrap();
+    builder.add_document(b"0".to_vec()).unwrap();
+    builder.add_posting(b"sea", 0, 1).unwrap();
+    let meta = encode(&cbor_map(vec![(
+        "source",
+        Value::Array(vec![Value::Text("names.mokuji".into())]),
+    )]));
+    let companion = block_on(Index::open(SliceReader::new(
+        builder.finish(&meta).unwrap(),
+    )))
+    .unwrap();
+    assert!(companion.bound_to(&names).is_err());
+}
+
+#[test]
 fn coalescing_never_costs_more_than_the_cases_say() {
     // Reading neighbouring blocks as one can only lower the count, and must
     // not change an answer.
@@ -510,27 +538,36 @@ fn coalescing_never_costs_more_than_the_cases_say() {
     }
 }
 
-/// Opens the file and asks the case's question, returning whether anything
-/// along the way was refused.
-fn rejected(case: &Malformed) -> bool {
+/// Opens the file and asks the case's question, returning the step that
+/// refused it, or `None` when every step answered.
+fn refused_at(case: &Malformed) -> Option<&'static str> {
     let reader = SliceReader::new(load(&case.fixture));
     let Ok(index) = block_on(Index::open(&reader)) else {
-        return true;
+        return Some("open");
     };
     // The section reader holds the metadata as bytes; what it says is read by
     // `meta`, as `MokujiIndex::open` reads it.
     if mokuji::meta::Meta::parse(index.meta()).is_err() {
-        return true;
+        return Some("open");
     }
     if let Some(term) = &case.query {
-        return block_on(index.search(&[term.as_bytes()])).is_err();
+        let Ok(entry) = block_on(index.lookup(term.as_bytes())) else {
+            return Some("lookup");
+        };
+        let entry = entry?;
+        let Ok(postings) = block_on(index.postings(&entry)) else {
+            return Some("postings");
+        };
+        return block_on(index.payload_span(&postings.docs))
+            .is_err()
+            .then_some("payload");
     }
     if let Some(prefix) = &case.prefix {
         let limit = case.limit.expect("a prefix case has a limit");
-        return match block_on(index.complete(prefix.as_bytes(), limit)) {
-            Ok((docs, _)) => block_on(index.payload_span(&docs)).is_err(),
-            Err(_) => true,
-        };
+        // The completion alone, as the other languages' harnesses ask it.
+        return block_on(index.complete(prefix.as_bytes(), limit))
+            .is_err()
+            .then_some("complete");
     }
     // Columns are decoded when the file is opened, so one that opened has
     // accepted them.
@@ -539,7 +576,7 @@ fn rejected(case: &Malformed) -> bool {
         "{}: the case asks nothing",
         case.name
     );
-    false
+    None
 }
 
 #[test]
@@ -554,9 +591,18 @@ fn every_malformed_file_is_rejected_without_a_panic() {
     for case in &suite.malformed {
         // A panic is a failure as much as an acceptance is: §8 asks for a
         // clean refusal.
-        match std::panic::catch_unwind(|| rejected(case)) {
-            Ok(true) => {}
-            Ok(false) => accepted.push(format!("{} accepted ({})", case.name, case.rule)),
+        match std::panic::catch_unwind(|| refused_at(case)) {
+            Ok(Some(at)) => {
+                if let Some(expected) = &case.refused_at {
+                    if at != expected {
+                        accepted.push(format!(
+                            "{} refused at {at}, not {expected} ({})",
+                            case.name, case.rule
+                        ));
+                    }
+                }
+            }
+            Ok(None) => accepted.push(format!("{} accepted ({})", case.name, case.rule)),
             Err(_) => accepted.push(format!("{} panicked ({})", case.name, case.rule)),
         }
     }

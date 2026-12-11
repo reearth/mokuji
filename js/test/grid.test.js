@@ -68,6 +68,7 @@ const gridOf = async (input) => GridTiles.open(new Blob([await writeGrid(input)]
 function counted(bytes) {
   const source = {
     reads: 0,
+    size: bytes.length,
     read(offset, length) {
       source.reads++;
       return bytes.subarray(offset, offset + length);

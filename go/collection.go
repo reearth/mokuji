@@ -187,16 +187,15 @@ func NewCollection(ctx context.Context, manifest *Manifest, base string, options
 		}
 		var index *Index
 		// The manifest says each file's length, so even a URL is opened with
-		// a read sized to it. Not a source SourceFor gives: one that says its
-		// length only by reading short would then not say it, and a file of
-		// another length would go unnoticed.
+		// a read sized to it. A source that says its length is read as its
+		// length says, and one that cannot is refused by checkSegment.
 		expect := OpenOptions{ExpectedLength: s.Length}
 		if options.SourceFor != nil {
 			src, err := options.SourceFor(ctx, location)
 			if err != nil {
 				return nil, err
 			}
-			index, err = OpenWith(ctx, src, OpenOptions{})
+			index, err = OpenWith(ctx, src, expect)
 			if err != nil {
 				return nil, err
 			}
@@ -263,12 +262,13 @@ func CollectionOf(segments []*Index, manifest *Manifest) (*Collection, error) {
 // opened for it, and the segment's deletes.
 func checkSegment(s ManifestSegment, index *Index) (map[int]bool, error) {
 	// A reader MUST reject a segment whose length differs from the
-	// manifest's. One that cannot say its length is refused only when opening
-	// read more of it than the manifest says, and is otherwise taken on trust.
-	if n, known := index.FileLength(); known && n != s.Length {
+	// manifest's (MANIFEST.md §2), so one whose source cannot say its length,
+	// which could be any length, is refused as well rather than taken on
+	// trust.
+	if n, known := index.FileLength(); !known {
+		return nil, malformed("%s cannot be checked against the %d bytes the manifest says: its source does not say its length", s.Path, s.Length)
+	} else if n != s.Length {
 		return nil, malformed("%s is %d bytes, not the %d the manifest says", s.Path, n, s.Length)
-	} else if !known && index.openedBytes > s.Length {
-		return nil, malformed("%s is more than the %d bytes the manifest says", s.Path, s.Length)
 	}
 	deleted := make(map[int]bool, len(s.Deletes))
 	for j, d := range s.Deletes {

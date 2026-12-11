@@ -220,10 +220,14 @@ export type Rings = [number, number][][];
 /** Rings as `geometry=delta-int-1e…` writes them: `;` between rings, each the
  * first vertex then the difference from the vertex before, in integers of
  * 1/`scale` degree, without the closing vertex, which is put back. Throws
- * for values that are not integers. */
+ * for values that are not integers, and for a ring of an odd number of them,
+ * whose last is half a vertex (PROFILES.md, `geohash-cover`). An empty ring,
+ * as a payload without rings has, is no vertices. */
 export function decodeRings(text: string, scale: number): Rings {
   return text.split(";").map((part) => {
-    const values = part.split(",");
+    // ASCII whitespace only, as every reader takes it.
+    const values = /^[ \t\n\r]*$/.test(part) ? [] : part.split(",");
+    if (values.length % 2 !== 0) throw new MokujiError("a ring holds half a vertex");
     const ring: [number, number][] = [];
     let x = 0;
     let y = 0;
