@@ -8,12 +8,14 @@ workflows:
         - 'actions/setup-go@v7.1.0'
         - 'actions/setup-node@v4.4.0'
         - 'dtolnay/rust-toolchain@v1'
+        - 'step-security/harden-runner@v2.24.0'
         - 'swatinem/rust-cache@v2.9.2'
     '.github/workflows/pages.yml':
         - 'actions/checkout@v4.4.0'
         - 'actions/configure-pages@v6.0.0'
         - 'actions/deploy-pages@v5.0.1'
         - 'actions/upload-pages-artifact@v5.0.0'
+        - 'step-security/harden-runner@v2.24.0'
     '.github/workflows/publish.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.1.0'
@@ -21,6 +23,7 @@ workflows:
         - 'dtolnay/rust-toolchain@v1'
         - 'pypa/gh-action-pypi-publish@v1.14.3'
         - 'rust-lang/crates-io-auth-action@v1.0.6'
+        - 'step-security/harden-runner@v2.24.0'
     '.github/workflows/release.yml':
         - 'actions/attest-build-provenance@v4.2.2'
         - 'actions/checkout@v7.0.1'
@@ -29,6 +32,7 @@ workflows:
         - 'goreleaser/goreleaser-action@v7.2.3'
         - 'mlugg/setup-zig@v2.2.1'
         - 'sigstore/cosign-installer@v4.1.2'
+        - 'step-security/harden-runner@v2.24.0'
         - 'taiki-e/install-action@v2.90.6'
 dependencies:
     'actions/attest-build-provenance@v4.2.2':
@@ -137,6 +141,11 @@ dependencies:
         commit: 'sha1-6f9f17788090df1f26f669e9d70d6ae9567deba6'
         owner_id: 71096353
         repo_id: 351211695
+    'step-security/harden-runner@v2.24.0':
+        ref: 'v2.24.0'
+        commit: 'sha1-a0aec960f8e7f7f2a0335a089fb53d28a4bedeab'
+        owner_id: 88700172
+        repo_id: 422287306
     'swatinem/rust-cache@v2.9.2':
         ref: 'v2.9.2'
         commit: 'sha1-6323deb102c322ba6fcbdcafc7e3dddab59af2b6'
