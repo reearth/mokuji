@@ -1155,8 +1155,8 @@ impl<R: RangeReader> Index<R> {
     }
 
     /// Terms from `low` to `high`, both inclusive, in order, at most `limit`
-    /// of them; a `limit` of zero means all, where [`Index::prefix`] takes it
-    /// as asking for none.
+    /// of them. A `limit` of zero is asked for nothing, and reads nothing;
+    /// `usize::MAX` is every one.
     ///
     /// The same walk as `prefix`, with a different test for where it stops:
     /// the dictionary is sorted, so a range of keys is a run of neighbouring
@@ -1169,9 +1169,12 @@ impl<R: RangeReader> Index<R> {
         high: &[u8],
         limit: usize,
     ) -> Result<Vec<(Vec<u8>, TermEntry)>> {
+        let mut out = Vec::new();
+        if limit == 0 {
+            return Ok(out);
+        }
         let index = TermIndex::new(&self.term_index)?;
         let boundaries = index.keys()?;
-        let mut out = Vec::new();
         match boundaries.first() {
             Some(first) if high >= first.as_slice() => {}
             _ => return Ok(out),

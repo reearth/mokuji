@@ -574,6 +574,12 @@ class Terms(unittest.TestCase):
         # Both ends sort before the first block, so the resident index says
         # the range is empty without reading anything.
         self.assertEqual(index.stats.requests, 0)
+        # A limit of zero is asked for nothing, and reads nothing; a negative
+        # one is refused.
+        self.assertEqual(terms("東京都", "東京都千代田区丸の内9", 0), [])
+        self.assertEqual(index.stats.requests, 0)
+        with self.assertRaises(ValueError):
+            terms("東京都", "東京都千代田区丸の内9", -1)
 
     def test_exact_finds_a_term_without_completing_it(self):
         index = MokujiIndex.open(fixture_source("tiny"))

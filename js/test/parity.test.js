@@ -620,6 +620,8 @@ test("a limit of zero reads nothing, and a negative one is refused", async () =>
   ]) {
     await assert.rejects(ask(), RangeError);
   }
+  // A completion has no "every" to give for null.
+  await assert.rejects(tiny.complete("o", null), TypeError);
   assert.equal(tiny.stats.requests, 0);
 
   // What the options refuse is refused all the same.

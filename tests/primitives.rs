@@ -37,7 +37,7 @@ fn range_returns_the_terms_between_two_keys_both_inclusive() {
         range(
             "東京都千代田区丸の内1丁目1番2号",
             "東京都港区赤坂1丁目1番1号",
-            0
+            usize::MAX
         ),
         [
             "東京都千代田区丸の内1丁目1番2号",
@@ -50,7 +50,7 @@ fn range_returns_the_terms_between_two_keys_both_inclusive() {
         range(
             "東京都千代田区丸の内1丁目1番1号a",
             "東京都千代田区丸の内3",
-            0
+            usize::MAX
         ),
         [
             "東京都千代田区丸の内1丁目1番2号",
@@ -64,7 +64,10 @@ fn range_returns_the_terms_between_two_keys_both_inclusive() {
     // Both ends sort before the first block, so the resident index says the
     // range is empty without reading anything.
     reader.reset();
-    assert!(range("北海道", "千葉県", 0).is_empty());
+    assert!(range("北海道", "千葉県", usize::MAX).is_empty());
+    assert_eq!(reader.reads(), 0);
+    // A limit of zero is asked for nothing, and reads nothing.
+    assert!(range("東京都", "東京都千代田区丸の内9", 0).is_empty());
     assert_eq!(reader.reads(), 0);
 }
 

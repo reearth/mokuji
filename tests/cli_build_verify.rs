@@ -971,3 +971,23 @@ fn build_rejects_an_empty_license() {
     ]);
     assert!(!output.status.success());
 }
+
+#[test]
+fn search_refuses_a_boost_in_a_file_without_document_lengths() {
+    // `dict` has an `importance` column and no document lengths, so there is
+    // no score for the prior to be added to.
+    let dict = Path::new(env!("CARGO_MANIFEST_DIR")).join("conformance/fixtures/dict.mokuji");
+    let out = mokuji(&[
+        "search",
+        dict.to_str().unwrap(),
+        "東京都千代田区丸の内1丁目1番1号",
+        "--boost",
+        "importance",
+    ]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--boost needs a file with document lengths"),
+        "{stderr}"
+    );
+}

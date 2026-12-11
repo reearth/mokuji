@@ -811,10 +811,10 @@ func TestRangeReturnsTheTermsBetweenTwoKeysBothInclusive(t *testing.T) {
 		limit     int
 		want      []string
 	}{
-		{"東京都千代田区丸の内1丁目1番2号", "東京都港区赤坂1丁目1番1号", 0,
+		{"東京都千代田区丸の内1丁目1番2号", "東京都港区赤坂1丁目1番1号", math.MaxInt,
 			[]string{"東京都千代田区丸の内1丁目1番2号", "東京都千代田区丸の内2丁目1番1号", "東京都港区赤坂1丁目1番1号"}},
 		// Neither end has to be a term.
-		{"東京都千代田区丸の内1丁目1番1号a", "東京都千代田区丸の内3", 0,
+		{"東京都千代田区丸の内1丁目1番1号a", "東京都千代田区丸の内3", math.MaxInt,
 			[]string{"東京都千代田区丸の内1丁目1番2号", "東京都千代田区丸の内2丁目1番1号"}},
 		{"東京都", "東京都千代田区丸の内9", 1, []string{"東京都千代田区丸の内1丁目1番1号"}},
 	} {
@@ -825,8 +825,16 @@ func TestRangeReturnsTheTermsBetweenTwoKeysBothInclusive(t *testing.T) {
 	// Both ends sort before the first block, so the resident index says the
 	// range is empty without reading anything.
 	index.ResetStats()
-	if got := terms("北海道", "千葉県", 0); len(got) != 0 || index.Stats().Requests != 0 {
+	if got := terms("北海道", "千葉県", math.MaxInt); len(got) != 0 || index.Stats().Requests != 0 {
 		t.Fatalf("%q in %d reads", got, index.Stats().Requests)
+	}
+	// A limit of zero is asked for nothing, and reads nothing; a negative one
+	// is refused.
+	if got := terms("東京都", "東京都千代田区丸の内9", 0); len(got) != 0 || index.Stats().Requests != 0 {
+		t.Fatalf("%q in %d reads", got, index.Stats().Requests)
+	}
+	if _, err := index.Range(ctx, "東京都", "東京都千代田区丸の内9", -1); !errors.Is(err, ErrNegativeLimit) {
+		t.Fatal(err)
 	}
 }
 

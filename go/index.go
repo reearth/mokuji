@@ -1837,15 +1837,22 @@ func (ix *Index) PrefixMany(ctx context.Context, prefixes []string) ([][]TermEnt
 }
 
 // Range is the terms from low to high, both inclusive, at most limit of them;
-// a limit of zero or less means all.
+// math.MaxInt is every one. A limit of zero is asked for nothing, and reads
+// nothing; a negative one is refused with ErrNegativeLimit.
 //
 // The same walk as Prefix, with a different test for where it stops: the
 // dictionary is sorted, so a range of keys is a run of neighbouring entries,
 // and whether the run continues past a block is answerable from the resident
 // index alone.
 func (ix *Index) Range(ctx context.Context, low, high string, limit int) ([]TermEntry, error) {
+	if err := checkLimit(limit); err != nil {
+		return nil, err
+	}
 	lo, hi := []byte(low), []byte(high)
 	found := []TermEntry{}
+	if limit == 0 {
+		return found, nil
+	}
 	if len(ix.Boundaries) == 0 || bytes.Compare(hi, ix.Boundaries[0]) < 0 {
 		return found, nil
 	}

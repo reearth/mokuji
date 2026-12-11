@@ -177,7 +177,9 @@
       const params = new URLSearchParams(location.search);
       const manifestUrl = params.get("manifest");
       // With &countries=JP,KR as well, only the segments there (MANIFEST.md §7).
-      const countries = params.get("countries")?.split(",") ?? null;
+      // An empty value, or an empty item, restricts nothing.
+      const listed = (params.get("countries") ?? "").split(",").map((c) => c.trim()).filter(Boolean);
+      const countries = listed.length ? listed : null;
       const EXAMPLES = manifestUrl
         ? ["takanawad", "takanawa g", "高輪台", "s", "東京タ"]
         : ["s", "san ", "black se", "東京タ", "mont", "สถานี", "zü"];

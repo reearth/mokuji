@@ -813,12 +813,17 @@ def _check_payload_as(payload_as):
         raise ValueError('payload_as is "text" or "bytes"')
 
 
-def _check_limit(limit, what="limit"):
+def _check_limit(limit, what="limit", every=True):
     """Refuses a negative limit, need or probe before anything is read. A
     limit of zero is asked for nothing, and every query that takes one
-    answers it with nothing, at no read, except `range`, whose zero and None
-    are every term; None, where a query takes it, is every one."""
-    if limit is not None and limit < 0:
+    answers it with nothing, at no read. None is every one where `every`,
+    and refused where a query has no "every" to give: a completion, which
+    would read every document a prefix has."""
+    if limit is None:
+        if not every:
+            raise ValueError(f"{what} is a number, zero or more, not None")
+        return
+    if limit < 0:
         raise ValueError(f"{what} is zero or more, not {limit}")
 
 
@@ -1591,13 +1596,17 @@ class MokujiIndex:
 
     def range(self, low_text, high_text, limit=None):
         """Terms from `low_text` to `high_text`, both inclusive, at most `limit`
-        of them (None, or zero, unlike `prefix`'s: all).
+        of them (None: all). A limit of zero is asked for nothing, and reads
+        nothing; a negative one is refused with ValueError.
 
         The same walk as `prefix`, with a different test for where it stops:
         the dictionary is sorted, so a range of keys is a run of neighbouring
         entries, and whether the run continues past a block is answerable from
         the resident index alone.
         """
+        _check_limit(limit)
+        if limit == 0:
+            return []
         low = low_text.encode()
         high = high_text.encode()
         if self.block_count == 0 or high < self.boundaries[0]:
@@ -1979,7 +1988,7 @@ class MokujiIndex:
         with ValueError.
         """
         _check_payload_as(payload_as)
-        _check_limit(limit)
+        _check_limit(limit, every=False)
         normalized = self.normalize(typed)
         docs, from_table = self.complete_docs(normalized, limit)
         requests_before_payload = self.stats.requests
@@ -1989,7 +1998,7 @@ class MokujiIndex:
     def complete_docs(self, normalized, limit):
         """`complete` for a prefix already normalized, without the payload:
         (docs, from_table)."""
-        _check_limit(limit)
+        _check_limit(limit, every=False)
         if limit == 0:
             return [], False
         listed = self.completions.entries.get(normalized.encode()) if self.completions else None
@@ -2430,7 +2439,7 @@ class MokujiCollection:
         §3.2). Returns (live, from_table)."""
         if not 0 <= at < len(self.segments):
             raise MokujiError(f"the collection has no segment {at}")
-        _check_limit(need, "need")
+        _check_limit(need, "need", every=False)
         index = self.segments[at]
         deleted = self.deletes[at]
         listed = index.completions.docs_per_entry if index.completions else 0
@@ -2450,7 +2459,7 @@ class MokujiCollection:
         zero is asked for nothing, and reads nothing; a negative one is refused
         with ValueError."""
         _check_payload_as(payload_as)
-        _check_limit(limit)
+        _check_limit(limit, every=False)
         normalized = self.normalize(typed)
         hits = []
         consulted = []
@@ -2472,7 +2481,7 @@ class MokujiCollection:
         zero is asked for nothing: no segment is consulted, and nothing is
         read. A negative one is refused with ValueError."""
         _check_payload_as(payload_as)
-        _check_limit(limit)
+        _check_limit(limit, every=False)
         normalized = self.normalize(typed)
         asked = range(len(self.segments)) if limit else ()
         lists = [self.live_in(at, normalized, limit) for at in asked]

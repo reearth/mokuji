@@ -447,6 +447,12 @@ test("range returns the terms between two keys, both inclusive", async () => {
   ]);
   assert.deepEqual(await terms("東京都", "東京都千代田区丸の内9", 1), ["東京都千代田区丸の内1丁目1番1号"]);
   assert.deepEqual(await terms("北海道", "千葉県"), [], "an empty range reads nothing past its first block");
+  // A limit of zero is asked for nothing, and reads nothing; a negative one is
+  // refused.
+  index.resetStats();
+  assert.deepEqual(await terms("東京都", "東京都千代田区丸の内9", 0), []);
+  assert.equal(index.stats.requests, 0);
+  await assert.rejects(index.range("東京都", "東京都千代田区丸の内9", -1), RangeError);
 });
 
 test("holds the tokenizer the index declares", async () => {

@@ -483,6 +483,9 @@ class QueryArgumentsTest(unittest.TestCase):
             lambda: index.prefix("c", -1),
             lambda: lookup_prefix(index, "c", -1),
             lambda: index.search("tokyo", any=True, probe=-1),
+            # A completion has no "every" to give for None.
+            lambda: index.complete("o", None),
+            lambda: index.complete_docs("o", None),
         ):
             with self.assertRaises(ValueError):
                 ask()
@@ -507,6 +510,8 @@ class QueryArgumentsTest(unittest.TestCase):
             lambda: c.candidates("t", -1),
             lambda: c.search("tokyo", -1),
             lambda: c.live_in(0, "t", -1),
+            lambda: c.complete("t", None),
+            lambda: c.candidates("t", None),
         ):
             with self.assertRaises(ValueError):
                 ask()

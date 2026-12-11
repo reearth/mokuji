@@ -11,8 +11,7 @@ import (
 
 // ErrNegativeLimit is a query asked for fewer than none: a limit, a need or a
 // probe below zero. A limit of zero is asked for nothing, and every query
-// that takes one answers it with nothing, at no read, except Range, whose
-// limit of zero is every term.
+// that takes one answers it with nothing, at no read.
 var ErrNegativeLimit = errors.New("mokuji: a limit is zero or more")
 
 // ErrProbeIntersection is a search that probes fewer terms than it has,

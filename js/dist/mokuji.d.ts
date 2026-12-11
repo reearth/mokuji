@@ -196,7 +196,7 @@ export interface PayloadOptions<P extends PayloadAs = PayloadAs> {
 /** @internal Refuses a limit, a need or a probe that is not zero or more (a
  * negative one, or NaN) before anything is read. A limit of zero is asked for
  * nothing, and every query that takes one answers it with nothing, at no
- * read, except `range`, whose limit of zero is every term. */
+ * read. */
 export declare function checkLimit(limit: number, what?: string): void;
 /** @internal Refuses what is neither, before anything is read. */
 export declare function payloadAsOf(options: PayloadOptions | undefined): PayloadAs;
@@ -399,8 +399,9 @@ export declare class MokujiIndex {
      * per block per prefix.
      */
     prefixMany(prefixTexts: string[]): Promise<TermEntry[][]>;
-    /** Terms from `low` to `high`, both inclusive, at most `limit` of them; a
-     * limit of zero, unlike `prefix`'s, is every one.
+    /** Terms from `low` to `high`, both inclusive, at most `limit` of them;
+     * `Infinity`, without it, is every one. A limit of zero is asked for
+     * nothing, and reads nothing; a negative one is refused with a RangeError.
      *
      * The same walk as `prefix`, with a different test for where it stops: the
      * dictionary is sorted, so a range of keys is a run of neighbouring entries,

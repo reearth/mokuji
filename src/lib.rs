@@ -143,7 +143,11 @@ pub use crate::read::{
 pub use crate::tokenize::Tokenizer;
 
 /// What can go wrong opening or asking a file.
+///
+/// Non-exhaustive: a match on it needs a wildcard arm, so that a variant added
+/// later breaks no caller.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// The file could not be read, or is not a valid Mokuji file.
     File(FormatError),
