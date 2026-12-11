@@ -168,7 +168,10 @@ const planet = MokujiCollection.of([await MokujiIndex.open("https://example.com/
 `lookupPrefix` gives the terms a prefix begins, and, when none does, the
 longest term one of the readings it is given begins with, marked `within`:
 the town an address typed down to its lot number is in, when the file keys
-towns. Every prefix of the readings is looked up at once.
+towns. Every prefix of the readings is looked up at once. A reading's
+prefixes fall in one or two dictionary blocks, so the fallback costs a block
+or two for each reading given: the bound in SPEC.md §4 counts terms, and does
+not count these.
 
 ```ts
 import { lookupPrefix } from "mokuji";

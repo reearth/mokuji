@@ -278,6 +278,10 @@ impl<R: RangeReader> MokujiCollection<R> {
     }
 
     /// Payload for hits, one span per segment, in the hits' order.
+    ///
+    /// A hit is read as given, deleted or not: `search` and `complete` leave
+    /// deleted documents out, and a hit kept from a collection opened on an
+    /// earlier manifest is the caller's to drop.
     pub async fn payloads(&self, hits: &[Hit]) -> Result<Vec<Payload>> {
         Ok(self.inner.payloads(hits).await?)
     }

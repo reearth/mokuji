@@ -444,7 +444,9 @@ func (c *Collection) Candidates(ctx context.Context, typed string, limit int, op
 }
 
 // Payloads is the payload of each hit, one span per segment, in the hits'
-// order.
+// order. A hit is read as given, deleted or not: Search and Complete leave
+// deleted documents out, and a hit kept from a collection opened on an
+// earlier manifest is the caller's to drop.
 func (c *Collection) Payloads(ctx context.Context, hits []Hit) ([]string, error) {
 	texts, _, err := c.payloadsAs(ctx, hits, false)
 	return texts, err

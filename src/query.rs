@@ -40,7 +40,9 @@ pub struct PrefixHit {
 /// block and lot after the town, when the file keys towns, finds the town.
 /// Every prefix of every reading, from two characters to one fewer than the
 /// reading, is looked up at once; prefixes of one string fall in one or two
-/// dictionary blocks, read together. `normalized` and `readings` are already
+/// dictionary blocks, read together. So the fallback costs a block or two for
+/// each reading given, which the bound in SPEC.md §4, counting terms, does
+/// not count. `normalized` and `readings` are already
 /// normalized, as the file's tokenizer does ([`MokujiIndex::normalize`]).
 pub async fn lookup_prefix<R: RangeReader>(
     index: &MokujiIndex<R>,

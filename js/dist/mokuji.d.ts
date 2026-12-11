@@ -577,7 +577,9 @@ export declare class MokujiCollection {
      * past its list or answering nothing for it. */
     private segmentAt;
     /** Payload for hits, one span per segment, in the hits' order: text unless
-     * `payloadAs` asks for bytes. */
+     * `payloadAs` asks for bytes. A hit is read as given, deleted or not:
+     * `search` and `complete` leave deleted documents out, and a hit kept from a
+     * collection opened on an earlier manifest is the caller's to drop. */
     payloads<P extends PayloadAs = "text">(hits: Hit[], options?: PayloadOptions<P>): Promise<PayloadOf<P>[]>;
     /** Each segment's credit, once each, for a page that shows results. */
     get attributions(): string[];

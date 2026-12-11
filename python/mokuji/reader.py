@@ -92,9 +92,10 @@ def _open_prefix_length(length):
         return OPEN_PREFIX
     return min(length, max(OPEN_PREFIX_MIN, min(OPEN_PREFIX, length // 256)))
 
-# The largest unit this reader will decompress. SPEC.md §5.6 lets a reader
-# refuse a declared length it is unwilling to allocate, and §8 asks it to: the
-# length is read from the file before any of the unit has been checked.
+# The largest unit a file may declare. SPEC.md §5.6 fixes it at 2^30 and has
+# every reader refuse a larger one before decompressing, so that readers
+# accept the same files: it is not this reader's to raise or lower. §8 is why
+# there is a bound at all: the length is read before any of the unit is checked.
 MAX_UNIT = 1 << 30
 
 
@@ -2315,7 +2316,10 @@ class MokujiCollection:
 
     def payloads(self, hits, *, payload_as="text"):
         """Payload for hits, one span per segment, in the hits' order: as text,
-        or as the bytes stored when `payload_as` is "bytes"."""
+        or as the bytes stored when `payload_as` is "bytes". A hit is read as
+        given, deleted or not: search and complete leave deleted documents
+        out, and a hit kept from a collection opened on an earlier manifest is
+        the caller's to drop."""
         _check_payload_as(payload_as)
         for hit in hits:
             if not 0 <= hit.segment < len(self.segments):

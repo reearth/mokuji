@@ -498,6 +498,12 @@ impl<R: RangeReader> MokujiIndex<R> {
 
     /// The first `limit` documents holding a term that begins with what was
     /// typed, from the completions section when it answers.
+    ///
+    /// An entry answers in the order its writer listed, when it reaches the
+    /// limit or lists every document there is; otherwise the prefix's terms
+    /// are walked and the documents come back in document order. So a limit
+    /// past a full entry can put other documents first than a smaller one
+    /// did, unless the writer ranked by numbering.
     pub async fn complete(&self, text: &str, limit: usize) -> Result<Completion> {
         let normalized = self.normalize(text);
         let (docs, from_table) = self.index.complete(normalized.as_bytes(), limit).await?;

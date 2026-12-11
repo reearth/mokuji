@@ -230,7 +230,10 @@ all.
 
 The region is a statement by the publisher, and a reader does not check it.
 Checking it would mean reading every document's position, and positions are
-payload, which the format does not interpret (`SPEC.md` §5.5).
+payload, which the format does not interpret (`SPEC.md` §5.5). So a region
+that leaves out a country some of its documents lie in hides those documents
+from every query restricted to that country, and nothing reports it: the
+publisher is the only one placed to check a region before stating it.
 
 ### 7.1 What sharding buys
 

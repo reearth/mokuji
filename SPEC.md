@@ -175,6 +175,10 @@ A reader MAY coalesce range requests for adjacent or nearby regions, which
 reduces the count further but never increases it. A conformant reader MUST NOT
 exceed the bound above.
 
+A phrase query reads each term's positions run besides (§5.6a), one read more
+per term, and its bound is `3k + m` with the same cold start. It is the one
+query over the terms this bound is not written for.
+
 The bound is `O(k)`, linear in the number of query terms. It is not better than
 linear, and deliberately so; see Appendix A.
 

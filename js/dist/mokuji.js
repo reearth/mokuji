@@ -2094,7 +2094,9 @@ export class MokujiCollection {
         }
     }
     /** Payload for hits, one span per segment, in the hits' order: text unless
-     * `payloadAs` asks for bytes. */
+     * `payloadAs` asks for bytes. A hit is read as given, deleted or not:
+     * `search` and `complete` leave deleted documents out, and a hit kept from a
+     * collection opened on an earlier manifest is the caller's to drop. */
     async payloads(hits, options = {}) {
         const as = payloadAsOf(options);
         // A segment with no hit is not asked, so with no hits integer payload is
