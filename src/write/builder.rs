@@ -365,7 +365,8 @@ impl Builder {
     pub fn add_posting(&mut self, term: &[u8], doc: u64, freq: u64) -> Result<()> {
         if self.options.positions {
             return Err(Error::Malformed {
-                detail: "this index stores positions, so a posting is added with them",
+                detail:
+                    "this index stores positions, so a posting is added with them (add_posting_at)",
             });
         }
         self.push_posting(term, doc, freq)
@@ -436,7 +437,7 @@ impl Builder {
             });
         }
         self.push_posting(term, doc, positions.len() as u64)?;
-        let open = self.open.as_mut().expect("add_posting opened a term");
+        let open = self.open.as_mut().expect("push_posting opened a term");
         *open.positions.last_mut().expect("one per document") = positions.to_vec();
         Ok(())
     }

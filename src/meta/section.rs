@@ -162,6 +162,10 @@ pub struct Meta {
 
 impl Meta {
     /// Encodes the section as canonical CBOR.
+    // Unlike the Go, JS and Python encoders, this one cannot fail, so it does
+    // not refuse an empty tokenizer ID or generator name, or a ContentHash
+    // built by hand outside `parse`; making it fallible is an API change left
+    // open.
     pub fn encode(&self) -> Vec<u8> {
         let sources = Value::Array(
             self.sources

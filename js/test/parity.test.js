@@ -530,6 +530,7 @@ test("a document's payload is bytes or text", () => {
   builder.addDocument(new Uint8Array([1]));
   builder.addDocument("a");
   assert.throws(() => builder.addPosting(5, 0), BuildError);
+  assert.throws(() => builder.addSection(0x8000, "abc"), BuildError);
 });
 
 test("metadata refuses a content hash not in its form, and an empty tokenizer or generator", () => {

@@ -53,8 +53,9 @@ type Metadata struct {
 //
 // Keys SPEC.md §6 requires are refused when empty, and a content hash when it
 // is not `<algorithm>:<lowercase hex>`: the Rust library refuses to open a
-// file whose content hash is otherwise, and a reader cannot tell an empty
-// tokenizer ID from a missing one. GeneratorName is GeneratorName for this
+// file whose content hash is otherwise, and the readers disagree on an empty
+// tokenizer ID (this one and Python's take it as identity, the JS and Rust
+// ones as unknown). GeneratorName is GeneratorName for this
 // writer; there is no default, since the zero value is that empty name.
 func (m *Metadata) Encode() ([]byte, error) {
 	if m.GeneratorName == "" {

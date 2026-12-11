@@ -11,6 +11,7 @@
 # the writer that made it.
 
 import hashlib
+import operator
 import re
 import struct
 import zlib
@@ -66,6 +67,19 @@ _MASK64 = (1 << 64) - 1
 # A digest as a source entry states it (SPEC.md §6.1): checked for its form,
 # as the other writers check it, and not for its algorithm.
 _DIGEST = re.compile(r"[^:]+:[0-9a-f]+")
+
+
+def _position(at):
+    """A position as an int from 0 to 2^64 - 1. Anything an index can be
+    taken from counts, numpy's integers included; a bool, a float or text
+    does not."""
+    try:
+        value = operator.index(at)
+    except TypeError:
+        value = None
+    if isinstance(at, bool) or not _is_uint(value):
+        raise BuildError(f"position {at!r} is not an integer from 0 to 2^64 - 1")
+    return value
 
 
 def _bytes_of(value, what, text=True):
@@ -321,8 +335,10 @@ class Metadata:
         self._check_profile()
         # Keys SPEC.md §6 requires, in the form it gives them: the Rust
         # library refuses to open a file whose content hash is otherwise, and
-        # a reader cannot tell an empty tokenizer ID from a missing one.
-        # Refused here rather than written into a file that fails its reader.
+        # the readers disagree on an empty tokenizer ID (this one and Go's
+        # take it as identity, the JS and Rust ones as unknown). Refused here
+        # rather than written into a file its readers fail or read
+        # differently.
         if not isinstance(self.generator_name, str) or not self.generator_name:
             raise BuildError("the generator has no name")
         if not isinstance(self.tokenizer_id, str) or not self.tokenizer_id:
@@ -523,12 +539,9 @@ class Builder:
         """Records that `term` occurs in `doc` at exactly these positions,
         which ascend, each an integer from 0 to 2^64 - 1. The frequency is
         the number of positions."""
-        positions = list(positions)
+        positions = [_position(at) for at in positions]
         if not positions:
             raise BuildError("a posting with no positions is not a posting")
-        for at in positions:
-            if not _is_uint(at):
-                raise BuildError(f"position {at!r} is not an integer from 0 to 2^64 - 1")
         if any(b <= a for a, b in zip(positions, positions[1:])):
             raise BuildError("positions within a document are not ascending")
         self._push_posting(term, doc, len(positions))

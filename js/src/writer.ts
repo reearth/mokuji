@@ -413,9 +413,10 @@ const CONTENT_HASH = /^[^:]+:[0-9a-f]+$/;
 /** The metadata section, as canonical CBOR. */
 export function encodeMetadata(meta: Metadata): Uint8Array {
   // Keys SPEC.md §6 requires, in the form it gives them: the Rust library
-  // refuses to open a file whose content hash is otherwise, and a reader
-  // cannot tell an empty tokenizer ID from a missing one. Refused here rather
-  // than written into a file that fails its reader.
+  // refuses to open a file whose content hash is otherwise, and the readers
+  // disagree on an empty tokenizer ID (the Go and Python ones take it as
+  // identity, this one and Rust's as unknown). Refused here rather than
+  // written into a file its readers fail or read differently.
   const generatorName = meta.generatorName ?? GENERATOR_NAME;
   if (typeof generatorName !== "string" || generatorName === "") throw new BuildError("the generator has no name");
   if (typeof meta.tokenizerId !== "string" || meta.tokenizerId === "") throw new BuildError("the tokenizer has no id");
@@ -668,6 +669,7 @@ export class MokujiBuilder {
     if (!(Number.isInteger(id) && id >= SECTION_APPLICATION_MIN && id <= 0xffff)) {
       throw new BuildError("a section this specification defines cannot be supplied by an application");
     }
+    if (!(bytes instanceof Uint8Array)) throw new BuildError("a section is not a Uint8Array");
     this.sections.set(id, bytes.slice());
   }
 
