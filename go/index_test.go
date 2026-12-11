@@ -74,6 +74,17 @@ func TestMetadata(t *testing.T) {
 		t.Fatal("tiny states no license or credit")
 	}
 
+	// A float, a boolean and a null in attrs, and any value under a key no
+	// version defines (cases.toml, `tiny-lenient`): the same attrs in every
+	// reader.
+	lenient := openFixture(t, "tiny-lenient")
+	if a := lenient.Attrs; len(a) != 3 || a["note"] != nil || a["ratio"] != 0.5 || a["public"] != true {
+		t.Fatalf("attrs %#v", a)
+	}
+	if _, ok := lenient.Attrs["note"]; !ok {
+		t.Fatal("attrs has no note")
+	}
+
 	// What a file was derived from. Neither date is required, and a file
 	// that states none says nothing.
 	if len(tiny.Sources) != 1 {

@@ -351,6 +351,32 @@ test("exposes the generation, the attrs and the tokenizer's parameters", async (
   assert.deepEqual(built.tokenizerParams, { fold: "nfkc" });
 });
 
+test("reads a float, a boolean and a null in attrs, and any value under a key it does not use", async () => {
+  // cases.toml, `tiny-lenient`: the same attrs in every reader.
+  const lenient = await fixture("tiny-lenient");
+  assert.deepEqual(lenient.attrs, { note: null, ratio: 0.5, public: true });
+  assert.equal(lenient.tokenizerId, "space-split");
+});
+
+test("decodeCbor stores a key named __proto__ as a key, not as the map's prototype", () => {
+  // {"__proto__": {"generation": 1}}
+  const key = new TextEncoder().encode("__proto__");
+  const gen = new TextEncoder().encode("generation");
+  const bytes = new Uint8Array([0xa1, 0x69, ...key, 0xa1, 0x6a, ...gen, 0x01]);
+  const map = decodeCbor(bytes);
+  assert.equal(Object.getPrototypeOf(map), Object.prototype);
+  assert.ok(Object.hasOwn(map, "__proto__"));
+  assert.deepEqual(map["__proto__"], { generation: 1 });
+  // Not found through a prototype it was never meant to be.
+  assert.equal(map.generation, undefined);
+  assert.ok(Object.hasOwn({ ...map }, "__proto__"));
+});
+
+test("decodeCbor keeps a leading byte order mark in text, as the other readers do", () => {
+  // "\u{feff}a"
+  assert.equal(decodeCbor(new Uint8Array([0x64, 0xef, 0xbb, 0xbf, 0x61])), "\u{feff}a");
+});
+
 test("decodeCbor reads one item and refuses what follows it", () => {
   const bytes = encodeCbor({ a: [1, "two"], b: "c" });
   assert.deepEqual(decodeCbor(bytes), { a: [1, "two"], b: "c" });

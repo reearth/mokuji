@@ -19,6 +19,7 @@ import json
 import math
 import pathlib
 import re
+import struct
 import sys
 import unicodedata
 
@@ -244,6 +245,37 @@ COVER_ATTRS = {
         "payload-fields": "CODE,NAME",
     }
 }
+class Raw(bytes):
+    """A CBOR item written as these bytes, which `cbor` would not write:
+    what a reader is to read though no writer here writes it."""
+
+
+# What `tiny-lenient`'s metadata holds beside what a writer writes: values no
+# writer here writes, under keys a reader does not use, which it reads all the
+# same (SPEC.md 6). attrs is {"note": null, "ratio": 0.5, "public": true},
+# the float as a double; `x-later`, a key no version defines, is an array of
+# every other type and of forms that are well-formed but not canonical.
+LENIENT_META = {
+    "attrs": Raw(
+        b"\xa3"
+        + b"\x64note\xf6"
+        + b"\x65ratio\xfb" + struct.pack(">d", 0.5)
+        + b"\x66public\xf5"
+    ),
+    "x-later": Raw(
+        b"\x8a"
+        + b"\x20"  # -1
+        + b"\x42\x00\xff"  # two bytes
+        + b"\xc1\x00"  # tag 1 on 0
+        + b"\xf9\x3e\x00"  # 1.5 as a half
+        + b"\xf8\x20"  # simple value 32
+        + b"\xf7"  # undefined
+        + b"\x18\x01"  # 1 in a head wider than it needs
+        + b"\xa2\x61b\x01\x61a\x02"  # {"b": 1, "a": 2}, out of order
+        + b"\x61\xff"  # text that is not UTF-8
+        + b"\xfa" + struct.pack(">f", 100000.0)  # a float as a single
+    ),
+}
 
 # lat, lon, the finest cell, how many candidates, the labels of the polygons
 # holding the point in document order, and the reads after opening.
@@ -439,6 +471,8 @@ def cbor_head(major, value):
 
 
 def cbor(value):
+    if isinstance(value, Raw):
+        return bytes(value)
     if isinstance(value, bool):
         raise TypeError("no booleans in this fixture")
     if isinstance(value, int):
@@ -456,19 +490,38 @@ def cbor(value):
 
 
 def decode_cbor(buf, pos=0, top=True):
-    """The subset `cbor` writes: unsigned integers, text, arrays and maps."""
+    """Any well-formed item, canonical or not, as SPEC.md 6 asks a reader to
+    read one: what `cbor` writes, and what a `Raw` holds. A tag is read as
+    the value it tags; undefined and unassigned simple values as None."""
     major, info = buf[pos] >> 5, buf[pos] & 31
     pos += 1
-    if info < 24:
+    if major == 7:
+        if info in (20, 21):
+            out = info == 21
+        elif info < 24:
+            out = None
+        elif info == 24:
+            assert buf[pos] >= 32, "a simple value in a form it may not take"
+            out, pos = None, pos + 1
+        else:
+            fmt, size = {25: (">e", 2), 26: (">f", 4), 27: (">d", 8)}[info]
+            out, pos = struct.unpack_from(fmt, buf, pos)[0], pos + size
+    elif info < 24:
         value = info
     else:
         size = {24: 1, 25: 2, 26: 4, 27: 8}[info]
         value = int.from_bytes(buf[pos : pos + size], "big")
         pos += size
-    if major == 0:
+    if major == 7:
+        pass  # read above
+    elif major == 0:
         out = value
+    elif major == 1:
+        out = -1 - value
+    elif major == 2:
+        out, pos = bytes(buf[pos : pos + value]), pos + value
     elif major == 3:
-        out, pos = buf[pos : pos + value].decode(), pos + value
+        out, pos = buf[pos : pos + value].decode("utf-8", "replace"), pos + value
     elif major == 4:
         out = []
         for _ in range(value):
@@ -480,7 +533,7 @@ def decode_cbor(buf, pos=0, top=True):
             key, pos = decode_cbor(buf, pos, False)
             out[key], pos = decode_cbor(buf, pos, False)
     else:
-        raise AssertionError(f"CBOR major type {major} is not written here")
+        out, pos = decode_cbor(buf, pos, False)  # a tag
     if top:
         assert pos == len(buf), "trailing bytes after the metadata"
         return out
@@ -2624,7 +2677,7 @@ def main():
 
     # `tiny-extra` with everything a reader is to ignore, or to read whatever
     # its value, set where the writer would have left it plain (SPEC.md 2,
-    # 5.2, 5.4.1): so it answers what `tiny-extra` answers.
+    # 5.2, 5.4.1, 6): so it answers what `tiny-extra` answers.
     extra = next(spec for spec in FIXTURES if spec["name"] == "tiny-extra")
     lenient = lenient_of(
         build(
@@ -2636,9 +2689,12 @@ def main():
             positions=True,
             extra=extra["extra"],
             table_slack=8,
+            meta=LENIENT_META,
         )[0]
     )
     check(extra, lenient)
+    meta = decode_cbor(load_resident(CountingFile(lenient))[2][SEC_META])
+    assert meta["attrs"] == {"note": None, "ratio": 0.5, "public": True}, meta["attrs"]
     if args.check:
         if (HERE / "tiny-lenient.mokuji").read_bytes() != lenient:
             stale.append("tiny-lenient.mokuji")

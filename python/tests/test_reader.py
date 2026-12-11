@@ -40,6 +40,12 @@ class Metadata(unittest.TestCase):
         self.assertIsNone(tiny.license)
         self.assertIsNone(tiny.attribution)
 
+    def test_reads_any_value_under_a_key_it_does_not_use(self):
+        # cases.toml, `tiny-lenient`: the same attrs in every reader.
+        lenient = MokujiIndex.open(fixture_source("tiny-lenient"))
+        self.assertEqual(lenient.attrs, {"note": None, "ratio": 0.5, "public": True})
+        self.assertEqual(lenient.tokenizer_id, "space-split")
+
     def test_names_what_a_file_was_derived_from(self):
         tiny = MokujiIndex.open(fixture_source("tiny"))
         [source] = tiny.sources

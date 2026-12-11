@@ -368,8 +368,6 @@ The same places as the Python reader:
   strictly increasing term index, offsets inside their sections, a postings
   run's count against its entry's `doc_freq`, and `HAS_POSITIONS` only with
   `HAS_FREQS`.
-- The metadata decoder reads every CBOR type, so an unknown key holding a
-  boolean, a negative number or bytes does not stop a file opening.
 - `ja-address` strips `White_Space`, as the Rust tokenizer does; JavaScript's
   `trim` differs on U+0085 and U+FEFF.
 - Requests are made one after another, not at once.

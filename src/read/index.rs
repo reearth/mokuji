@@ -779,9 +779,8 @@ impl<R: RangeReader> Index<R> {
         let length = source.reader.file_len();
         // Only what a binding states is looked at here, as the other
         // languages look at it: the rest of the metadata is no business of
-        // this question. Decoding it is, and Rust's decoder refuses metadata
-        // that is not canonical CBOR of the types SPEC.md §6 uses
-        // (CONTRIBUTING.md).
+        // this question. Decoding it is, and metadata that is not well-formed
+        // CBOR is refused here as every reader refuses it.
         let meta = crate::meta::decode(&self.meta)?;
         let Some(crate::meta::Value::Array(entries)) = meta.get("source") else {
             return Ok(false);
