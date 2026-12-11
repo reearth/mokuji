@@ -92,7 +92,9 @@ library's version.
   makes public; when it needs something the library does not offer, such as
   a way to read a file, that goes into the library under the rules above, in
   all four languages. What it would need from elsewhere — a model to embed a
-  query, say — it asks for through an interface the application implements,
+  query, say, unless the model is itself in a mokuji file, as
+  `mokuji/embed` reads one — it asks for through an interface the
+  application implements,
   so that the library brings in nothing new for those who never use it.
 - **An engine is experimental until its README says otherwise.** Its API
   may change in any release until then; the library's other promises are not

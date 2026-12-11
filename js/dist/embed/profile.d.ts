@@ -42,3 +42,6 @@ export declare function decodePiece(bytes: Uint8Array, dims: number, quantizatio
 /** The scores' payload decoded: a float64 for each piece, in document
  * order; or an EmbedError for one not in the profile's form. */
 export declare function decodeScores(bytes: Uint8Array, pieces: number): Float64Array;
+/** Whitespace as Rust's `char::is_whitespace` has it, which `lstrip` and
+ * `rstrip` take. */
+export declare function isWhitespace(c: number): boolean;

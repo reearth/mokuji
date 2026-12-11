@@ -3,9 +3,10 @@
 // file, a piece a document. Parsing a model's own files is the caller's, so
 // that the engine is bound to no one format.
 import { MokujiBuilder, encodeMetadata, writeParams } from "../writer.js";
-import { EmbedError, MAX_LENGTH, PROFILE, vectorBytes } from "./profile.js";
+import { EmbedError, MAX_LENGTH, PROFILE, isWhitespace, vectorBytes } from "./profile.js";
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+// ignoreBOM: a text that starts with U+FEFF keeps it, and is well-formed.
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 function compareBytes(a, b) {
     const n = Math.min(a.length, b.length);
     for (let i = 0; i < n; i++)
@@ -78,7 +79,8 @@ export async function writeEmbedding(input) {
             refuse("an added token is not text and two booleans");
         }
         // A reader refuses one: it would not find it where `tokenizers` does.
-        if (a.content.trimStart() !== a.content)
+        // Rust's whitespace, as the reader's check is, not ECMAScript's (U+0085, U+FEFF).
+        if (isWhitespace(a.content.codePointAt(0)))
             refuse("an added token starts with whitespace");
     }
     if (new Set(added.map((a) => a.content)).size !== added.length)

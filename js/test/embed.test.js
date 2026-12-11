@@ -292,5 +292,8 @@ test("the writer refuses what the profile cannot hold", async () => {
   await refused({ metaspace: { replacement: "▁▁", prepend: "always" } }, /metaspace/);
   await refused({ quantization: "int4" }, /quantization/);
   await refused({ added: [ADDED[0], { ...ADDED[1], content: "<s>" }] }, /two added tokens have one text/);
+  // Whitespace as the reader takes it (Rust's): U+0085 is, U+FEFF is not.
+  await refused({ added: [ADDED[0], { ...ADDED[1], content: "\u0085x" }] }, /starts with whitespace/);
+  await writeEmbedding({ ...base, added: [ADDED[0], { ...ADDED[1], content: "\ufeffx" }] });
   await refused({ added: [ADDED[0], { ...ADDED[1], id: 1 }] }, /two added tokens have one ID/);
 });

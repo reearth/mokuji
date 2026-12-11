@@ -62,7 +62,7 @@ def embed(tok, weights, texts, batch=2000):
 
 
 def sha256(path):
-    return "sha256:" + hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+    return "sha2-256:" + hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
 
 
 def normalized(v):

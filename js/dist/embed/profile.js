@@ -90,3 +90,18 @@ export function decodeScores(bytes, pieces) {
         throw new EmbedError("the scores hold a number that is not finite");
     return scores;
 }
+/** Whitespace as Rust's `char::is_whitespace` has it, which `lstrip` and
+ * `rstrip` take. */
+export function isWhitespace(c) {
+    return ((c >= 0x09 && c <= 0x0d) ||
+        c === 0x20 ||
+        c === 0x85 ||
+        c === 0xa0 ||
+        c === 0x1680 ||
+        (c >= 0x2000 && c <= 0x200a) ||
+        c === 0x2028 ||
+        c === 0x2029 ||
+        c === 0x202f ||
+        c === 0x205f ||
+        c === 0x3000);
+}

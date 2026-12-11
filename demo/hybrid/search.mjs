@@ -144,7 +144,7 @@ function ndcg10(ranked, relevant) {
   return ideal ? dcg / ideal : 0;
 }
 
-const recall = (ranked, relevant) => ranked.filter((pid) => relevant.has(pid)).length / relevant.size;
+const recall = (ranked, relevant) => (relevant.size ? ranked.filter((pid) => relevant.has(pid)).length / relevant.size : 0);
 const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
 const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 const kb = (n) => `${Math.round(n / 1000)} KB`; // as demo/embed counts them

@@ -14,31 +14,18 @@
 // next text, and so do the substrings looked up, up to a bound.
 import { MokujiError } from "../errors.js";
 import { MokujiIndex } from "../mokuji.js";
-import { EmbedError, decodePiece, decodeScores, paramsOf } from "./profile.js";
+import { EmbedError, decodePiece, decodeScores, isWhitespace, paramsOf } from "./profile.js";
 /** How many substrings, pieces or not, an embedding keeps between texts. */
 const SUBSTRINGS_KEPT = 200_000;
 // Code points, not regular expressions, so that no line or paragraph
 // separator can end up in the source as itself, where it would end a
 // regular expression literal.
-/** Whitespace as Rust's `char::is_whitespace` has it, which `lstrip` and
- * `rstrip` take. */
-function isWhitespace(c) {
-    return ((c >= 0x09 && c <= 0x0d) ||
-        c === 0x20 ||
-        c === 0x85 ||
-        c === 0xa0 ||
-        c === 0x1680 ||
-        (c >= 0x2000 && c <= 0x200a) ||
-        c === 0x2028 ||
-        c === 0x2029 ||
-        c === 0x202f ||
-        c === 0x205f ||
-        c === 0x3000);
-}
 // Characters `tokenizers` 0.23's NFKC leaves as they are, its tables being
 // older than Unicode 11.0, and Node 26's makes something else: every such
-// code point, found by asking both of each. A runtime with tables newer
-// still may change more.
+// code point, found by asking both of each alone. A sequence could differ
+// where no character alone does (a combining mark the older tables do not
+// know, which Node reorders and they leave), which this does not cover; a
+// runtime with tables newer still may change more.
 const NFKC_LEFT = [
     [0x558, 0x558], [0x58b, 0x58c], [0x209d, 0x209f], [0x32ff, 0x32ff], [0xa7f1, 0xa7f4], [0xab69, 0xab69],
     [0x10781, 0x10785], [0x10787, 0x107b0], [0x107b2, 0x107bf], [0x1b123, 0x1b126], [0x1ccd6, 0x1ccf9],
@@ -121,9 +108,16 @@ export class StaticEmbedding {
     }
     /** The header, read once however many texts ask for it at once. */
     readHeader() {
-        this.header ??= this.fetchHeader();
-        // A read that failed is tried again by the next text.
-        this.header.catch(() => (this.header = null));
+        if (!this.header) {
+            const read = this.fetchHeader();
+            // A read that failed is tried again by the next text (and a retry
+            // already begun is not undone by this read's failure).
+            read.catch(() => {
+                if (this.header === read)
+                    this.header = null;
+            });
+            this.header = read;
+        }
         return this.header;
     }
     async fetchHeader() {
@@ -355,7 +349,8 @@ export class StaticEmbedding {
         // looks it up: a round more wherever they are, as two emoji in a row.
         // With scores below zero it is all but never a piece, which would have
         // beaten them in the split.
-        const joined = nodes.filter((t) => t.joined);
+        // One longer than any piece is not looked up.
+        const joined = nodes.filter((t) => t.joined && [...t.piece].length <= this.params.maxLength);
         if (joined.length) {
             const pieces = await this.lookUp(joined.map((t) => t.piece));
             for (const t of joined) {

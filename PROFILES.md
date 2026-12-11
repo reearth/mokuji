@@ -638,7 +638,7 @@ pieces' vectors, as sentence-transformers' `StaticEmbedding` computes it
 | `pieces` | uint | yes | How many piece documents there are, at least 1 |
 | `others` | uint | yes | How many documents follow them before the scores: the unknown piece's and the added tokens', at least 1 |
 | `dims` | uint | yes | How many dimensions a vector has, at least 1 |
-| `max-length` | uint | yes | The most code points in a piece, at least 1 |
+| `max-length` | uint | yes | The most code points in a piece, at least 1 and at most 64 |
 | `quantization` | text | yes | How a vector is stored: `f32` or `int8` |
 
 A reader ignores a parameter it does not know, and does not read a file
@@ -663,8 +663,8 @@ exactly, not a query.
 stored; a file whose payload is integers is refused. All little-endian. A
 piece's document, and each of the others, holds a vector: its ID in the
 model's vocabulary, a uint32, then `dims` float32s for `f32`, or for
-`int8` a float32 scale and `dims` int8s, each times the scale. The scores' document holds a float64 for each piece, in document
-order: the scores are apart from the vectors so that a split weighs every
+`int8` a float32 scale and `dims` int8s, each times the scale. The
+scores' document holds a float64 for each piece, in document order: the scores are apart from the vectors so that a split weighs every
 piece a text could hold and reads the vectors of only those it chooses.
 Float64, because the scores of a model's `tokenizer.json` are, and in
 float32 a quarter of them would round and could change a split. The header
@@ -680,6 +680,9 @@ is a JSON object in UTF-8:
   (`<unk>`), or null.
 - `added`: the added tokens, each `content`, `document`, and `lstrip` and
   `rstrip`, whether it takes the whitespace to its left or right with it.
+  A `content` is well-formed text, not empty, and does not start with
+  whitespace (Rust's `char::is_whitespace`), which a reader would not find
+  where `tokenizers` does; the contents are distinct.
   The unknown piece's document and theirs are the others, each once.
 
 **The question.** A text's pieces, and its vector, the mean of theirs in
@@ -695,10 +698,13 @@ is refused:
 2. Each text between goes through the normalizers, `lowercase` a character
    at a time (no final sigma), and `nfkc` by the tables `tokenizers` 0.23
    has, older than Unicode 11.0: a character whose decomposition came
-   later, as `㋿`, is left as it is. Its spaces become the
-   replacement, which is put in front of it unless it starts with one (for
-   `always`; for `first`, only the text at the very start; for `never`,
-   none), and it is cut into words before each replacement.
+   later, as `㋿`, is left as it is: U+0558, U+058B–U+058C, U+209D–U+209F,
+   U+32FF, U+A7F1–U+A7F4, U+AB69, U+10781–U+10785, U+10787–U+107B0,
+   U+107B2–U+107BF, U+1B123–U+1B126, U+1CCD6–U+1CCF9, U+1D6A6, U+1DF95,
+   U+1DFCD–U+1DFFF, U+1E030–U+1E06D, U+1F16C, U+1FBF0–U+1FBF9. Its spaces
+   become the replacement, which is put in front of it unless it starts
+   with one (for `always`; for `first`, only the text at the very start;
+   for `never`, none), and it is cut into words before each replacement.
 3. Each word is split by its highest-scoring path. From each character's
    start, in order, each piece that starts there, shortest first, becomes
    the best way to reach where it ends if nothing has reached there yet or

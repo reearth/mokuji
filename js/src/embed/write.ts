@@ -5,7 +5,7 @@
 
 import { MokujiBuilder, encodeMetadata, writeParams } from "../writer.js";
 import type { Metadata } from "../writer.js";
-import { EmbedError, MAX_LENGTH, PROFILE, vectorBytes } from "./profile.js";
+import { EmbedError, MAX_LENGTH, PROFILE, isWhitespace, vectorBytes } from "./profile.js";
 import type { Quantization } from "./profile.js";
 
 /** A piece of the vocabulary. */
@@ -58,7 +58,8 @@ export interface EmbeddingInput {
 }
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+// ignoreBOM: a text that starts with U+FEFF keeps it, and is well-formed.
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 function compareBytes(a: Uint8Array, b: Uint8Array): number {
   const n = Math.min(a.length, b.length);
@@ -128,7 +129,8 @@ export async function writeEmbedding(input: EmbeddingInput): Promise<Uint8Array>
       refuse("an added token is not text and two booleans");
     }
     // A reader refuses one: it would not find it where `tokenizers` does.
-    if (a.content.trimStart() !== a.content) refuse("an added token starts with whitespace");
+    // Rust's whitespace, as the reader's check is, not ECMAScript's (U+0085, U+FEFF).
+    if (isWhitespace(a.content.codePointAt(0)!)) refuse("an added token starts with whitespace");
   }
   if (new Set(added.map((a) => a.content)).size !== added.length) refuse("two added tokens have one text");
 
