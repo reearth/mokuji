@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { deflateRawSync } from "node:zlib";
 
-import { MokujiCollection, MokujiError, MokujiIndex, bigram, jaAddress, nameList, locate } from "../dist/index.js";
+import { MokujiCollection, MokujiError, MokujiIndex, TOKENIZERS, bigram, jaAddress, nameList, locate } from "../dist/index.js";
 
 const CONFORMANCE = fileURLToPath(new URL("../../conformance/", import.meta.url));
 
@@ -406,13 +406,9 @@ test("ja-address strips White_Space, not what String.trim strips", () => {
 
 test("a probe of zero reads no postings and matches nothing", async () => {
   const tiny = await MokujiIndex.open(await fileSource("tiny"));
-  // An intersection is where it failed, indexing the first of no runs; a
-  // union of none was already empty.
-  for (const any of [false, true]) {
-    const found = await tiny.search("tokyo chuo", { any, probe: 0 });
-    assert.equal(found.matched, 0);
-    assert.equal(found.skipped, 2);
-  }
+  const found = await tiny.search("tokyo chuo", { any: true, probe: 0 });
+  assert.equal(found.matched, 0);
+  assert.equal(found.skipped, 2);
 });
 
 test("a prefix range costs the reads the specification says", async () => {
@@ -451,6 +447,12 @@ test("range returns the terms between two keys, both inclusive", async () => {
   ]);
   assert.deepEqual(await terms("東京都", "東京都千代田区丸の内9", 1), ["東京都千代田区丸の内1丁目1番1号"]);
   assert.deepEqual(await terms("北海道", "千葉県"), [], "an empty range reads nothing past its first block");
+  // A limit of zero is asked for nothing, and reads nothing; a negative one is
+  // refused.
+  index.resetStats();
+  assert.deepEqual(await terms("東京都", "東京都千代田区丸の内9", 0), []);
+  assert.equal(index.stats.requests, 0);
+  await assert.rejects(index.range("東京都", "東京都千代田区丸の内9", -1), RangeError);
 });
 
 test("holds the tokenizer the index declares", async () => {
@@ -541,6 +543,14 @@ test("bigram splits as TOKENIZERS.md says", () => {
   assert.deepEqual(bigram("第3章"), ["第", "3", "章"]);
   assert.deepEqual(bigram("Aー"), ["a", "ー"]);
   assert.deepEqual(bigram("Zürich"), ["zü", "ür", "ri", "ic", "ch"]);
+});
+
+test("a bigram prefix is lowercased as its terms are", () => {
+  // The terms are lowercased, so a prefix typed in capitals has to be, or
+  // completion finds nothing that a search of the same text finds.
+  assert.equal(TOKENIZERS["bigram"]("ＴＯＫ"), "tok");
+  assert.equal(TOKENIZERS["bigram"]("LOD2の"), "lod2の");
+  assert.equal(TOKENIZERS["ja-address-bigram"]("ABC丸の内一丁目"), "abc丸の内1丁目");
 });
 
 test("search ranks as mokuji search does", async () => {

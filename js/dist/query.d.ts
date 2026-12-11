@@ -21,6 +21,10 @@ export interface PrefixHit<T = string> {
  * two dictionary blocks, read together. `normalized` and `readings` are
  * already normalized, as the file's tokenizer does (`index.normalize`). The
  * payload is text unless `payloadAs` asks for bytes.
+ *
+ * `limit` counts documents, unlike `index.lookup`'s, which counts terms. A
+ * limit of zero is asked for nothing, and reads nothing, the fallback
+ * included; a negative one is refused with a RangeError.
  */
 export declare function lookupPrefix<P extends PayloadAs = "text">(index: MokujiIndex, normalized: string, limit?: number, readings?: string[], options?: PayloadOptions<P>): Promise<PrefixHit<PayloadOf<P>>[]>;
 /** The geohash cell of `precision` characters holding (lat, lon). */

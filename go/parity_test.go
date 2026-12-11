@@ -52,11 +52,12 @@ func TestAPhraseHoldsTheTermsToTheirPlaces(t *testing.T) {
 func TestAPhraseOfTheTermsAProbeReadRequiresOnlyThose(t *testing.T) {
 	ctx := context.Background()
 	tiny := openFixture(t, "tiny")
-	phrase := must(tiny.Search(ctx, "tokyo chuo", Phrase(), Probe(1)))
+	// A probe leaving a term out is a union's: an intersection refuses it.
+	phrase := must(tiny.Search(ctx, "tokyo chuo", Phrase(), Any(), Probe(1)))
 	if len(phrase.Probed) != 1 || phrase.Probed[0].Term != "chuo" {
 		t.Fatalf("probed %v", phrase.Probed)
 	}
-	plain := must(tiny.Search(ctx, "tokyo chuo", Probe(1)))
+	plain := must(tiny.Search(ctx, "tokyo chuo", Any(), Probe(1)))
 	if got, want := docsOf(phrase), docsOf(plain); !slices.Equal(got, want) || !slices.Equal(slices.Sorted(slices.Values(got)), []int{1, 3}) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
@@ -467,6 +468,161 @@ func TestAPlaceNoSegmentIsInOpensAnEmptyCollection(t *testing.T) {
 	if found := must(c.Search(context.Background(), "Black", 10)); len(found.Hits) != 0 {
 		t.Fatalf("got %+v", found.Hits)
 	}
+	// Every question has the empty answer, and what was typed is taken as
+	// typed, with no tokenizer to put it through.
+	if got := c.Normalize("Black"); got != "Black" {
+		t.Fatalf("got %q", got)
+	}
+	if found := must(c.Complete(context.Background(), "Black", 10)); len(found.Hits) != 0 {
+		t.Fatalf("got %+v", found.Hits)
+	}
+	if found := must(c.Candidates(context.Background(), "Black", 10)); len(found.Hits) != 0 {
+		t.Fatalf("got %+v", found.Hits)
+	}
+}
+
+func TestAnIntersectionRefusesAProbeThatLeavesATermOut(t *testing.T) {
+	// It would return documents lacking the terms it did not read, as `mokuji
+	// search` refuses to. A probe that reads every term changes nothing.
+	ctx := context.Background()
+	tiny := openFixture(t, "tiny")
+	tiny.ResetStats()
+	for _, probe := range []int{0, 1} {
+		if _, err := tiny.Search(ctx, "tokyo chuo", Probe(probe)); !errors.Is(err, ErrProbeIntersection) {
+			t.Fatalf("probe %d: %v", probe, err)
+		}
+		if _, err := tiny.Rank(ctx, []string{"tokyo", "chuo"}, Probe(probe)); !errors.Is(err, ErrProbeIntersection) {
+			t.Fatalf("probe %d: %v", probe, err)
+		}
+	}
+	if n := tiny.Stats().Requests; n != 0 {
+		t.Fatalf("%d requests", n)
+	}
+	every := docsOf(must(tiny.Search(ctx, "tokyo chuo", Probe(2))))
+	if plain := docsOf(must(tiny.Search(ctx, "tokyo chuo"))); !slices.Equal(every, plain) {
+		t.Fatalf("got %v, want %v", every, plain)
+	}
+}
+
+func TestABoostWithoutDocumentLengthsIsRefused(t *testing.T) {
+	// No document lengths, no scores: the column would have nothing to be
+	// added to, and the results would come in document order unboosted.
+	dict := openFixture(t, "dict")
+	dict.ResetStats()
+	_, err := dict.Search(context.Background(), "東京都千代田区丸の内1丁目1番1号", Boost("importance"))
+	var format *FormatError
+	if !errors.As(err, &format) || !strings.Contains(err.Error(), "no document lengths") {
+		t.Fatalf("got %v", err)
+	}
+	if n := dict.Stats().Requests; n != 0 {
+		t.Fatalf("%d requests", n)
+	}
+}
+
+func TestALimitOfZeroReadsNothingAndANegativeOneIsRefused(t *testing.T) {
+	ctx := context.Background()
+	tiny := openFixture(t, "tiny")
+	names := openFixture(t, "names")
+	tiny.ResetStats()
+	names.ResetStats()
+	found := must(tiny.Search(ctx, "tokyo chuo", Limit(0)))
+	if len(found.Results) != 0 || found.Matched != 0 {
+		t.Fatalf("%+v", found)
+	}
+	for _, text := range []string{"c", ""} {
+		if got := must(tiny.Lookup(ctx, text, 0)); len(got.Results) != 0 {
+			t.Fatalf("%q: %+v", text, got.Results)
+		}
+	}
+	if got := must(tiny.Complete(ctx, "o", 0)); len(got.Docs) != 0 {
+		t.Fatalf("%+v", got.Docs)
+	}
+	// From the completions section, or past it, alike.
+	for _, text := range []string{"t", "tokyo"} {
+		if got := must(names.Complete(ctx, text, 0)); len(got.Docs) != 0 {
+			t.Fatalf("%q: %+v", text, got.Docs)
+		}
+	}
+	if got := must(tiny.Prefix(ctx, "", 0)); len(got) != 0 {
+		t.Fatalf("%+v", got)
+	}
+	if got := must(LookupPrefix(ctx, tiny, "c", 0, []string{"chuo"})); len(got) != 0 {
+		t.Fatalf("%+v", got)
+	}
+	if a, b := tiny.Stats().Requests, names.Stats().Requests; a != 0 || b != 0 {
+		t.Fatalf("%d and %d requests", a, b)
+	}
+
+	for name, ask := range map[string]func() error{
+		"Search":       func() error { _, err := tiny.Search(ctx, "tokyo", Limit(-1)); return err },
+		"Lookup":       func() error { _, err := tiny.Lookup(ctx, "c", -1); return err },
+		"Complete":     func() error { _, err := tiny.Complete(ctx, "o", -1); return err },
+		"CompleteDocs": func() error { _, _, err := tiny.CompleteDocs(ctx, "o", -1); return err },
+		"Prefix":       func() error { _, err := tiny.Prefix(ctx, "c", -1); return err },
+		"LookupPrefix": func() error { _, err := LookupPrefix(ctx, tiny, "c", -1, nil); return err },
+		"Probe":        func() error { _, err := tiny.Search(ctx, "tokyo", Any(), Probe(-1)); return err },
+	} {
+		if err := ask(); !errors.Is(err, ErrNegativeLimit) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if n := tiny.Stats().Requests; n != 0 {
+		t.Fatalf("%d requests", n)
+	}
+
+	// What the options refuse is refused all the same.
+	if _, err := openFixture(t, "dict").Search(ctx, "東京都", Limit(0), Phrase()); err == nil {
+		t.Fatal("a phrase in a file without positions was not refused")
+	}
+}
+
+func TestACollectionAskedForNothingReadsNothing(t *testing.T) {
+	ctx := context.Background()
+	c := openCollectionFixture(t)
+	c.ResetStats()
+	complete := must(c.Complete(ctx, "t", 0))
+	candidates := must(c.Candidates(ctx, "t", 0))
+	search := must(c.Search(ctx, "tokyo", 0))
+	if len(complete.Hits)+len(complete.Consulted)+len(candidates.Hits)+len(candidates.Consulted)+len(search.Hits)+search.Matched != 0 {
+		t.Fatalf("%+v %+v %+v", complete, candidates, search)
+	}
+	if n := c.Stats().Requests; n != 0 {
+		t.Fatalf("%d requests", n)
+	}
+	for name, ask := range map[string]func() error{
+		"Complete":   func() error { _, err := c.Complete(ctx, "t", -1); return err },
+		"Candidates": func() error { _, err := c.Candidates(ctx, "t", -1); return err },
+		"Search":     func() error { _, err := c.Search(ctx, "tokyo", -1); return err },
+		"LiveIn":     func() error { _, _, err := c.LiveIn(ctx, 0, "t", -1); return err },
+	} {
+		if err := ask(); !errors.Is(err, ErrNegativeLimit) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestTheLongestReadingIsTheLongestInCharacters(t *testing.T) {
+	// `𠀀𠀁` is two characters and four UTF-16 units; `丁目番` is three of
+	// each. The longer in characters is the one the fallback takes.
+	ctx := context.Background()
+	b := must(NewBuilder(DefaultWriteOptions()))
+	for _, term := range []string{"丁目番", "𠀀𠀁"} {
+		must(b.AddDocument([]byte(term)))
+	}
+	for doc, term := range []string{"丁目番", "𠀀𠀁"} {
+		if err := b.AddPosting([]byte(term), doc, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	index := must(Open(ctx, BytesSource(must(b.Finish(must((&Metadata{
+		GeneratorName: GeneratorName,
+		Sources:       []Provenance{{ContentHash: "sha2-256:" + strings.Repeat("0", 64)}},
+		TokenizerID:   "identity",
+	}).Encode()))))))
+	hits := must(LookupPrefix(ctx, index, "丁目番地Z", 10, []string{"𠀀𠀁Z", "丁目番Z"}))
+	if len(hits) != 1 || hits[0].Term != "丁目番" || hits[0].Match != MatchWithin {
+		t.Fatalf("%+v", hits)
+	}
 }
 
 func TestACollectionRefusesASegmentItDoesNotHave(t *testing.T) {
@@ -684,4 +840,24 @@ func TestABoundSourceIsWrittenAndReadBack(t *testing.T) {
 func sumOf(data []byte) []byte {
 	sum := sha256.Sum256(data)
 	return sum[:]
+}
+
+func TestACountryIsTwoLettersInEitherCase(t *testing.T) {
+	// `jp` is `JP`, rather than a code no region states, which would leave
+	// out every segment that states one.
+	ctx := context.Background()
+	path := filepath.Join(fixtures, "collection.json")
+	lower := must(OpenCollection(ctx, path, &CollectionOptions{Countries: []string{"jp"}}))
+	t.Cleanup(func() { _ = lower.Close() })
+	if len(lower.Segments) != 2 {
+		t.Fatalf("%d segments", len(lower.Segments))
+	}
+	for _, code := range []string{"JPN", "J", "1P", "日本", ""} {
+		if _, err := OpenCollection(ctx, path, &CollectionOptions{Countries: []string{code}}); !errors.Is(err, ErrCountryCode) {
+			t.Errorf("%q: %v", code, err)
+		}
+		if _, err := NewCollection(ctx, fixtureManifest(t), "", &CollectionOptions{Countries: []string{code}}); !errors.Is(err, ErrCountryCode) {
+			t.Errorf("%q: %v", code, err)
+		}
+	}
 }

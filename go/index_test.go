@@ -811,10 +811,10 @@ func TestRangeReturnsTheTermsBetweenTwoKeysBothInclusive(t *testing.T) {
 		limit     int
 		want      []string
 	}{
-		{"東京都千代田区丸の内1丁目1番2号", "東京都港区赤坂1丁目1番1号", 0,
+		{"東京都千代田区丸の内1丁目1番2号", "東京都港区赤坂1丁目1番1号", math.MaxInt,
 			[]string{"東京都千代田区丸の内1丁目1番2号", "東京都千代田区丸の内2丁目1番1号", "東京都港区赤坂1丁目1番1号"}},
 		// Neither end has to be a term.
-		{"東京都千代田区丸の内1丁目1番1号a", "東京都千代田区丸の内3", 0,
+		{"東京都千代田区丸の内1丁目1番1号a", "東京都千代田区丸の内3", math.MaxInt,
 			[]string{"東京都千代田区丸の内1丁目1番2号", "東京都千代田区丸の内2丁目1番1号"}},
 		{"東京都", "東京都千代田区丸の内9", 1, []string{"東京都千代田区丸の内1丁目1番1号"}},
 	} {
@@ -825,8 +825,16 @@ func TestRangeReturnsTheTermsBetweenTwoKeysBothInclusive(t *testing.T) {
 	// Both ends sort before the first block, so the resident index says the
 	// range is empty without reading anything.
 	index.ResetStats()
-	if got := terms("北海道", "千葉県", 0); len(got) != 0 || index.Stats().Requests != 0 {
+	if got := terms("北海道", "千葉県", math.MaxInt); len(got) != 0 || index.Stats().Requests != 0 {
 		t.Fatalf("%q in %d reads", got, index.Stats().Requests)
+	}
+	// A limit of zero is asked for nothing, and reads nothing; a negative one
+	// is refused.
+	if got := terms("東京都", "東京都千代田区丸の内9", 0); len(got) != 0 || index.Stats().Requests != 0 {
+		t.Fatalf("%q in %d reads", got, index.Stats().Requests)
+	}
+	if _, err := index.Range(ctx, "東京都", "東京都千代田区丸の内9", -1); !errors.Is(err, ErrNegativeLimit) {
+		t.Fatal(err)
 	}
 }
 
@@ -1078,24 +1086,11 @@ func TestAFilterLeavesOutDocumentsBeforeTheirPayload(t *testing.T) {
 }
 
 func TestAProbeOfNothingMatchesNothing(t *testing.T) {
-	// Every term left out leaves nothing to intersect, rather than an error.
-	found := must(openFixture(t, "tiny").Search(context.Background(), "tokyo chuo", Probe(0)))
+	// Every term left out of a union leaves nothing to match, rather than an
+	// error.
+	found := must(openFixture(t, "tiny").Search(context.Background(), "tokyo chuo", Any(), Probe(0)))
 	if found.Matched != 0 || found.Skipped != 2 || len(found.Results) != 0 {
 		t.Fatalf("%+v", found)
-	}
-}
-
-func TestBoostWithoutDocumentLengthsScoresNothing(t *testing.T) {
-	ctx := context.Background()
-	index := openFixture(t, "dict")
-	plain := must(index.Search(ctx, "東京都千代田区丸の内1丁目1番1号"))
-	boosted := must(index.Search(ctx, "東京都千代田区丸の内1丁目1番1号", Boost("importance")))
-	if len(boosted.Results) != 1 || boosted.Results[0].Doc != 1 {
-		t.Fatalf("%+v", boosted.Results)
-	}
-	// Without document lengths nothing is scored, prior or not.
-	if plain.Scored || boosted.Scored || plain.Results[0].Score != boosted.Results[0].Score {
-		t.Fatal("scored without document lengths")
 	}
 }
 

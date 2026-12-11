@@ -70,6 +70,16 @@ const PAYLOAD_DELTA_INTS = 1;
 function isBlob(source) {
     return typeof Blob !== "undefined" && source instanceof Blob;
 }
+/** @internal Refuses a limit, a need or a probe that is not zero or more (a
+ * negative one, or NaN) before anything is read. A limit of zero is asked for
+ * nothing, and every query that takes one answers it with nothing, at no
+ * read. */
+export function checkLimit(limit, what = "limit") {
+    if (typeof limit !== "number")
+        throw new TypeError(`${what} is a number, not ${String(limit)}`);
+    if (!(limit >= 0))
+        throw new RangeError(`${what} is zero or more, not ${limit}`);
+}
 /** @internal Refuses what is neither, before anything is read. */
 export function payloadAsOf(options) {
     const as = options?.payloadAs ?? "text";
@@ -1442,8 +1452,12 @@ export class MokujiIndex {
             return null;
         });
     }
-    /** Terms beginning with `prefix`, at most `limit` of them. */
+    /** Terms beginning with `prefix`, at most `limit` of them; `Infinity` is
+     * every one. A limit of zero is asked for nothing, and reads nothing. */
     async prefix(prefixText, limit = 20) {
+        checkLimit(limit);
+        if (limit === 0)
+            return [];
         const prefix = encoder.encode(prefixText);
         let start = 0;
         for (let i = 0; i < this.boundaries.length; i++) {
@@ -1508,7 +1522,9 @@ export class MokujiIndex {
             return found;
         });
     }
-    /** Terms from `low` to `high`, both inclusive, at most `limit` of them.
+    /** Terms from `low` to `high`, both inclusive, at most `limit` of them;
+     * `Infinity`, without it, is every one. A limit of zero is asked for
+     * nothing, and reads nothing; a negative one is refused with a RangeError.
      *
      * The same walk as `prefix`, with a different test for where it stops: the
      * dictionary is sorted, so a range of keys is a run of neighbouring entries,
@@ -1516,6 +1532,9 @@ export class MokujiIndex {
      * index alone.
      */
     async range(lowText, highText, limit = Infinity) {
+        checkLimit(limit);
+        if (limit === 0)
+            return [];
         const low = encoder.encode(lowText);
         const high = encoder.encode(highText);
         const start = this.blockFor(low);
@@ -1787,10 +1806,18 @@ export class MokujiIndex {
      */
     async search(query, options = {}) {
         const as = payloadAsOf(options);
+        const limit = options.limit ?? 10;
+        checkLimit(limit);
         const split = SPLITTERS[this.tokenizerId] ?? ((q) => [q]);
         const terms = split(query);
+        if (limit === 0) {
+            // Asked for nothing: what the options refuse is refused all the same,
+            // and otherwise nothing is read.
+            this.refuse(terms, options);
+            return { terms, probed: [], skipped: 0, matched: 0, results: [] };
+        }
         const { ranked, probed, skipped } = await this.rank(terms, options);
-        const shown = ranked.slice(0, options.limit ?? 10);
+        const shown = ranked.slice(0, limit);
         const ascending = shown.map((r) => r.doc).sort((a, b) => a - b);
         const payloads = await this.payloadsAs(ascending, as);
         const byDoc = new Map(ascending.map((doc, i) => [doc, payloads[i]]));
@@ -1807,13 +1834,8 @@ export class MokujiIndex {
      * by something of its own. `terms` are already split by the file's
      * tokenizer; `limit` is not used. */
     async rank(terms, options = {}) {
-        const { any = false, probe, lengthNorm = 0.75, boost, filter, phrase = false } = options;
-        const column = boost === undefined ? undefined : this.column(boost);
-        if (boost !== undefined && !column)
-            throw new NoColumnError(boost);
-        if (phrase && !(this.flags & FLAG_HAS_POSITIONS)) {
-            throw new MokujiError("this index carries no positions, so it cannot test a phrase");
-        }
+        const { any = false, probe, lengthNorm = 0.75, filter, phrase = false } = options;
+        const column = this.refuse(terms, options);
         const none = { ranked: [], probed: [], skipped: 0 };
         if (terms.length === 0)
             return none;
@@ -1888,6 +1910,29 @@ export class MokujiIndex {
         }
         return { ranked, probed, skipped };
     }
+    /** What a search is refused for before anything is read, in the order the
+     * other readers check it: a column the file lacks, a phrase in a file
+     * without positions, a boost in a file without document lengths, which has
+     * no score to add it to, and a probe that would leave an intersection short
+     * of a term. Returns the column to boost by. */
+    refuse(terms, options) {
+        const { any = false, probe, boost, phrase = false } = options;
+        const column = boost === undefined ? undefined : this.column(boost);
+        if (boost !== undefined && !column)
+            throw new NoColumnError(boost);
+        if (phrase && !(this.flags & FLAG_HAS_POSITIONS)) {
+            throw new MokujiError("this index carries no positions, so it cannot test a phrase");
+        }
+        if (column && !this.docLengths) {
+            throw new MokujiError("this index carries no document lengths, so it has no scores to boost");
+        }
+        if (probe !== undefined)
+            checkLimit(probe, "probe");
+        if (!any && probe !== undefined && probe < terms.length) {
+            throw new MokujiError("a probe leaving out terms needs `any`: an intersection needs every term");
+        }
+        return column;
+    }
     /** The documents in which the terms read occur at consecutive positions, in
      * the order they were typed: some position `p` at which each term, typed at
      * `at` in the query, occurs at `p + at`. A document lacking one of them —
@@ -1923,10 +1968,12 @@ export class MokujiIndex {
      * the limit — or lists fewer than it may, so lists them all — which costs no
      * request before the payload. Otherwise every term the prefix matches, whose
      * runs are united and returned in document order. The payload is text
-     * unless `payloadAs` asks for bytes.
+     * unless `payloadAs` asks for bytes. A limit of zero is asked for nothing,
+     * and reads nothing; a negative one is refused with a RangeError.
      */
     async complete(typed, limit = 10, options = {}) {
         const as = payloadAsOf(options);
+        checkLimit(limit);
         const normalized = this.normalize(typed);
         const { docs, fromTable } = await this.completeDocs(normalized, limit);
         const requestsBeforePayload = this.stats.requests;
@@ -1935,6 +1982,9 @@ export class MokujiIndex {
     }
     /** `complete` for a prefix already normalized, without the payload. */
     async completeDocs(normalized, limit) {
+        checkLimit(limit);
+        if (limit === 0)
+            return { docs: [], fromTable: false };
         const listed = this.completions?.entries.get(byteKey(encoder.encode(normalized)));
         if (listed && this.completions && (limit <= listed.length || listed.length < this.completions.docsPerEntry)) {
             return { docs: listed.slice(0, limit), fromTable: true };
@@ -1949,9 +1999,15 @@ export class MokujiIndex {
      * The query goes through the index's own tokenizer first. Without that, an
      * index built from `一丁目` is unreachable by anyone typing `一丁目`. The
      * payload is text unless `payloadAs` asks for bytes.
+     *
+     * `limit` counts terms, not documents: a term that names several documents
+     * returns all of them, so there can be more results than `limit`. A limit
+     * of zero is asked for nothing, and reads nothing; a negative one is
+     * refused with a RangeError.
      */
     async lookup(prefixText, limit = 20, options = {}) {
         const as = payloadAsOf(options);
+        checkLimit(limit);
         const normalized = this.normalize(prefixText);
         const entries = await this.prefix(normalized, limit);
         const postings = await this.postingsSpan(entries);
@@ -1973,6 +2029,16 @@ export class MokujiIndex {
     }
 }
 /** What a manifest says of one segment, against the file opened for it. */
+/** Countries as a manifest writes them (MANIFEST.md §2): two ASCII letters,
+ * upper-cased, so that `jp` finds the segments of `JP`. */
+function countryCodes(countries) {
+    return countries.map((code) => {
+        if (typeof code !== "string" || !/^[A-Za-z]{2}$/.test(code)) {
+            throw new RangeError(`a country is two ASCII letters, an ISO 3166-1 alpha-2 code, not ${JSON.stringify(code)}`);
+        }
+        return code.toUpperCase();
+    });
+}
 function checkSegment(s, index) {
     // A reader MUST reject a segment whose length differs from the manifest's
     // (MANIFEST.md §2), so one whose source cannot say its length, which
@@ -2038,9 +2104,14 @@ export class MokujiCollection {
      * independent, so opening them costs one round trip however many there are.
      * `sourceFor(url)` may supply a byte source instead of fetching, and
      * `fetch` what fetches the manifest and the segments in place of the global
-     * one. The manifest is checked as `parseManifest` checks it.
+     * one. The manifest is checked as `parseManifest` checks it. Each of
+     * `countries` is two ASCII letters, taken in either case; anything else is
+     * refused with a RangeError before anything is read, where it would
+     * otherwise match no region and leave out every segment that states one.
      */
     static async open(url, sourceFor = (u) => u, { countries = null, fetch: fetchUrl } = {}) {
+        if (countries)
+            countries = countryCodes(countries);
         let manifest;
         if (typeof url === "string") {
             const response = await (fetchUrl ?? globalThis.fetch)(url, { cache: "no-store" });
@@ -2086,13 +2157,17 @@ export class MokujiCollection {
             roundTrips: Math.max(0, ...per.map((s) => s.requests)),
         };
     }
+    /** What a query goes through, the same in every segment. A collection with
+     * no segment, which a region can leave, has no tokenizer, and takes the
+     * text as typed; it answers every query with nothing. */
     normalize(typed) {
-        return this.segments[0].normalize(typed);
+        return this.segments[0]?.normalize(typed) ?? typed;
     }
     /** One segment's first `need` live documents: the entry, then all it
      * lists, then as many again as the segment has deletes (MANIFEST.md §3.2). */
     async liveIn(at, normalized, need) {
         this.segmentAt(at);
+        checkLimit(need, "need");
         const index = this.segments[at];
         const deleted = this.deletes[at];
         const listed = index.completions?.docsPerEntry ?? 0;
@@ -2108,9 +2183,12 @@ export class MokujiCollection {
         return { live: live.slice(0, need), fromTable };
     }
     /** The first `limit` live documents, in collection order, with their
-     * payload as text unless `payloadAs` asks for bytes. */
+     * payload as text unless `payloadAs` asks for bytes. A limit of zero is
+     * asked for nothing, and reads nothing; a negative one is refused with a
+     * RangeError. */
     async complete(typed, limit = 10, options = {}) {
         const as = payloadAsOf(options);
+        checkLimit(limit);
         const normalized = this.normalize(typed);
         const hits = [];
         const consulted = [];
@@ -2125,11 +2203,15 @@ export class MokujiCollection {
     }
     /** Every segment's own first `limit`, asked at once, for a caller that
      * ranks across segments by a score of its own (MANIFEST.md §3.3). The
-     * payload is text unless `payloadAs` asks for bytes. */
+     * payload is text unless `payloadAs` asks for bytes. A limit of zero is
+     * asked for nothing: no segment is consulted, and nothing is read. A
+     * negative one is refused with a RangeError. */
     async candidates(typed, limit = 10, options = {}) {
         const as = payloadAsOf(options);
+        checkLimit(limit);
         const normalized = this.normalize(typed);
-        const lists = await Promise.all(this.segments.map((_, at) => this.liveIn(at, normalized, limit)));
+        const asked = limit === 0 ? [] : this.segments;
+        const lists = await Promise.all(asked.map((_, at) => this.liveIn(at, normalized, limit)));
         const hits = lists.flatMap(({ live }, segment) => live.map((doc) => ({ segment, doc })));
         const requestsBeforePayload = this.stats.requests;
         return {
@@ -2146,14 +2228,19 @@ export class MokujiCollection {
      * comparable across segments (MANIFEST.md §3.3), so order is the
      * collection's. Each segment is asked on its own, at what a search of it
      * alone costs, and the segments at once. The payload is text unless
-     * `payloadAs` asks for bytes.
+     * `payloadAs` asks for bytes. A limit of zero is asked for nothing: nothing
+     * is read, and `matched` is zero too. A negative one is refused with a
+     * RangeError.
      */
     async search(query, limit = 10, options = {}) {
         const as = payloadAsOf(options);
+        checkLimit(limit);
         const first = this.segments[0];
         // With no segment there is no tokenizer to ask, and the query is one term.
         const split = (first && SPLITTERS[first.tokenizerId]) ?? ((q) => [q]);
         const terms = split(query);
+        if (limit === 0)
+            return { terms, matched: 0, hits: [], payloads: [] };
         const lists = await Promise.all(this.segments.map(async (index, at) => {
             // One term at a time, in the order typed, as the Rust reader asks: a
             // term the segment never wrote down, or an intersection already

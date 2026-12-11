@@ -118,6 +118,19 @@ class LookupPrefixTest(unittest.TestCase):
         self.assertEqual(lookup_prefix(index, "東京都", 0, ["東京都千代田区"]), [])
         self.assertEqual(index.stats.requests, 0)
 
+    def test_the_longest_reading_is_the_longest_in_characters(self):
+        # `𠀀𠀁` is two characters and four UTF-16 units; `丁目番` is three
+        # of each. The longer in characters is the one the fallback takes.
+        builder = Builder(WriteOptions())
+        for term in ("丁目番", "𠀀𠀁"):
+            builder.add_document(term.encode())
+        builder.add_posting("丁目番".encode(), 0)
+        builder.add_posting("𠀀𠀁".encode(), 1)
+        meta = Metadata(sources=[Provenance("sha2-256:" + "0" * 64, None, None, None)]).encode()
+        index = MokujiIndex.open(BytesSource(builder.finish(meta)))
+        hits = lookup_prefix(index, "丁目番地Z", 10, ["𠀀𠀁Z", "丁目番Z"])
+        self.assertEqual([(h.term, h.match) for h in hits], [("丁目番", "within")])
+
 
 class CoveringsTest(unittest.TestCase):
     def test_geohash_agrees_with_the_published_example(self):

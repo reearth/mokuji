@@ -78,8 +78,8 @@ fn searches_every_segment_for_every_term() {
     let forest = block_on(c.search("Schwarzwald", 10)).unwrap();
     assert_eq!(forest.hits, hits(&[(0, 1)]));
 
-    let limited = block_on(c.search("Tokyo", 0)).unwrap();
-    assert_eq!((limited.matched, limited.hits.len()), (1, 0));
+    let limited = block_on(c.search("Tokyo", 1)).unwrap();
+    assert_eq!((limited.matched, limited.hits.len()), (1, 1));
 }
 
 #[test]
@@ -220,4 +220,64 @@ fn a_place_no_segment_is_in_opens_an_empty_collection() {
         block_on(MokujiCollection::open(&manifest.within(&["FR"]), vec![])).unwrap();
     assert!(c.inner().is_empty());
     assert!(block_on(c.search("Black", 10)).unwrap().hits.is_empty());
+}
+
+#[test]
+fn a_limit_of_zero_reads_nothing() {
+    let c = collection();
+    c.reset_stats();
+    let complete = block_on(c.complete("t", 0)).unwrap();
+    assert!(complete.hits.is_empty() && complete.consulted.is_empty());
+    let candidates = block_on(c.candidates("t", 0)).unwrap();
+    assert!(candidates.hits.is_empty() && candidates.consulted.is_empty());
+    let search = block_on(c.search("tokyo", 0)).unwrap();
+    assert!(search.hits.is_empty());
+    assert_eq!(search.matched, 0);
+    assert_eq!(c.stats().reads, 0);
+}
+
+#[test]
+fn a_region_that_leaves_no_segment_answers_nothing() {
+    // Every segment states a region and none is France's, so none is left:
+    // the collection opens, and every question has the empty answer.
+    let manifest = Manifest::parse(
+        r#"{"mokuji_manifest": "0.1", "generation": 1, "segments": [
+            {"path": "names-delta.mokuji", "length": 935,
+             "content_hash": "sha2-256:09528e7430619495605fa2a91c02a81faec81608317e9bcb954bedf1f0deadb3",
+             "region": {"countries": ["JP"]}}]}"#,
+    )
+    .unwrap()
+    .within(&["FR"]);
+    let c = block_on(MokujiCollection::open(
+        &manifest,
+        Vec::<mokuji::FileReader>::new(),
+    ))
+    .unwrap();
+    assert_eq!(c.normalize("Tokyo"), "Tokyo");
+    assert!(block_on(c.complete("Tokyo", 10)).unwrap().hits.is_empty());
+    assert!(block_on(c.candidates("Tokyo", 10)).unwrap().hits.is_empty());
+    let search = block_on(c.search("Tokyo", 10)).unwrap();
+    assert_eq!(
+        (search.terms.as_slice(), search.matched),
+        (&["Tokyo".to_string()][..], 0)
+    );
+}
+
+#[test]
+fn a_country_is_two_letters_in_either_case() {
+    // `jp` is `JP`, rather than a code no region states, which would leave
+    // out every segment that states one.
+    let lower = block_on(MokujiCollection::open_file(
+        fixtures().join("collection.json"),
+        Some(&["jp"]),
+    ))
+    .unwrap();
+    assert_eq!(lower.inner().len(), 2);
+    for code in ["JPN", "J", "1P", "日本", ""] {
+        let refused = block_on(MokujiCollection::open_file(
+            fixtures().join("collection.json"),
+            Some(&[code]),
+        ));
+        assert!(matches!(refused, Err(Error::Usage(_))), "{code}");
+    }
 }

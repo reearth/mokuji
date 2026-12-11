@@ -223,7 +223,9 @@
             // Every bigram typed, then any of them: a name typed without its
             // prefecture, then a name typed wrong. A municipality's own record
             // carries a prior, so 和光市 answers 埼玉県和光市 before its towns.
-            const boost = second.column("municipality") ? "municipality" : undefined;
+            // demo/fuzzy builds it with document lengths; a file without them
+            // has no scores to add the prior to, and refuses a boost.
+            const boost = second.column("municipality") && second.docLengths ? "municipality" : undefined;
             let found = await second.search(query, { limit: 20, boost });
             how += "No address starts with that; these contain it.";
             if (found.matched === 0) {

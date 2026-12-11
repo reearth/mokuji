@@ -49,9 +49,16 @@ type PrefixHit struct {
 // dictionary blocks, read together. normalized and readings are already
 // normalized, as the file's tokenizer does (Index.Normalize).
 //
+// limit counts documents, unlike Index.Lookup's, which counts terms. A
+// limit of zero is asked for nothing, and reads nothing, the fallback
+// included; a negative one is refused with ErrNegativeLimit.
+//
 // AsBytes gives the payload as bytes.
 func LookupPrefix(ctx context.Context, ix *Index, normalized string, limit int, readings []string, options ...PayloadOption) ([]PrefixHit, error) {
-	if limit <= 0 {
+	if err := checkLimit(limit); err != nil {
+		return nil, err
+	}
+	if limit == 0 {
 		return []PrefixHit{}, nil
 	}
 	entries, err := ix.Prefix(ctx, normalized, limit)
@@ -103,7 +110,7 @@ func LookupPrefix(ctx context.Context, ix *Index, normalized string, limit int, 
 			hits = append(hits, PrefixHit{Term: term, Doc: doc, Match: match})
 		}
 	}
-	hits = hits[:min(max(limit, 0), len(hits))]
+	hits = hits[:min(limit, len(hits))]
 	docs := make([]int, len(hits))
 	for i, hit := range hits {
 		docs[i] = hit.Doc

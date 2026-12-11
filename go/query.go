@@ -2,10 +2,30 @@ package mokuji
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"sort"
 )
+
+// ErrNegativeLimit is a query asked for fewer than none: a limit, a need or a
+// probe below zero. A limit of zero is asked for nothing, and every query
+// that takes one answers it with nothing, at no read.
+var ErrNegativeLimit = errors.New("mokuji: a limit is zero or more")
+
+// ErrProbeIntersection is a search that probes fewer terms than it has,
+// without Any. An intersection needs every term, and one that read only some
+// would return documents lacking the rest.
+var ErrProbeIntersection = errors.New("mokuji: a probe leaving out terms needs Any: an intersection needs every term")
+
+// checkLimit refuses a negative limit before anything is read.
+func checkLimit(limit int) error {
+	if limit < 0 {
+		return fmt.Errorf("%w, not %d", ErrNegativeLimit, limit)
+	}
+	return nil
+}
 
 // LookupResult is one document a looked-up term names.
 type LookupResult struct {
@@ -78,6 +98,7 @@ type searchOptions struct {
 	limit      int
 	any        bool
 	probe      int
+	probed     bool
 	lengthNorm float64
 	boost      string
 	filter     func(doc int) bool
@@ -123,7 +144,9 @@ func AsBytes() AsBytesOption { return AsBytesOption{} }
 func (AsBytesOption) searchOption(o *searchOptions)   { o.bytes = true }
 func (AsBytesOption) payloadOption(o *payloadOptions) { o.bytes = true }
 
-// Limit returns at most n results; ten without it.
+// Limit returns at most n results; ten without it. Zero is asked for
+// nothing, and Search then reads nothing and matches nothing; a negative n is
+// refused with ErrNegativeLimit. Rank does not use it.
 func Limit(n int) SearchOption { return searchOptionFunc(func(o *searchOptions) { o.limit = n }) }
 
 // Any takes the union of the terms rather than their intersection: what an
@@ -131,8 +154,14 @@ func Limit(n int) SearchOption { return searchOptionFunc(func(o *searchOptions) 
 func Any() SearchOption { return searchOptionFunc(func(o *searchOptions) { o.any = true }) }
 
 // Probe fetches postings for only n of the terms, n zero or more: the
-// rarest, which the dictionary says without reading any postings.
-func Probe(n int) SearchOption { return searchOptionFunc(func(o *searchOptions) { o.probe = n }) }
+// rarest, which the dictionary says without reading any postings. Only with
+// Any, unless n is at least the number of terms: an intersection needs every
+// term, so fewer is refused with ErrProbeIntersection.
+//
+// A negative n is refused with ErrNegativeLimit.
+func Probe(n int) SearchOption {
+	return searchOptionFunc(func(o *searchOptions) { o.probe, o.probed = n, true })
+}
 
 // LengthNorm sets BM25's b, how much a long document is discounted; 0.75
 // without it.
@@ -141,7 +170,8 @@ func LengthNorm(b float64) SearchOption {
 }
 
 // Boost names an attribute column added to each score as ln(1 + value), a
-// static prior.
+// static prior. A file without document lengths has no scores to add it to,
+// so a boost there is refused rather than ignored.
 func Boost(column string) SearchOption {
 	return searchOptionFunc(func(o *searchOptions) { o.boost = column })
 }
@@ -209,7 +239,18 @@ type Ranking struct {
 // `limit`.
 func (ix *Index) Search(ctx context.Context, query string, options ...SearchOption) (*SearchResult, error) {
 	o := searchDefaults(options)
+	if err := checkLimit(o.limit); err != nil {
+		return nil, err
+	}
 	terms := ix.Split(query)
+	if o.limit == 0 {
+		// Asked for nothing: what the options refuse is refused all the
+		// same, and otherwise nothing is read.
+		if _, err := ix.refuse(terms, o); err != nil {
+			return nil, err
+		}
+		return &SearchResult{Terms: terms, Probed: []Probed{}, Results: []Ranked{}}, nil
+	}
 	ranking, err := ix.rank(ctx, terms, o)
 	if err != nil {
 		return nil, err
@@ -222,7 +263,7 @@ func (ix *Index) Search(ctx context.Context, query string, options ...SearchOpti
 		Scored:  ranking.Scored,
 		Results: []Ranked{},
 	}
-	shown := ranking.Ranked[:min(max(o.limit, 0), len(ranking.Ranked))]
+	shown := ranking.Ranked[:min(o.limit, len(ranking.Ranked))]
 	wanted := make([]int, len(shown))
 	for i, r := range shown {
 		wanted[i] = r.Doc
@@ -256,7 +297,12 @@ func (ix *Index) Rank(ctx context.Context, terms []string, options ...SearchOpti
 	return ix.rank(ctx, terms, searchDefaults(options))
 }
 
-func (ix *Index) rank(ctx context.Context, terms []string, o searchOptions) (*Ranking, error) {
+// refuse is what a search is refused for before anything is read, in the
+// order the other readers check it: a column the file lacks, a phrase in a
+// file without positions, a boost in a file without document lengths, which
+// has no score to add it to, and a probe that would leave an intersection
+// short of a term. It returns the column to boost by.
+func (ix *Index) refuse(terms []string, o searchOptions) (*Column, error) {
 	var column *Column
 	if o.boost != "" {
 		if column = ix.Column(o.boost); column == nil {
@@ -265,6 +311,25 @@ func (ix *Index) rank(ctx context.Context, terms []string, o searchOptions) (*Ra
 	}
 	if o.phrase && ix.Flags&flagHasPositions == 0 {
 		return nil, malformed("this index carries no positions, so it cannot test a phrase")
+	}
+	if column != nil && ix.DocLengths == nil {
+		return nil, malformed("this index carries no document lengths, so it has no scores to boost")
+	}
+	if o.probed {
+		if err := checkLimit(o.probe); err != nil {
+			return nil, err
+		}
+	}
+	if !o.any && o.probed && o.probe < len(terms) {
+		return nil, ErrProbeIntersection
+	}
+	return column, nil
+}
+
+func (ix *Index) rank(ctx context.Context, terms []string, o searchOptions) (*Ranking, error) {
+	column, err := ix.refuse(terms, o)
+	if err != nil {
+		return nil, err
 	}
 	// Scored stays false on the early returns, as Search has always said for
 	// a query that matched nothing before it reached the scoring.
@@ -298,7 +363,7 @@ func (ix *Index) rank(ctx context.Context, terms []string, o searchOptions) (*Ra
 
 	// Rarest first: a term matching few documents says the most about which
 	// ones, and costs the least to say it. Stable, as the CLI's sort is.
-	if o.probe >= 0 {
+	if o.probed {
 		sort.SliceStable(present, func(i, j int) bool { return present[i].entry.DocFreq < present[j].entry.DocFreq })
 		result.Skipped = max(0, len(present)-o.probe)
 		present = present[:min(o.probe, len(present))]
@@ -469,7 +534,8 @@ func (ix *Index) rank(ctx context.Context, terms []string, o searchOptions) (*Ra
 // limit, or lists fewer than it may and so lists them all, which costs no
 // request before the payload. Otherwise every term the prefix matches, whose
 // runs are united and returned in document order. AsBytes gives the payload
-// as bytes.
+// as bytes. A limit of zero is asked for nothing, and reads nothing; a
+// negative one is refused with ErrNegativeLimit.
 func (ix *Index) Complete(ctx context.Context, typed string, limit int, options ...PayloadOption) (*Completion, error) {
 	ctx, tally := withTally(ctx)
 	normalized := ix.Normalize(typed)
@@ -495,14 +561,19 @@ func (ix *Index) Complete(ctx context.Context, typed string, limit int, options 
 // CompleteDocs is Complete for a prefix already normalized, without the
 // payload: the documents, and whether the completions section gave them.
 func (ix *Index) CompleteDocs(ctx context.Context, normalized string, limit int) ([]int, bool, error) {
-	limit = max(limit, 0)
+	if err := checkLimit(limit); err != nil {
+		return nil, false, err
+	}
+	if limit == 0 {
+		return []int{}, false, nil
+	}
 	if ix.Completions != nil {
 		listed, ok := ix.Completions.Entries[normalized]
 		if ok && (limit <= len(listed) || uint64(len(listed)) < ix.Completions.DocsPerEntry) {
 			return slices.Clone(listed[:min(limit, len(listed))]), true, nil
 		}
 	}
-	entries, err := ix.Prefix(ctx, normalized, 0)
+	entries, err := ix.Prefix(ctx, normalized, math.MaxInt)
 	if err != nil {
 		return nil, false, err
 	}
@@ -525,8 +596,10 @@ func unionOf(postings []Postings) []int {
 }
 
 // Lookup completes a prefix, returning every matching document with its
-// payload. `limit` is how many terms; a term may name more than one
-// document.
+// payload. `limit` counts terms, not documents: a term that names several
+// documents returns all of them, so there can be more results than limit. A
+// limit of zero is asked for nothing, and reads nothing; a negative one is
+// refused with ErrNegativeLimit.
 //
 // The query goes through the index's own tokenizer first. Without that, an
 // index built from `一丁目` is unreachable by anyone typing `一丁目`.

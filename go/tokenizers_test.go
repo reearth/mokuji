@@ -64,6 +64,20 @@ func TestJaAddressStripsWhiteSpaceAndNothingElse(t *testing.T) {
 	}
 }
 
+func TestABigramPrefixIsLowercasedAsItsTermsAre(t *testing.T) {
+	// The terms are lowercased, so a prefix typed in capitals has to be, or
+	// completion finds nothing that a search of the same text finds.
+	for _, c := range []struct{ id, given, want string }{
+		{"bigram", "ＴＯＫ", "tok"},
+		{"bigram", "LOD2の", "lod2の"},
+		{"ja-address-bigram", "ABC丸の内一丁目", "abc丸の内1丁目"},
+	} {
+		if got, _ := Normalize(c.id, c.given); got != c.want {
+			t.Errorf("%s %q: %q, want %q", c.id, c.given, got, c.want)
+		}
+	}
+}
+
 func TestBigramSplitsAsTokenizersMdSays(t *testing.T) {
 	for given, want := range map[string][]string{
 		"建築物":     {"建築", "築物"},

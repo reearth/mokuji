@@ -71,12 +71,19 @@ impl MokujiCollection<FileReader> {
     /// Opens the manifest at `path` and every segment it names, each a path
     /// relative to the manifest's directory. With `countries`, only the
     /// segments whose region includes one of them, and those with none
-    /// (`MANIFEST.md` §7); the others are never opened.
+    /// (`MANIFEST.md` §7); the others are never opened. Each country is two
+    /// ASCII letters, taken in either case; anything else is refused with
+    /// [`Error::Usage`], before anything is read, where it would otherwise
+    /// match no region and leave out every segment that states one.
     pub async fn open_file(path: impl AsRef<Path>, countries: Option<&[&str]>) -> Result<Self> {
         let path = path.as_ref();
+        let countries = countries.map(country_codes).transpose()?;
         let listed = Manifest::parse(&std::fs::read_to_string(path)?)?;
-        let manifest = match countries {
-            Some(codes) => listed.within(codes),
+        let manifest = match &countries {
+            Some(codes) => {
+                let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
+                listed.within(&codes)
+            }
             None => listed.clone(),
         };
         let mut readers = Vec::with_capacity(manifest.segments.len());
@@ -157,7 +164,9 @@ impl<R: RangeReader> MokujiCollection<R> {
     }
 
     /// What a query goes through before it is looked up: the segments'
-    /// tokenizer, without splitting.
+    /// tokenizer, without splitting. A collection with no segment, which a
+    /// region can leave, has no tokenizer, and takes the text as typed; it
+    /// answers every query with nothing.
     pub fn normalize(&self, text: &str) -> String {
         match self.tokenizer {
             Some(t) => t.normalize_query(text),
@@ -214,7 +223,8 @@ impl<R: RangeReader> MokujiCollection<R> {
     }
 
     /// The first `limit` live documents for what was typed, in collection
-    /// order, with their payload.
+    /// order, with their payload. A `limit` of zero is asked for nothing, and
+    /// reads nothing.
     pub async fn complete(&self, text: &str, limit: usize) -> Result<CollectionCompletion> {
         let normalized = self.normalize(text);
         let found = self.inner.complete(normalized.as_bytes(), limit).await?;
@@ -223,7 +233,8 @@ impl<R: RangeReader> MokujiCollection<R> {
 
     /// Every segment's own first `limit`, for a caller that ranks across
     /// segments by a score of its own (`MANIFEST.md` §3.3), one list after
-    /// another in segment order.
+    /// another in segment order. A `limit` of zero is asked for nothing:
+    /// no segment is consulted, and nothing is read.
     pub async fn candidates(&self, text: &str, limit: usize) -> Result<CollectionCompletion> {
         let normalized = self.normalize(text);
         let mut hits = Vec::new();
@@ -258,12 +269,22 @@ impl<R: RangeReader> MokujiCollection<R> {
     ///
     /// Each segment is asked on its own, its terms one at a time in the order
     /// typed, and stops at the first that is missing or that empties the
-    /// intersection, so the cost is the sum of what each segment costs.
+    /// intersection, so the cost is the sum of what each segment costs. A
+    /// `limit` of zero is asked for nothing: nothing is read, and `matched` is
+    /// zero too.
     pub async fn search(&self, text: &str, limit: usize) -> Result<CollectionSearch> {
         let terms: Vec<String> = match self.tokenizer {
             Some(t) => t.split(text),
             None => vec![text.to_string()],
         };
+        if limit == 0 {
+            return Ok(CollectionSearch {
+                terms,
+                matched: 0,
+                hits: Vec::new(),
+                payloads: Vec::new(),
+            });
+        }
         let keys: Vec<&[u8]> = terms.iter().map(|t| t.as_bytes()).collect();
         let mut hits = self.inner.search(&keys).await?;
         let matched = hits.len();
@@ -285,6 +306,23 @@ impl<R: RangeReader> MokujiCollection<R> {
     pub async fn payloads(&self, hits: &[Hit]) -> Result<Vec<Payload>> {
         Ok(self.inner.payloads(hits).await?)
     }
+}
+
+/// Countries as a manifest writes them (`MANIFEST.md` §2): two ASCII letters,
+/// upper-cased, so that `jp` finds the segments of `JP`.
+fn country_codes(countries: &[&str]) -> Result<Vec<String>> {
+    countries
+        .iter()
+        .map(|code| {
+            if code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic()) {
+                Ok(code.to_ascii_uppercase())
+            } else {
+                Err(Error::Usage(
+                    "a country is two ASCII letters, an ISO 3166-1 alpha-2 code",
+                ))
+            }
+        })
+        .collect()
 }
 
 impl From<manifest::Error> for Error {

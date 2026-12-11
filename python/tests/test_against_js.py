@@ -32,7 +32,7 @@ QUESTIONS = [
     ["tiny", "complete", ["o", 10]],
     ["dict", "lookup", ["東京都千代田区丸の内", 100]],
     ["dict", "lookup", ["大阪", 2]],
-    ["dict", "search", ["東京都港区赤坂1丁目1番1号", {"boost": "importance"}]],
+    ["dict", "search", ["東京都港区赤坂1丁目1番1号", {}]],
     ["dict", "complete", ["東京都", 2]],
     ["dict-deflate", "lookup", ["東京都", 100]],
     ["names", "complete", ["bl", 2]],

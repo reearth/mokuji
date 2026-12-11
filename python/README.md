@@ -42,6 +42,17 @@ hits = fuzzy.search("和光市", boost="municipality")
 fuzzy.search("千代田区丸乃内", any=True, probe=6, length_norm=0)
 ```
 
+`probe` belongs with `any`: an intersection needs every term, so a probe that
+leaves one out without `any` raises `MokujiError` rather than return
+documents lacking the terms it did not read. A `boost` in a file without
+document lengths raises too, since there are no scores to add it to.
+
+A limit is how many come back. Zero asks for nothing and reads nothing —
+`search` then matches nothing, and `rank` is what counts the matches — and a
+negative limit raises `ValueError`. `lookup`'s limit counts terms, not
+documents, since a term can name several; `lookup_prefix`, `complete` and a
+collection's queries count documents.
+
 `filter` keeps only the documents a function accepts, by document ID, before
 ranking and before any payload is read, so that discarding a document costs no
 payload. Numbered by kind, a corpus is filtered by kind with an ID range:
@@ -131,7 +142,10 @@ that is not `<algorithm>:<hex>`, deletes out of order and regions that are not
 ISO 3166-1 alpha-2 codes; `MokujiCollection.open` checks a manifest the same
 way. `within(manifest, countries)` restricts it to a place, and
 `manifest_to_json(manifest)` writes it as the Rust crate writes it, byte for
-byte.
+byte. The `countries` `MokujiCollection.open` takes are two ASCII letters
+each, in either case (`jp` is `JP`); anything else raises `ValueError`, where
+it would match no region and leave out every segment that states one.
+`within` itself matches codes as the manifest writes them.
 
 `MokujiCollection.of(indexes, manifest=None)` makes a collection of files
 already open, in the order given, with the checks `open` makes and no read.

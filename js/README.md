@@ -46,6 +46,17 @@ const { results } = await fuzzy.search("和光市", { boost: "municipality" });
 await fuzzy.search("千代田区丸乃内", { any: true, probe: 6, lengthNorm: 0 });
 ```
 
+`probe` belongs with `any`: an intersection needs every term, so a probe that
+leaves one out without `any` throws `MokujiError` rather than return
+documents lacking the terms it did not read. A `boost` in a file without
+document lengths throws too, since there are no scores to add it to.
+
+A limit is how many come back. Zero asks for nothing and reads nothing —
+`search` then matches nothing, and `rank` is what counts the matches — and a
+negative limit throws `RangeError`. `lookup`'s limit counts terms, not
+documents, since a term can name several; `lookupPrefix`, `complete` and a
+collection's queries count documents.
+
 `filter` keeps only the documents a function accepts, by document ID, before
 ranking and before any payload is read, so that discarding a document costs no
 payload. Numbered by kind, a corpus is filtered by kind with an ID range:
@@ -127,7 +138,9 @@ the others refuse it. No writer writes one.
 
 A file, a manifest or a query the reader refuses throws `MokujiError`
 (`NoColumnError`, with its `column`, for a boost the file has no column for);
-the builder throws `BuildError`. Anything else is a bug.
+the builder throws `BuildError`. An argument no call could take throws as
+JavaScript does: `TypeError` for a `payloadAs` that is neither, `RangeError`
+for a negative limit or probe, or a country that is not two letters. Anything else is a bug.
 
 ### A collection
 
@@ -136,7 +149,11 @@ in collection order and unranked, since scores do not compare across
 segments (MANIFEST.md §3.3): `{ terms, matched, hits, payloads }` for the
 first `limit`. `parseManifest` reads a manifest's JSON with the checks
 opening one makes, `within` restricts it to some countries, and
-`manifestToJson` writes it down byte for byte as `mokuji` does. A segment's
+`manifestToJson` writes it down byte for byte as `mokuji` does. The
+`countries` `MokujiCollection.open` takes are two ASCII letters each, in
+either case (`jp` is `JP`); anything else throws `RangeError`, where it would
+match no region and leave out every segment that states one. `within` itself
+matches codes as the manifest writes them. A segment's
 `companions` are the files bound to it (MANIFEST.md §3.4), each `{ path,
 content_hash, length, kind }`: no part of the collection, which never reads
 them, but listed so that a client finds them. Opening one is the caller's,

@@ -574,6 +574,12 @@ class Terms(unittest.TestCase):
         # Both ends sort before the first block, so the resident index says
         # the range is empty without reading anything.
         self.assertEqual(index.stats.requests, 0)
+        # A limit of zero is asked for nothing, and reads nothing; a negative
+        # one is refused.
+        self.assertEqual(terms("東京都", "東京都千代田区丸の内9", 0), [])
+        self.assertEqual(index.stats.requests, 0)
+        with self.assertRaises(ValueError):
+            terms("東京都", "東京都千代田区丸の内9", -1)
 
     def test_exact_finds_a_term_without_completing_it(self):
         index = MokujiIndex.open(fixture_source("tiny"))
@@ -734,19 +740,11 @@ class Search(unittest.TestCase):
         self.assertEqual(tiny.search("tokyo chuo", filter=even).matched, 0)
 
     def test_a_probe_of_nothing_matches_nothing(self):
-        # Every term left out leaves nothing to intersect, rather than an
-        # error.
+        # Every term left out of a union leaves nothing to match, rather than
+        # an error.
         tiny = MokujiIndex.open(fixture_source("tiny"))
-        found = tiny.search("tokyo chuo", probe=0)
+        found = tiny.search("tokyo chuo", any=True, probe=0)
         self.assertEqual((found.matched, found.skipped, found.results), (0, 2, []))
-
-    def test_boost_without_document_lengths_scores_nothing(self):
-        index = MokujiIndex.open(fixture_source("dict"))
-        plain = index.search("東京都千代田区丸の内1丁目1番1号")
-        boosted = index.search("東京都千代田区丸の内1丁目1番1号", boost="importance")
-        self.assertEqual([r.doc for r in boosted.results], [1])
-        # Without document lengths nothing is scored, prior or not.
-        self.assertEqual(plain.results[0].score, boosted.results[0].score)
 
 
 class Sources(unittest.TestCase):

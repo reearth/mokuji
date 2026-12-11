@@ -7,7 +7,7 @@ import math
 import re
 from dataclasses import dataclass
 
-from .reader import MokujiError, _field
+from .reader import MokujiError, _check_limit, _field
 
 
 @dataclass
@@ -34,9 +34,14 @@ def lookup_prefix(index, normalized, limit=20, readings=(), *, payload_as="text"
     dictionary blocks, read together. `normalized` and `readings` are already
     normalized, as the file's tokenizer does (`index.normalize`).
     `payload_as="bytes"` gives the payloads as the bytes stored.
+
+    `limit` counts documents, unlike `index.lookup`'s, which counts terms. A
+    limit of zero is asked for nothing, and reads nothing, the fallback
+    included; a negative one is refused with ValueError.
     """
     if payload_as not in ("text", "bytes"):
         raise ValueError('payload_as is "text" or "bytes"')
+    _check_limit(limit)
     if limit == 0:
         # Nothing can be shown, so nothing is worth a read.
         return []

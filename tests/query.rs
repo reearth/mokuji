@@ -462,3 +462,55 @@ fn decode_rings_refuses_what_overflows() {
     let text = format!("{},0,{},0", i64::MAX, i64::MAX);
     assert!(matches!(decode_rings(&text, 1.0), Err(Error::Rings)));
 }
+
+#[test]
+fn lookup_prefix_takes_the_reading_longest_in_characters() {
+    // `𠀀𠀁` is two characters and four UTF-16 units; `丁目番` is three of
+    // each. The longer in characters is the one the fallback takes.
+    let mut builder = Builder::new(Options::default()).unwrap();
+    for term in ["丁目番", "𠀀𠀁"] {
+        builder.add_document(term.as_bytes().to_vec()).unwrap();
+    }
+    for (doc, term) in ["丁目番", "𠀀𠀁"].iter().enumerate() {
+        builder.add_posting(term.as_bytes(), doc as u64, 1).unwrap();
+    }
+    let none = || cbor_map(Vec::<(String, Value)>::new());
+    let meta = Meta {
+        generation: 1,
+        sources: vec![Source {
+            content_hash: ContentHash::parse(&format!("sha2-256:{}", "0".repeat(64))).unwrap(),
+            uri: None,
+            retrieved: None,
+            modified: None,
+            bound: None,
+        }],
+        generator: Generator {
+            name: "test".to_string(),
+            version: "0".to_string(),
+            params: none(),
+        },
+        tokenizer: Tokenizer {
+            id: "identity".to_string(),
+            params: none(),
+        },
+        profile: None,
+        attrs: None,
+        license: None,
+        attribution: None,
+    };
+    let bytes = builder.finish(&meta.encode().unwrap()).unwrap();
+    let index = block_on(MokujiIndex::open(SliceReader::new(bytes))).unwrap();
+    let hits = block_on(lookup_prefix(
+        &index,
+        "丁目番地Z",
+        10,
+        &["𠀀𠀁Z", "丁目番Z"],
+    ))
+    .unwrap();
+    assert_eq!(
+        hits.iter()
+            .map(|h| (h.term.as_str(), h.r#match))
+            .collect::<Vec<_>>(),
+        [("丁目番", PrefixMatch::Within)]
+    );
+}

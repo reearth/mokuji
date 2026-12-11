@@ -2,6 +2,7 @@ package mokuji
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 )
 
 // Manifest is a collection's manifest (MANIFEST.md §2). Keys it does not
@@ -94,7 +96,10 @@ type CollectionStats struct {
 type CollectionOptions struct {
 	// Countries, when not nil, opens only the segments whose region includes
 	// one of them, and those that state no region (MANIFEST.md §7). Segment
-	// numbers are then positions among those.
+	// numbers are then positions among those. Each is two ASCII letters,
+	// taken in either case; anything else is refused with ErrCountryCode
+	// before anything is read, where it would otherwise match no region and
+	// leave out every segment that states one.
 	Countries []string
 	// SourceFor supplies a segment's source, given its location resolved
 	// against the manifest's, in place of the reader opening a path or a URL
@@ -117,6 +122,11 @@ type Collection struct {
 // OpenCollection opens the manifest at location, a path or an http(s) URL,
 // and every segment it names.
 func OpenCollection(ctx context.Context, location string, options *CollectionOptions) (*Collection, error) {
+	if options != nil && options.Countries != nil {
+		if _, err := countryCodes(options.Countries); err != nil {
+			return nil, err
+		}
+	}
 	var data []byte
 	var err error
 	if isURL(location) {
@@ -168,7 +178,11 @@ func NewCollection(ctx context.Context, manifest *Manifest, base string, options
 	}
 	listed := len(manifest.Segments)
 	if options.Countries != nil {
-		manifest = manifest.Within(options.Countries)
+		countries, err := countryCodes(options.Countries)
+		if err != nil {
+			return nil, err
+		}
+		manifest = manifest.Within(countries)
 	}
 
 	var segments []*Index
@@ -334,7 +348,9 @@ func (c *Collection) Stats() CollectionStats {
 	return out
 }
 
-// Normalize is what a query goes through, the same in every segment.
+// Normalize is what a query goes through, the same in every segment. A
+// collection with no segment, which a region can leave, has no tokenizer, and
+// takes the text as typed; it answers every query with nothing.
 func (c *Collection) Normalize(typed string) string {
 	if len(c.Segments) == 0 {
 		return typed
@@ -357,10 +373,14 @@ func (c *Collection) Attributions() []string {
 // LiveIn is one segment's first `need` live documents for a prefix already
 // normalized, and whether its completions section answered: the entry, then
 // all it lists, then as many again as the segment has deletes (MANIFEST.md
-// §3.2). `at` is the segment's position in the collection.
+// §3.2). `at` is the segment's position in the collection. A negative need is
+// refused with ErrNegativeLimit.
 func (c *Collection) LiveIn(ctx context.Context, at int, normalized string, need int) ([]int, bool, error) {
 	if at < 0 || at >= len(c.Segments) {
 		return nil, false, noSegment(at)
+	}
+	if err := checkLimit(need); err != nil {
+		return nil, false, err
 	}
 	return c.liveIn(ctx, at, normalized, need)
 }
@@ -394,8 +414,12 @@ func (c *Collection) liveIn(ctx context.Context, at int, normalized string, need
 }
 
 // Complete is the first `limit` live documents, in collection order.
-// AsBytes gives the payload as bytes.
+// AsBytes gives the payload as bytes. A limit of zero is asked for nothing,
+// and reads nothing; a negative one is refused with ErrNegativeLimit.
 func (c *Collection) Complete(ctx context.Context, typed string, limit int, options ...PayloadOption) (*CollectionCompletion, error) {
+	if err := checkLimit(limit); err != nil {
+		return nil, err
+	}
 	ctx, tally := withTally(ctx)
 	out := &CollectionCompletion{Normalized: c.Normalize(typed), Hits: []Hit{}, Consulted: []Consulted{}}
 	for at := range c.Segments {
@@ -421,11 +445,20 @@ func (c *Collection) Complete(ctx context.Context, typed string, limit int, opti
 
 // Candidates is every segment's own first `limit`, for a caller that ranks
 // across segments by a score of its own (MANIFEST.md §3.3). AsBytes gives the
-// payload as bytes.
+// payload as bytes. A limit of zero is asked for nothing: no segment is
+// consulted, and nothing is read. A negative one is refused with
+// ErrNegativeLimit.
 func (c *Collection) Candidates(ctx context.Context, typed string, limit int, options ...PayloadOption) (*CollectionCompletion, error) {
+	if err := checkLimit(limit); err != nil {
+		return nil, err
+	}
 	ctx, tally := withTally(ctx)
 	out := &CollectionCompletion{Normalized: c.Normalize(typed), Hits: []Hit{}, Consulted: []Consulted{}}
-	for at := range c.Segments {
+	asked := c.Segments
+	if limit == 0 {
+		asked = nil
+	}
+	for at := range asked {
 		live, fromTable, err := c.liveIn(ctx, at, out.Normalized, limit)
 		if err != nil {
 			return nil, err
@@ -506,6 +539,25 @@ func (c *Collection) payloadsAs(ctx context.Context, hits []Hit, asBytes bool) (
 	return texts, bytes, nil
 }
 
+// ErrCountryCode is a country in CollectionOptions that is not two ASCII
+// letters, an ISO 3166-1 alpha-2 code.
+var ErrCountryCode = errors.New("mokuji: a country is two ASCII letters, an ISO 3166-1 alpha-2 code")
+
+// countryCodes is countries as a manifest writes them (MANIFEST.md §2): two
+// ASCII letters, upper-cased, so that `jp` finds the segments of `JP`.
+func countryCodes(countries []string) ([]string, error) {
+	out := make([]string, len(countries))
+	for i, code := range countries {
+		if len(code) != 2 || !isASCIILetter(code[0]) || !isASCIILetter(code[1]) {
+			return nil, fmt.Errorf("%w, not %q", ErrCountryCode, code)
+		}
+		out[i] = strings.ToUpper(code)
+	}
+	return out, nil
+}
+
+func isASCIILetter(b byte) bool { return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' }
+
 func noSegment(at int) error {
 	return fmt.Errorf("mokuji: the collection has no segment %d", at)
 }
@@ -533,13 +585,20 @@ type CollectionSearch struct {
 // segment's statistics are its own (MANIFEST.md §3.3), so a caller that ranks
 // across them does so by a score of its own. Each segment is asked on its
 // own, so the cost is the sum of what each costs. AsBytes gives the payload as
-// bytes.
+// bytes. A limit of zero is asked for nothing: nothing is read, and Matched is
+// zero too. A negative one is refused with ErrNegativeLimit.
 func (c *Collection) Search(ctx context.Context, query string, limit int, options ...PayloadOption) (*CollectionSearch, error) {
+	if err := checkLimit(limit); err != nil {
+		return nil, err
+	}
 	terms := []string{query}
 	if len(c.Segments) > 0 {
 		terms = c.Segments[0].Split(query)
 	}
 	out := &CollectionSearch{Terms: terms, Hits: []Hit{}}
+	if limit == 0 {
+		return out, nil
+	}
 	var all []Hit
 	for at, index := range c.Segments {
 		docs, err := intersection(ctx, index, terms)
@@ -553,7 +612,7 @@ func (c *Collection) Search(ctx context.Context, query string, limit int, option
 		}
 	}
 	out.Matched = len(all)
-	out.Hits = append(out.Hits, all[:min(max(limit, 0), len(all))]...)
+	out.Hits = append(out.Hits, all[:min(limit, len(all))]...)
 	var err error
 	if out.Payloads, out.PayloadBytes, err = c.payloadsAs(ctx, out.Hits, payloadDefaults(options).bytes); err != nil {
 		return nil, err

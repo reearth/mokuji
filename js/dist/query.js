@@ -2,7 +2,7 @@
 // MokujiIndex: a prefix that falls back to the longest term a query begins
 // with, and the polygons holding a point, from a file of geohash coverings.
 import { MokujiError } from "./errors.js";
-import { payloadAsOf } from "./mokuji.js";
+import { checkLimit, payloadAsOf } from "./mokuji.js";
 const utf8 = new TextDecoder();
 /**
  * The terms that begin with `normalized`, as many as `limit` documents, or,
@@ -15,11 +15,16 @@ const utf8 = new TextDecoder();
  * two dictionary blocks, read together. `normalized` and `readings` are
  * already normalized, as the file's tokenizer does (`index.normalize`). The
  * payload is text unless `payloadAs` asks for bytes.
+ *
+ * `limit` counts documents, unlike `index.lookup`'s, which counts terms. A
+ * limit of zero is asked for nothing, and reads nothing, the fallback
+ * included; a negative one is refused with a RangeError.
  */
 export async function lookupPrefix(index, normalized, limit = 20, readings = [], options = {}) {
     const as = payloadAsOf(options);
+    checkLimit(limit);
     // Nothing asked for, nothing read.
-    if (limit <= 0)
+    if (limit === 0)
         return [];
     let entries = await index.prefix(normalized, limit);
     let within = false;
@@ -31,9 +36,12 @@ export async function lookupPrefix(index, normalized, limit = 20, readings = [],
             })),
         ];
         const found = prefixes.length ? await index.exactMany(prefixes) : [];
+        // Longest in characters, as the readings were cut: `.length` counts
+        // UTF-16 units, and would count a character outside the BMP twice.
+        const length = (s) => Array.from(s).length;
         let longest = -1;
         found.forEach((entry, i) => {
-            if (entry && (longest < 0 || prefixes[i].length > prefixes[longest].length))
+            if (entry && (longest < 0 || length(prefixes[i]) > length(prefixes[longest])))
                 longest = i;
         });
         if (longest >= 0) {

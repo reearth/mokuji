@@ -98,6 +98,15 @@ pub fn run(path: &Path, terms: &[&str], query: &Query<'_>) -> Result<(), Error> 
         })?),
         None => None,
     };
+    // Before any postings are read: without document lengths there are no
+    // scores, so a prior has nothing to be added to.
+    if boost.is_some() && index.doc_lengths().is_none() {
+        return Err(Error::Usage(
+            "--boost needs a file with document lengths: this index carries none, so it has \
+             no scores to add a prior to"
+                .into(),
+        ));
+    }
     if phrase && !index.has_positions() {
         return Err(Error::Invalid(
             "this index carries no positions, so it cannot test a phrase".into(),

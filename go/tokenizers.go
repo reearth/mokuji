@@ -50,13 +50,15 @@ var tokenizers = map[string]tokenizer{
 		return out
 	}},
 	"identity": {as, one},
-	"bigram":   {as, Bigram},
+	// Each piece of a term is lowercased after NFKC, so a prefix is too, and
+	// not split.
+	"bigram": {func(q string) string { return lower(norm.NFKC.String(q)) }, Bigram},
 	"ja-address": {JaAddress, func(q string) []string {
 		return []string{JaAddress(q)}
 	}},
-	// The same normalization as `ja-address`; only the token boundary
-	// differs, and a prefix is not split in either.
-	"ja-address-bigram": {JaAddress, func(q string) []string {
+	// The same normalization as `ja-address`, and lowercased as the bigrams
+	// are; a prefix is not split.
+	"ja-address-bigram": {func(q string) string { return lower(JaAddress(q)) }, func(q string) []string {
 		return bigrams(JaAddress(q), false)
 	}},
 	// What was typed is a prefix of one name, so it is normalized, not split.
