@@ -8,7 +8,7 @@
 // bound to no one dictionary's format.
 import { MokujiIndex } from "../mokuji.js";
 import { MokujiBuilder, encodeMetadata, writeParams } from "../writer.js";
-import { MATRIX_PROFILE, MorphError, PROFILE, matrixParamsOf } from "./profile.js";
+import { MATRIX_PROFILE, MAX_CATEGORIES, MorphError, PROFILE, matrixParamsOf } from "./profile.js";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 function compareBytes(a, b) {
@@ -104,6 +104,8 @@ export async function writeDictionary(input, matrixFile) {
         refuse("the matrix file has no digest to bind to");
     if (categories.length === 0)
         refuse("there is no default category");
+    if (categories.length > MAX_CATEGORIES)
+        refuse(`there are more than ${MAX_CATEGORIES} categories`);
     for (const c of categories) {
         if (typeof c.name !== "string" || typeof c.invoke !== "boolean" || typeof c.group !== "boolean" || !isUint(c.length)) {
             refuse("a category is not a name, two booleans and a length");

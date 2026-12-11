@@ -297,3 +297,31 @@ test("the writer refuses what the profile cannot hold", async () => {
   await writeEmbedding({ ...base, added: [ADDED[0], { ...ADDED[1], content: "\ufeffx" }] });
   await refused({ added: [ADDED[0], { ...ADDED[1], id: 1 }] }, /two added tokens have one ID/);
 });
+
+test("the writer checks vectors as float32 stores them, as the reader does", async () => {
+  const pieces = VOCAB.map(([piece, score], id) => ({ piece, id, score }));
+  // Never prepended, so that "a" is the piece "a", ID 4.
+  const base = { pieces, width: WIDTH, unknownId: 0, added: [], normalizers: [], metaspace: { replacement: "▁", prepend: "never" }, metadata: SOURCE };
+  const withRow = (r) => [...VECTORS.subarray(0, 4 * WIDTH), ...r, ...VECTORS.subarray(5 * WIDTH)];
+  const refused = async (r, quantization, pattern) => assert.rejects(writeEmbedding({ ...base, vectors: withRow(r), quantization }), pattern);
+  // Finite in float64, infinite in float32.
+  await refused([1e39, 0, 0], "f32", /not finite in float32/);
+  await refused([NaN, 0, 0], "int8", /not finite/);
+  // A largest magnitude of 1e41 makes a scale past float32's range; one of
+  // 1e40 a finite scale that, times 127 as the reader multiplies it, is
+  // not; one of 1e-44 a scale that rounds to zero, and the row would read
+  // as zeros.
+  await refused([1e41, 0, 0], "int8", /scale/);
+  await refused([1e40, 0, 0], "int8", /scale/);
+  await refused([1e-44, 0, 0], "int8", /scale/);
+
+  // A row of zeros is written, and reads as zeros.
+  const e = await StaticEmbedding.open(new Blob([await writeEmbedding({ ...base, vectors: withRow([0, 0, 0]), quantization: "int8" })]));
+  assert.deepEqual(Array.from(await e.embed("a")), [0, 0, 0]);
+  // A subnormal scale, rounded down in float32, puts the largest at 128:
+  // stored as 127, not wrapped to -128.
+  const most = 1.8e-43;
+  const tiny = await StaticEmbedding.open(new Blob([await writeEmbedding({ ...base, vectors: withRow([-most, 0, most]), quantization: "int8" })]));
+  const step = Math.fround(127 * Math.fround(most / 127));
+  assert.deepEqual(Array.from(await tiny.embed("a")), [-step, 0, step]);
+});

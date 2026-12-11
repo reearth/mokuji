@@ -524,8 +524,10 @@ opaque payload codec.
     (IPADIC's first four, `名詞,固有名詞,地域,一般`).
   - `categories`: the character categories, each an array of its name, then
     whether it always makes unknown words, whether it groups, and its length,
-    as a boolean, a boolean and a uint; the names are distinct. Category 0 is
-    the default, `DEFAULT` in `char.def`.
+    as a boolean, a boolean and a uint; the names are distinct. There is at
+    least one and at most 1024, so that a reader can hold a character's
+    categories as a set of bits; `char.def` tables have about a dozen.
+    Category 0 is the default, `DEFAULT` in `char.def`.
   - `ranges`: arrays of a first code point, a last, both at most U+FFFE, and
     the indexes in `categories` of the categories a character in that range
     is in, each once, the first of them its own. Where ranges overlap, the

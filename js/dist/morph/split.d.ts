@@ -34,6 +34,9 @@ export declare class MorphDictionary {
     private infoCache;
     /** Surfaces looked up: their entries, or null for a substring that is no word. */
     private surfaces;
+    /** How many substrings `surfaces` holds before it starts again: a field,
+     * not the constant itself, so that a test can make it small. */
+    private surfacesKept;
     /** Tiles of the matrix read, by document. */
     private tiles;
     /** The dictionary in `dictionary`, a morph-dict file, with the connection
@@ -52,8 +55,10 @@ export declare class MorphDictionary {
      * U+FFFE, U+0000's: MeCab's table stops at U+FFFE, and it reads a
      * character past U+FFFF as U+0000. */
     private info;
-    /** Reads the surface documents of the substrings not yet looked up, in
-     * one round of lookups and one of payloads. */
+    /** The entries of each of `substrings`, null for one that is no word:
+     * those not yet looked up read in one round of lookups and one of
+     * payloads. The split keeps what this returns, not the shared cache, which
+     * another split may clear while this one waits on a read. */
     private lookUp;
     /** Reads, in one round, what the costs of `pairs` need: the left IDs each
      * right ID is followed by: the tiles of the matrix they are in. */

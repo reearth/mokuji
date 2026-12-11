@@ -11,6 +11,10 @@ export class MorphError extends Error {
         this.name = "MorphError";
     }
 }
+/** The most character categories a header may have (PROFILES.md): a
+ * character's categories are a bit each, and MeCab's tables have about a
+ * dozen. The writer refuses more, as the reader does. */
+export const MAX_CATEGORIES = 1024;
 const uint = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 // The tokenizer and the payload codec the profiles name are not checked
 // here, as routing's are not: a payload not in the profile's JSON is
