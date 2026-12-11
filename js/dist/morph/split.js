@@ -9,7 +9,7 @@
 // whose payload offsets are in chunks. Tiles read stay read, for the next
 // split, and so do the substrings looked up, up to a bound.
 import { MokujiIndex } from "../mokuji.js";
-import { MorphError, matrixParamsOf, paramsOf } from "./profile.js";
+import { MAX_CATEGORIES, MorphError, matrixParamsOf, paramsOf } from "./profile.js";
 /** How many substrings, words or not, a dictionary keeps between splits. */
 const SURFACES_KEPT = 200_000;
 const uint = (v) => Number.isSafeInteger(v) && v >= 0;
@@ -28,6 +28,9 @@ export class MorphDictionary {
     infoCache = new Map();
     /** Surfaces looked up: their entries, or null for a substring that is no word. */
     surfaces = new Map();
+    /** How many substrings `surfaces` holds before it starts again: a field,
+     * not the constant itself, so that a test can make it small. */
+    surfacesKept = SURFACES_KEPT;
     /** Tiles of the matrix read, by document. */
     tiles = new Map();
     /** The dictionary in `dictionary`, a morph-dict file, with the connection
@@ -71,7 +74,7 @@ export class MorphDictionary {
         if (!Array.isArray(pos) || !pos.every((p) => typeof p === "string"))
             refuse("pos");
         this.pos = pos;
-        if (!Array.isArray(categories) || categories.length === 0 || categories.length > 1024)
+        if (!Array.isArray(categories) || categories.length === 0 || categories.length > MAX_CATEGORIES)
             refuse("categories");
         this.categories = categories.map((c) => {
             if (!Array.isArray(c) || typeof c[0] !== "string" || typeof c[1] !== "boolean" || typeof c[2] !== "boolean" || !uint(c[3])) {
@@ -138,23 +141,37 @@ export class MorphDictionary {
         this.infoCache.set(cp, info);
         return info;
     }
-    /** Reads the surface documents of the substrings not yet looked up, in
-     * one round of lookups and one of payloads. */
+    /** The entries of each of `substrings`, null for one that is no word:
+     * those not yet looked up read in one round of lookups and one of
+     * payloads. The split keeps what this returns, not the shared cache, which
+     * another split may clear while this one waits on a read. */
     async lookUp(substrings) {
         // Almost every substring is no word, so the cache is mostly nulls; past
         // a bound it starts again rather than grow with every text split.
-        if (this.surfaces.size > SURFACES_KEPT)
+        if (this.surfaces.size > this.surfacesKept)
             this.surfaces.clear();
-        const want = [...new Set(substrings.filter((s) => !this.surfaces.has(s)))];
+        const known = new Map();
+        const want = [];
+        for (const s of new Set(substrings)) {
+            const cached = this.surfaces.get(s);
+            if (cached !== undefined)
+                known.set(s, cached);
+            else
+                want.push(s);
+        }
         if (!want.length)
-            return;
+            return known;
         const found = await this.index.exactMany(want);
         const docs = [];
         const names = [];
+        const keep = (s, entries) => {
+            known.set(s, entries);
+            this.surfaces.set(s, entries);
+        };
         want.forEach((s, i) => {
             const e = found[i];
             if (!e)
-                this.surfaces.set(s, null);
+                keep(s, null);
             else if (e.termId >= this.params.surfaces)
                 throw new MorphError("a surface names a document past the surfaces");
             else {
@@ -163,7 +180,7 @@ export class MorphDictionary {
             }
         });
         if (!docs.length)
-            return;
+            return known;
         const order = docs.map((d, i) => [d, i]).sort((a, b) => a[0] - b[0]);
         const payloads = await this.index.payloadSpan(order.map(([d]) => d));
         order.forEach(([, i], k) => {
@@ -176,8 +193,9 @@ export class MorphDictionary {
             }
             if (!Array.isArray(list) || list.length === 0)
                 throw new MorphError("a surface document holds no entry");
-            this.surfaces.set(names[i], list.map((e) => this.entry(e)));
+            keep(names[i], list.map((e) => this.entry(e)));
         });
+        return known;
     }
     /** Reads, in one round, what the costs of `pairs` need: the left IDs each
      * right ID is followed by: the tiles of the matrix they are in. */
@@ -252,7 +270,7 @@ export class MorphDictionary {
             for (let k = i; k < Math.min(n, i + maxLength); k++)
                 subs.push((s += chars[k]));
         }
-        await this.lookUp(subs);
+        const entriesOf = await this.lookUp(subs);
         // The nodes starting at `start`, in the order MeCab makes them.
         const nodesAt = (start) => {
             let p = start;
@@ -268,7 +286,7 @@ export class MorphDictionary {
             };
             let s = "";
             for (let k = p; k < Math.min(n, p + maxLength); k++) {
-                const entries = this.surfaces.get((s += chars[k]));
+                const entries = entriesOf.get((s += chars[k]));
                 if (entries)
                     add(k + 1, entries, false);
             }

@@ -10,7 +10,7 @@
 import { MokujiIndex } from "../mokuji.js";
 import { MokujiBuilder, encodeMetadata, writeParams } from "../writer.js";
 import type { Metadata } from "../writer.js";
-import { MATRIX_PROFILE, MorphError, PROFILE, matrixParamsOf } from "./profile.js";
+import { MATRIX_PROFILE, MAX_CATEGORIES, MorphError, PROFILE, matrixParamsOf } from "./profile.js";
 
 /** A word of the dictionary, or an unknown-word entry of a category. */
 export interface EntryInput {
@@ -59,8 +59,8 @@ export interface MatrixInput {
 export interface DictionaryInput {
   /** The dictionary's words. A surface's entries keep the order given. */
   entries: SurfaceEntryInput[];
-  /** The character categories, their names distinct; the first is the
-   * default. */
+  /** The character categories, their names distinct, at most 1024; the
+   * first is the default. */
   categories: CategoryInput[];
   /** A first code point, a last, both to U+FFFE, and the categories of the
    * characters in between, the first of them their own; a later range wins. */
@@ -173,6 +173,7 @@ export async function writeDictionary(input: DictionaryInput, matrixFile: Uint8A
   if (matrixIndex.digest === null) refuse("the matrix file has no digest to bind to");
 
   if (categories.length === 0) refuse("there is no default category");
+  if (categories.length > MAX_CATEGORIES) refuse(`there are more than ${MAX_CATEGORIES} categories`);
   for (const c of categories) {
     if (typeof c.name !== "string" || typeof c.invoke !== "boolean" || typeof c.group !== "boolean" || !isUint(c.length)) {
       refuse("a category is not a name, two booleans and a length");

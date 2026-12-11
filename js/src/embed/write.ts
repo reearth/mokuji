@@ -139,14 +139,25 @@ export async function writeEmbedding(input: EmbeddingInput): Promise<Uint8Array>
     const view = new DataView(bytes.buffer);
     view.setUint32(0, n, true);
     const row = Array.from({ length: dims }, (_, d) => vectors[n * width + d]!);
-    if (!row.every(Number.isFinite)) refuse("a vector holds a number that is not finite");
+    // Checked as stored, in float32, as the reader checks them: a number
+    // past float32's range is infinite there.
     if (quantization === "f32") {
-      row.forEach((v, d) => view.setFloat32(4 + 4 * d, v, true));
+      const stored = row.map(Math.fround);
+      if (!stored.every(Number.isFinite)) refuse("a vector holds a number that is not finite in float32");
+      stored.forEach((v, d) => view.setFloat32(4 + 4 * d, v, true));
     } else {
+      if (!row.every(Number.isFinite)) refuse("a vector holds a number that is not finite");
       const most = Math.max(...row.map(Math.abs));
-      const scale = most === 0 ? 1 : most / 127;
+      // An all-zero row gets scale 1; the reader takes a zero scale too, but
+      // one that rounds to zero in float32 would make a row that is not
+      // zero read as zero. The reader multiplies in float32 too: 127 times a
+      // finite scale can still be past its range.
+      const scale = most === 0 ? 1 : Math.fround(most / 127);
+      if (!(scale !== 0 && Number.isFinite(Math.fround(127 * scale)))) refuse("a vector's int8 scale is zero or not finite in float32");
       view.setFloat32(4, scale, true);
-      row.forEach((v, d) => view.setInt8(8 + d, Math.round(v / scale)));
+      // Clamped: a scale rounded down in float32, a subnormal one most,
+      // would put the largest past 127, and setInt8 would wrap it.
+      row.forEach((v, d) => view.setInt8(8 + d, Math.max(-127, Math.min(127, Math.round(v / scale)))));
     }
     return bytes;
   };

@@ -42,8 +42,8 @@ export interface MatrixInput {
 export interface DictionaryInput {
     /** The dictionary's words. A surface's entries keep the order given. */
     entries: SurfaceEntryInput[];
-    /** The character categories, their names distinct; the first is the
-     * default. */
+    /** The character categories, their names distinct, at most 1024; the
+     * first is the default. */
     categories: CategoryInput[];
     /** A first code point, a last, both to U+FFFE, and the categories of the
      * characters in between, the first of them their own; a later range wins. */

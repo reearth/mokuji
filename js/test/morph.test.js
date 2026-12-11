@@ -102,6 +102,13 @@ test("what the writer's own reader would refuse is not written", async () => {
   await refused({ categories: DICTIONARY.categories.map((c) => ({ ...c, length: NaN })) });
   await refused({ categories: DICTIONARY.categories.map((c) => ({ ...c, name: "X" })) });
   await refused({ unknown: [...DICTIONARY.unknown.slice(0, 2), []] });
+  // The reader takes at most 1024 categories.
+  const many = (n) => ({
+    categories: Array.from({ length: n }, (_, i) => ({ name: `C${i}`, invoke: false, group: false, length: 1 })),
+    unknown: Array.from({ length: n }, () => DICTIONARY.unknown[0]),
+  });
+  await refused(many(1025));
+  await open(await writeDictionary({ ...DICTIONARY, ...many(1024) }, matrixBytes));
   await assert.rejects(writeMatrix({ ...MATRIX, docsPerPayloadBlock: 0 }), MorphError);
 });
 
@@ -391,4 +398,37 @@ test("a dictionary not bound to the matrix it is opened with is refused", async 
   const dict = await open(await writeDictionary(DICTIONARY, await writeMatrix(MATRIX)));
   const other = await open(await writeMatrix({ ...MATRIX, matrix: [9, 9, 9, 9, 9, 9] }));
   assert.throws(() => new MorphDictionary(dict, other), MorphError);
+});
+
+test("a split keeps the words it looked up, though another clears what is kept meanwhile", async () => {
+  const dict = await analyzer([
+    ["にわ", 10],
+    ["に", 10],
+    ["わ", 10],
+  ]);
+  // にわ, に and わ looked up and kept: three substrings.
+  assert.deepEqual(surfaces(await dict.split("にわ")), ["にわ"]);
+  // A bound the cache is at, not past, so that the split of にわに finds
+  // them kept and reads only にわに and わに; its lookups held until the
+  // other split has started.
+  dict.surfacesKept = 3;
+  let release;
+  const held = new Promise((r) => (release = r));
+  const exactMany = dict.index.exactMany.bind(dict.index);
+  dict.index.exactMany = async (terms) => {
+    const found = await exactMany(terms);
+    await held;
+    return found;
+  };
+  const first = dict.split("にわに");
+  await new Promise((r) => setImmediate(r));
+  // Past the bound now: the other split starts the cache again.
+  dict.surfacesKept = 0;
+  const other = dict.split("とり");
+  await new Promise((r) => setImmediate(r));
+  release();
+  // Not にわに as one unknown word, as it would be had the split looked for
+  // にわ and に in the cache the other cleared.
+  assert.deepEqual(surfaces(await first), ["にわ", "に"]);
+  assert.deepEqual(surfaces(await other), ["とり"]);
 });

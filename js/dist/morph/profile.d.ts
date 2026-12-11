@@ -27,6 +27,10 @@ export interface MatrixParams {
 export declare class MorphError extends Error {
     constructor(message: string);
 }
+/** The most character categories a header may have (PROFILES.md): a
+ * character's categories are a bit each, and MeCab's tables have about a
+ * dozen. The writer refuses more, as the reader does. */
+export declare const MAX_CATEGORIES = 1024;
 /** The parameters of a file that follows morph-dict, or a MorphError saying
  * why it cannot be read: another profile, parameters missing or out of
  * range, or a document count other than `surfaces + 1`. Parameters the
