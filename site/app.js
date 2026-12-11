@@ -1,14 +1,16 @@
 // The landing page's live parts. Every query here is answered in this page,
 // by mokuji reading .mokuji files with range requests: Whereabouts' on its
-// object storage, and the demos' beside this page. The only other request
-// is /v1/datasets, once, to learn Whereabouts' files' current URLs.
+// object storage, and the demos' beside this page. The other requests are
+// /v1/datasets, once, to learn Whereabouts' files' current URLs, and, when the
+// map's section comes near the screen, MapLibre from unpkg.com and its style
+// and tiles from tiles.openfreemap.org.
 //
 // The files are Re:Earth Whereabouts' (https://whereabouts.reearth.land), but
 // for the full text of books (demo/classics', demo/aozora's) and routing's
 // roads (demo/routing's), beside this page. Whereabouts' are
 // asked with mokuji's lookupPrefix and locate, as Whereabouts asks them; the
-// Japanese readings of what is typed (a postal code's separators, `1-9-1` as
-// `1丁目9-1`) and the names of a 町丁目 are Whereabouts', in @reearth/whereabouts, and
+// Japanese readings of what is typed (a postal code's separators,
+// `和光市1-9-1` as `和光市1丁目9-1`) and the names of a 町丁目 are Whereabouts', in @reearth/whereabouts, and
 // repeated here in a few lines.
 
 import { MokujiIndex, geohash, jaAddress, locate, lookupPrefix } from "./mokuji/index.js";
@@ -270,7 +272,8 @@ function postalDigits(q) {
   const digits = q.normalize("NFKC").replace(CODE_SEPARATORS, "");
   return /^\d{1,7}$/.test(digits) ? digits : null;
 }
-// `1-9-1` read as `1丁目9-1`, as @reearth/whereabouts chomeReading.
+// `和光市1-9-1` read as `和光市1丁目9-1`, as @reearth/whereabouts chomeReading.
+// A name comes first: a bare `1-9-1` has no 町 for the 丁目 to be of.
 function chomeReading(normalized) {
   if (normalized.includes("丁目")) return null;
   const m = /^(\D+)(\d+)-(?=\d)/u.exec(normalized);
@@ -355,8 +358,10 @@ async function answerWorld(q, f, limit) {
   const seen = new Set();
   const rows = [];
   for (const p of r.payloads.map(place)) {
-    if (seen.has(p.id) || rows.length >= limit) continue;
-    seen.add(p.id);
+    // A place is shown once under its several names; a payload with no id
+    // (demo/poi writes five fields) cannot be matched, so each is kept.
+    if (rows.length >= limit || (p.id && seen.has(p.id))) continue;
+    if (p.id) seen.add(p.id);
     const shown = lang() === "ja" ? p.local.ja || p.name : p.name;
     rows.push({
       entry: shown,

@@ -36,11 +36,21 @@ if (!questionsPath) {
   console.error("usage: node search.mjs model.mokuji ivf.mokuji bm25.mokuji questions.jsonl [--nprobe N] [--depth N] [--rrf K] [--probe N] [--cold N]");
   process.exit(2);
 }
-const nprobe = Number(values.nprobe);
-const depth = Number(values.depth);
-const rrfK = Number(values.rrf);
-const probe = values.probe === undefined ? undefined : Number(values.probe);
-const cold = Number(values.cold);
+/** A flag's value as a whole number, or the usage error: `Number("abc")` is
+ * NaN, and a NaN depth ranks nothing, which reads as a method scoring zero. */
+function count(flag, text) {
+  const n = Number(text);
+  if (!Number.isInteger(n) || n < 0) {
+    console.error(`--${flag} takes a whole number, not ${JSON.stringify(text)}`);
+    process.exit(2);
+  }
+  return n;
+}
+const nprobe = count("nprobe", values.nprobe);
+const depth = count("depth", values.depth);
+const rrfK = count("rrf", values.rrf);
+const probe = values.probe === undefined ? undefined : count("probe", values.probe);
+const cold = count("cold", values.cold);
 
 /** A file in memory read as a server would serve it, counting what is read. */
 function counted(bytes) {
@@ -66,11 +76,25 @@ async function openIvf(source) {
   const clusters = Number(a.clusters);
   const m = Number(a["code-bytes"]);
   const dims = Number(a.dims);
+  // What the attributes say is checked before it is used to cut the section
+  // and the payloads: a file that disagrees with itself would otherwise score
+  // undefined codes as NaN distances, which still sort into a table.
+  if (![clusters, m, dims].every((n) => Number.isInteger(n) && n > 0) || dims % m !== 0) {
+    throw new Error(`clusters ${a.clusters}, code-bytes ${a["code-bytes"]} and dims ${a.dims} are not a quantizer`);
+  }
   // A copy of its own, at offset 0, so it can be viewed as floats.
   const blob = await index.applicationSection(Number(a.section));
   if (!blob) throw new Error(`no section ${a.section}`);
-  const f32 = new Float32Array(blob.buffer, 0, clusters * dims + m * 256 * (dims / m));
+  const floats = clusters * dims + m * 256 * (dims / m);
+  if (blob.byteLength !== floats * 4 + clusters * 4) {
+    throw new Error(`section ${a.section} is ${blob.byteLength} bytes, not the quantizer the attributes describe`);
+  }
+  const f32 = new Float32Array(blob.buffer, 0, floats);
   const sizes = new Int32Array(blob.buffer, f32.byteLength, clusters);
+  const total = sizes.reduce((sum, n) => sum + n, 0);
+  if (sizes.some((n) => n < 0) || total !== index.numDocs) {
+    throw new Error(`the clusters hold ${total} passages and the file ${index.numDocs}`);
+  }
   const first = new Int32Array(clusters);
   for (let c = 1; c < clusters; c++) first[c] = first[c - 1] + sizes[c - 1];
   return { index, clusters, m, dims, centroids: f32.subarray(0, clusters * dims), books: f32.subarray(clusters * dims), sizes, first };
@@ -105,6 +129,7 @@ async function nearest(ivf, q) {
     }
     for (let i = 0; i < sizes[c]; i++, at++) {
       const p = payloads[at];
+      if (p.length !== 4 + m) throw new Error(`passage ${docs[at]} has ${p.length} payload bytes, not ${4 + m}`);
       let d = 0;
       for (let s = 0; s < m; s++) d += table[s * 256 + p[4 + s]];
       hits.push([d, new DataView(p.buffer, p.byteOffset, 4).getUint32(0, true)]);
