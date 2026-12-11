@@ -82,7 +82,7 @@ languages, with the same API.
 | `mokuji::tokenize` | The tokenizers registered in `TOKENIZERS.md`, which a writer builds with and a reader searches with |
 | `mokuji::manifest` | Collections: a manifest over several files (`MANIFEST.md`) |
 | `mokuji::cli`, `src/main.rs` | The `mokuji` command, with the `cli` feature |
-| `js/` (`mokuji` on npm) | The reader in TypeScript, for browsers, workers and Node, and a writer; and two engines (see [CONTRIBUTING.md](CONTRIBUTING.md#engines)): `mokuji/routing`, routes over a road network in a `graph-cells` file, and `mokuji/morph`, Japanese split into words by MeCab's rules, with a dictionary in `morph-dict` and `morph-matrix` files |
+| `js/` (`mokuji` on npm) | The reader in TypeScript, for browsers, workers and Node, and a writer; and three engines (see [CONTRIBUTING.md](CONTRIBUTING.md#engines)): `mokuji/routing`, routes over a road network in a `graph-cells` file; `mokuji/morph`, Japanese split into words by MeCab's rules, with a dictionary in `morph-dict` and `morph-matrix` files; and `mokuji/embed`, a text's vector from a static embedding model in a file of the `static-embedding` candidate (`x-static-embedding`) |
 | `python/` (`mokuji` on PyPI) | The reader in Python, with no dependencies, and a writer |
 | `go/` (`github.com/reearth/mokuji/go`) | The reader in Go, and a writer |
 
@@ -204,6 +204,17 @@ quantized code is the payload — which is IVF, the structure a vector database
 runs. SIFT1M in **21.8 MB** against 512 MB raw, and a nearest-neighbour query in
 **8 range reads**, when the reader goes from cluster to documents without the
 dictionary.
+
+[demo/embed](demo/embed) holds the model that makes such vectors. A static
+embedding model is a vector for each piece of its vocabulary, and a text's is
+the mean of its pieces'. A piece is a term, so a page embeds a query by
+reading the pieces the query holds: a Japanese model in 9.1 MB, a query of
+42 characters in 6 KB, the same pieces Hugging Face's tokenizer gives on all
+of 10,034 lines. [demo/hybrid](demo/hybrid) puts the two together on JQaRA's
+144,372 Wikipedia passages: a question embedded by that model, the nearest
+passages from an `ivf-pq` file, and BM25 over bigrams from another, fused by
+rank. Hybrid finds better than either alone, nDCG@10 0.452 against 0.388 and
+0.432, from three static files and no server.
 
 [demo/reverse](demo/reverse) takes that further and goes the other way round the
 map. A geohash cell is a string whose prefixes are the cells containing it, so

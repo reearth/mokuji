@@ -1,0 +1,4 @@
+model/
+venv/
+lines.txt
+reference.jsonl

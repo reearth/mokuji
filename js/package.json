@@ -22,6 +22,10 @@
     "./morph": {
       "types": "./dist/morph/index.d.ts",
       "default": "./dist/morph/index.js"
+    },
+    "./embed": {
+      "types": "./dist/embed/index.d.ts",
+      "default": "./dist/embed/index.js"
     }
   },
   "files": [

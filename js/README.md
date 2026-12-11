@@ -566,6 +566,47 @@ page will split, `leftOrder(counts)` numbers the left IDs most used first,
 left ID by it before writing both files. `build.mjs` does that with
 `--order`.
 
+## A text as a vector
+
+`mokuji/embed` is an engine too: it writes and reads files of the
+[`static-embedding`](../PROFILES.md#static-embedding) profile candidate,
+recorded as `x-static-embedding` until it is registered: a static embedding
+model whose tokenizer is a SentencePiece Unigram, a piece
+a document, so that a page turns a query into a vector by reading the
+pieces the query holds, not the model. It gives the vector
+sentence-transformers' `StaticEmbedding` does: the mean of the pieces'
+vectors, split as Hugging Face's `tokenizers` splits. It is in TypeScript
+only, and experimental: its API, and the profile, may change in any
+release.
+
+```js
+import { StaticEmbedding } from "mokuji/embed";
+
+const model = await StaticEmbedding.open("https://example.com/model.mokuji", {
+  residentDictionary: true,
+  residentPayloadOffsets: true,
+});
+const vector = await model.embed("3D都市モデルの建築物"); // Float32Array
+const pieces = await model.tokenize("3D都市モデルの建築物");
+// [{ piece: "▁", id, unknown: false }, { piece: "3", … }, …]
+```
+
+Opening reads the header and every piece's score. A text then looks up
+every substring that could be a piece, in one round, and reads the vectors
+of the pieces its split chose, in another; in a file of a document a block,
+whose payload offsets are in chunks, a round before that for the chunks,
+unless they are held. With the dictionary and the payload offsets held, as
+above, the lookups cost no read and the vectors one round; with
+`hotchpotch/static-embedding-japanese` at 256 dimensions in int8, opening
+reads 409 KB and a text of 42 characters 6 KB (`demo/embed`). Pieces read
+stay read, for the next text.
+
+`writeEmbedding` writes such a file from a vocabulary and its vectors,
+already parsed: `demo/embed/build.mjs` parses a sentence-transformers model's
+`tokenizer.json` and `model.safetensors` for it. `dims` keeps the first
+dimensions of each vector, as a Matryoshka model allows, and `quantization:
+"int8"` stores each in a byte, scaled by its largest magnitude.
+
 ## Install
 
 ```sh
