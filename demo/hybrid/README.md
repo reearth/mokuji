@@ -53,6 +53,12 @@ passage scoring 1/(60 + rank) in each list of 100 it is in.
 
 Hybrid is better than either by both measures.
 
+BM25 here counts a bigram as often as the question has it, as the readers
+rank any query. Counting each once was measured at about 0.003 nDCG@10
+better and is left out: it would change how every reader ranks, in four
+languages, for less than the difference between probing 16 clusters and
+64.
+
 `vectors.py` checks the embedding first, on JQaRA's own task: each
 question's 100 reranked by cosine give nDCG@10 0.4705 at 1,024 dimensions,
 the 0.470 the model's card reports, and 0.4552 at 256. Searching all
