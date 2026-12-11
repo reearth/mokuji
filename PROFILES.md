@@ -451,12 +451,13 @@ What a reader needs, in the demo's files:
 
 A tile is predicted planar inside itself (left + up − upper-left), written as
 zigzag varints, and stored as opaque payload (codec 0). Against the grid
-compressed whole, that costs 5–12% at 32 points a side, up to 4% at 64, and
-under 1% from 128, where a land-only grid's tiles of open sea hold nothing
-(`tools/grid-tiles.py`, on GSI's geoid grids). The overlap adds 3%, on those
-and on the terrain round Fuji at 64 (`demo/grid`). Payload codec 1 would cost
-33–66% before padding: it predicts a row only from the row above, holds one
-row length for the whole file, and at most 255 values a document.
+compressed whole, that costs rough terrain 5% at 32 points a side, 1% at 64
+and nothing at 128, and a smooth geoid 33%, 16% and 8%, as a tile's first row
+and column are predicted from nothing (`tools/grid-tiles.py`, on `demo/grid`'s
+terrain round Fuji and EGM2008). The overlap adds 3% at 64 and 1.5% at 128 on
+both. Payload codec 1 would cost 12–77% at 64 before padding: it predicts a
+row only from the row above, holds one row length for the whole file, and at
+most 255 values a document.
 
 Open: where the encoding inside a tile is written down. Opaque payload leaves
 it to the profile; a third payload codec would put it in the specification.

@@ -119,10 +119,10 @@ is smooth, and cut at 128: at 64 a side it would hold 9,180 payload offsets,
 neighbours by a row and a column. The four grid points a value is
 interpolated from are always in one tile, whichever cell the point falls in,
 so a point reads one tile even on a tile's edge. The overlap adds a row and a
-column to each tile, which costs 3% at 64 points a side, on Fuji and on GSI's
-geoid grids alike (below).
+column to each tile, which costs 3% at 64 points a side, on Fuji and on
+EGM2008 alike (below).
 
-**Tiling costs little.** A tile is compressed on its own, so its first row
+**Tiling costs little on rough data.** A tile is compressed on its own, so its first row
 and column are predicted from nothing, and the overlap stores a row and a
 column twice. For Fuji, against the whole grid predicted the same way and
 deflated at level 9 (1,009.7 KB; the int32s deflated whole are 1,800.5 KB), in
@@ -135,10 +135,12 @@ thousands of bytes:
 | 128 | 1,009.5 (0.0%) | 1,024.6 (+1.5%) | 1,024.9 (+1.5%) |
 
 At 32 a side, the price of a point's 1.6 KB, the overlap costs more than the
-tiling. `tools/grid-tiles.py` found the same on GSI's geoid grids: up to 4% at
-64, under 1% from 128, and 3% for the overlap at 64 (`tools/README.md`). A
-grid with no data in places pays it back: a tile with no value is a document
-with no term and no payload, and reading it costs a few bytes.
+tiling. A smooth grid pays more, because its prediction saves more: on
+EGM2008, a residual a byte or less, `tools/grid-tiles.py` finds tiles cost
+33% at 32 points a side, 16% at 64 and 8% at 128, plus 1.5% for the overlap
+at 128, which is why it is cut at 128 (`tools/README.md`). A grid with no
+data in places pays some back: a tile with no value is a document with no
+term and no payload, and reading it costs a few bytes.
 
 **The dictionary finds nothing a reader cannot compute.** Each tile with data
 has a term, `r<row>c<col>`, for a reader that would rather look one up. The

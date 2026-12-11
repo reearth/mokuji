@@ -1,17 +1,17 @@
-"""What cutting a regular grid into tiles would cost, measured on geoid models.
+"""What cutting a regular grid into tiles would cost, measured on demo/grid's grids.
 
-Reads the grids japan-geoid-go embeds (`*.bin.gz`: a 28-byte header, then one
-little-endian int32 a point, each the difference from a prediction by the
-points before it — left, up and upper-left, with "left" at the start of a row
-being the last point of the row before — the whole file gzipped once). Each
-grid is then written as tiles of T x T points, every tile one independently
-deflated unit — what one payload block of a Mokuji file would be — with tiles
-that hold no data left out and 8 bytes of offset counted for each tile kept.
+Reads a grid as demo/grid/tiles.py's `--whole` writes it: little-endian int32s,
+a row at a time from the south, and beside it `<grid>.json` giving `x-num`,
+`y-num` and `wrap-x`. Each grid is then written as tiles of T x T points,
+every tile one independently deflated unit — what one payload block of a
+Mokuji file would be — with tiles that hold no data left out and 8 bytes of
+offset counted for each tile kept.
 
   planar    each value the difference from left + up - upper-left inside the
             tile, 9990000 off it; zigzag varints
   overlap   the same, on tiles of T + 1 points a side, overlapping by a row
-            and a column, as demo/grid cuts them
+            and a column, as demo/grid cuts them (on a grid that wraps, the
+            last column of tiles takes the first column as its overlap)
   + demo    those, as demo/grid stores them: in a codec 0 block, a length
             before each
   rowdelta  a row a document, each value the difference from the row above,
@@ -20,36 +20,30 @@ that hold no data left out and 8 bytes of offset counted for each tile kept.
             rows of edge tiles would need padding, which is not counted: a
             lower bound
 
-and, for comparison, the whole grid as one unit, planar, zigzag varints.
+and, for comparison, the whole grid as one unit, planar, zigzag varints, and
+the int32s as they are, deflated whole.
 
-Needs numpy. Usage: python3 grid-tiles.py <grid.bin.gz>...
+Needs numpy. Usage: python3 grid-tiles.py <grid.i32>...
 """
 
-import gzip
-import struct
+import json
 import sys
 import zlib
 
 import numpy as np
 
 NODATA = 9990000
-HEADER = 28  # x_num, y_num, x_denom, y_denom (u16); x_min, y_min (f32); ikind (u16); version (10 B)
 SIZES = (32, 64, 128)
 
 
 def load(path):
-    with gzip.open(path) as f:
-        raw = f.read()
-    xn, yn = struct.unpack_from("<2H", raw, 0)
-    diffs = np.frombuffer(raw, dtype="<i4", offset=HEADER, count=xn * yn).tolist()
-    pts = [0] * (xn * yn)
-    left = upper_left = NODATA
-    for pos in range(xn * yn):  # undo the prediction, as japan-geoid-go's FromBinary does
-        up = pts[pos - xn] if pos >= xn else NODATA
-        cur = left + up - upper_left + diffs[pos]
-        pts[pos] = cur
-        left, upper_left = cur, up
-    return np.array(pts, dtype=np.int64).reshape(yn, xn)
+    with open(path + ".json", encoding="utf-8") as f:
+        info = json.load(f)
+    xn, yn = info["x-num"], info["y-num"]
+    g = np.fromfile(path, dtype="<i4").astype(np.int64)
+    if g.size != xn * yn:
+        raise SystemExit(f"{path}: {g.size} values, not {xn} x {yn}")
+    return g.reshape(yn, xn), str(info.get("wrap-x", 0)) == "1"
 
 
 def zigzag(v):
@@ -95,26 +89,27 @@ def demo_block(t):
     return deflate(varint(1) + varint(len(data)) + data)
 
 
-def tiles(g, T, extra):
+def tiles(g, T, extra, wrap=False):
     yn, xn = g.shape
-    cut = [g[y : y + T + extra, x : x + T + extra] for y in range(0, yn, T) for x in range(0, xn, T)]
+    # A grid that wraps lends its first column to the last tile's overlap.
+    src = np.hstack([g, g[:, :1]]) if wrap and extra else g
+    cut = [src[y : y + T + extra, x : x + T + extra] for y in range(0, yn, T) for x in range(0, xn, T)]
     return [t for t in cut if not (t == NODATA).all()]
 
 
 def main(path):
-    g = load(path)
+    g, wrap = load(path)
     yn, xn = g.shape
-    with open(path, "rb") as f:
-        original = len(f.read())
     print(f"{path}: {xn} x {yn} points, {int((g != NODATA).sum()):,} with data")
-    print(f"  as published          {original:>11,} B")
+    raw = deflate(g.astype("<i4").tobytes())
+    print(f"  int32s, deflated      {raw:>11,} B")
     whole = unit(planar(g))
-    print(f"  whole grid, varints   {whole:>11,} B  {whole / original:.2f}x published")
+    print(f"  whole grid, varints   {whole:>11,} B  {whole / raw:.2f}x the int32s")
     for T in SIZES:
         plain = tiles(g, T, 0)
         p = sum(unit(planar(t)) + 8 for t in plain)
         r = sum(unit(rowdelta(t)) + 8 for t in plain)
-        overlapping = tiles(g, T, 1)
+        overlapping = tiles(g, T, 1, wrap)
         o = sum(unit(planar(t)) + 8 for t in overlapping)
         d = sum(demo_block(t) + 8 for t in overlapping)
         print(

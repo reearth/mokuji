@@ -36,16 +36,15 @@ python3 payload-encodings.py tokyo-dump.tsv
 
 What a regular grid costs cut into tiles, each tile one independently
 compressed payload block, against the same grid compressed whole. It reads the
-geoid models [japan-geoid-go](https://github.com/eukarya-inc/japan-geoid-go)
-embeds from GSI's published grids, from one commit of that repository. Needs
-numpy.
+grids `demo/grid` builds, as `tiles.py --whole` writes them: the terrain round
+Mt. Fuji, at an arcsecond, and EGM2008, the geoid of WGS84, at 2.5′ over the
+whole Earth. Needs numpy.
 
 ```sh
-base=https://raw.githubusercontent.com/eukarya-inc/japan-geoid-go/9e590e5202ef20b9bdd2fc87c0e921fae3ed5661
-curl -o gsigeo2011_ver2_2.bin.gz $base/gsigeoid2011/gsigeo2011_ver2_2.bin.gz
-curl -o JPGEO2024+Hrefconv2024.bin.gz $base/gsigeoid2024/JPGEO2024%2BHrefconv2024.bin.gz
-curl -o JPGEO2024.bin.gz $base/gsigeoid2024geoid/JPGEO2024.bin.gz
-python3 grid-tiles.py gsigeo2011_ver2_2.bin.gz JPGEO2024+Hrefconv2024.bin.gz JPGEO2024.bin.gz
+cd ../demo/grid && ./fetch-grids.sh
+python3 tiles.py grids/mapterhorn fuji.mokuji --tile 32 --whole grids/fuji.i32
+python3 tiles.py grids/egm2008-2_5.tar.bz2 egm2008-2_5.mokuji --tile 128 --whole grids/egm2008.i32
+cd ../../tools && python3 grid-tiles.py ../demo/grid/grids/fuji.i32 ../demo/grid/grids/egm2008.i32
 ```
 
 Three ways to write a tile, every one deflated on its own, with tiles without
@@ -54,7 +53,8 @@ data left out and 8 bytes of offset counted for each tile kept:
 - **planar**: each point the difference from left + up − upper-left inside the
   tile, zigzag varints.
 - **overlap**: the same, on tiles one point wider and taller, so that they
-  overlap, as `demo/grid` cuts them.
+  overlap, as `demo/grid` cuts them. On a grid that wraps, the last column of
+  tiles takes the first column as its overlap.
 - **demo**: those, as `demo/grid` stores them: in a codec 0 block, which
   writes a length before each.
 - **rowdelta**: a row a document, each value the difference from the row above,
@@ -63,29 +63,23 @@ data left out and 8 bytes of offset counted for each tile kept:
 
 In thousands of bytes:
 
-| Grid | as published | whole, varints | 32, planar | 64, planar | 128, planar | 64, overlap | 64, demo | 64, rowdelta |
+| Grid | int32s, deflated | whole, varints | 32, planar | 64, planar | 128, planar | 64, overlap | 128, overlap | 64, rowdelta |
 |---|---|---|---|---|---|---|---|---|
-| ジオイド2011, land only | 295 | 207 | 221 | 209 | 205 | 215 | 216 | 278 |
-| ジオイド2024 + 基準面補正, land only | 396 | 275 | 290 | 274 | 270 | 283 | 283 | 374 |
-| ジオイド2024, sea included | 3,779 | 2,974 | 3,320 | 3,082 | 2,985 | 3,175 | 3,177 | 4,725 |
+| Fuji, terrain at 1″ | 1,801 | 1,010 | 1,060 | 1,017 | 1,010 | 1,048 | 1,025 | 1,132 |
+| EGM2008 at 2.5′ | 60,670 | 13,462 | 17,876 | 15,614 | 14,534 | 16,073 | 14,756 | 23,806 |
 
-Cutting a grid into tiles costs 5–12% at 32 points a side and up to 4% at 64.
-At 128 the cost is under 1%, or nothing on a land-only grid, where tiles of open
-sea are left out. A tile's first row and column are predicted from nothing, and
-that is all the tiling costs.
+A tile's first row and column are predicted from nothing, and that is all the
+tiling costs, so what it costs depends on how much the prediction saves. The
+terrain is rough, its residuals large, and tiling it costs 5% at 32 points a
+side, 1% at 64 and nothing at 128. The geoid is smooth, a residual a byte or
+less, and the same tiles cost it 33%, 16% and 8%.
 
-What the published files lose is elsewhere. They store each residual as a fixed
-`int32` before gzip, and varints alone take 21–31% off.
+The overlap adds 3% at 64 points a side on both, and 1.5% at 128, and storing
+each tile as a payload block well under 1% more.
 
-At 64 points a side, the overlap adds 3%, and storing each tile as a payload
-block adds under 0.2%, which puts the tiles at 3–7% over the whole grid. Files
-of these grids as `demo/grid` writes them, those payloads plus their dictionary
-and offsets, were 16–26% smaller than the grids as published, when the demo
-built them.
-
-Payload codec 1 costs more still: 1.33–1.66 times the whole grid at the sizes
-above, before any padding. It predicts each value only from the row above,
-where the planar prediction uses two directions.
+Payload codec 1 costs more still: 1.12 times the whole grid on the terrain at
+64 and 1.77 times on the geoid, before any padding. It predicts each value
+only from the row above, where the planar prediction uses two directions.
 
 ## `opening-read.py`
 
