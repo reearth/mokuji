@@ -614,6 +614,39 @@ the whole, with `starts`, where each leg starts in `edges` and `line`; with
 no route for a leg, `found: false` and `leg`, which. Each leg starts afresh,
 so a route may turn back at a point on the way.
 
+Its options may instead be made for each leg, and searched again where a
+leg is not connected: a function given each leg's ends, its place and its
+attempt (from 0), which answers the options of that search, or null to
+search it no more (at attempt 0, a RangeError). A search that gives up, or
+finds no vertex near an end, is not searched again, nor a leg searched
+`MAX_ATTEMPTS` (8) times. `attempts` says how many times each leg was:
+
+```js
+// The streets within 3 km of the ends; then within 9 km; then no more.
+const radii = [[Infinity, Infinity, 3000], [Infinity, Infinity, 9000]];
+const route = await routeThrough(graph, [from, to], ({ attempt }) => (attempt < radii.length ? { radius: radii[attempt] } : null));
+```
+
+Turn-by-turn instructions are made from the line and its steps, with
+nothing read: `stepsOf(line, edges)` makes a step of each edge `follow`
+gives (its span of the line, its metres along it, and its name, the first
+attribute, or what a function given the edge says, with anything else that
+names a road as `routes`), and `instructions(line, legs)` gives a `depart`,
+a `turn` where the line turns by `TURN_DEGREES` (45°) or more, a `keep` or
+`continue` where the road changes without one, a `waypoint` where each leg
+after the first starts, and an `arrive`: each with the road taken from
+there and the metres to the next, and a turn, keep or continue with its
+`direction` and `angle`. For a route through several points, each leg's
+steps are `stepsOf(line, edges.slice(a, b), road, end)`, from `starts`: its
+edges, and the point where the next leg starts as its `end`:
+
+```js
+import { instructions, stepsOf } from "mokuji/routing";
+
+const told = instructions(line, [stepsOf(line, edges)]);
+// [{ type: "depart", name: "Meiji-dori", metres: 420, … }, { type: "turn", direction: "left", angle: -88, … }, …]
+```
+
 ## A morphological dictionary
 
 `mokuji/morph` is an engine (see

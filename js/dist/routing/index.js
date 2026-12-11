@@ -9,4 +9,5 @@ export { writeHierarchy } from "./hierarchy-write.js";
 export { HIERARCHY_PROFILE, PROFILE, RoutingError, hierarchyParamsOf, metres, paramsOf } from "./profile.js";
 export { writeGraph, writeLines } from "./write.js";
 export { LINES_PROFILE, RoutingLines } from "./lines.js";
-export { routeThrough } from "./through.js";
+export { MAX_ATTEMPTS, routeThrough } from "./through.js";
+export { TURN_DEGREES, directionOf, instructions, stepsOf, turnAngle } from "./instructions.js";
