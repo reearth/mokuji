@@ -10,6 +10,7 @@ import { openAsBlob } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { deflateRawSync } from "node:zlib";
 
 import { MokujiCollection, MokujiError, MokujiIndex, bigram, jaAddress, nameList, locate } from "../dist/index.js";
 
@@ -614,4 +615,139 @@ test("a file with its payload offsets both resident and in chunks is refused whe
     name: "MokujiError",
     message: "payload offsets are both resident and in chunks",
   });
+});
+
+// --- what decoding checks, and what it leaves to a verifier -----------------
+
+/** `bytes` with section `id`'s content replaced by `content`, put at the end
+ * of the file so that no other offset moves. */
+function withSection(bytes, id, content) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  const table = Number(view.getBigUint64(32, true));
+  const count = view.getUint32(12, true);
+  const out = new Uint8Array(bytes.length + content.length);
+  out.set(bytes);
+  out.set(content, bytes.length);
+  const outView = new DataView(out.buffer);
+  for (let i = 0; i < count; i++) {
+    const at = table + i * 24;
+    if (outView.getUint16(at, true) !== id) continue;
+    outView.setBigUint64(at + 8, BigInt(bytes.length), true);
+    outView.setBigUint64(at + 16, BigInt(content.length), true);
+    return out;
+  }
+  throw new Error(`no section ${id}`);
+}
+
+/** One bit-packed group at `width`, as SPEC.md §5.4.1 lays it out. */
+function group(values, width) {
+  const packed = new Uint8Array(Math.ceil((values.length * width) / 8));
+  values.forEach((value, i) => {
+    let v = BigInt(value);
+    for (let bit = 0; bit < width; bit++, v >>= 1n) {
+      const at = i * width + bit;
+      if (v & 1n) packed[at >> 3] |= 1 << (at & 7);
+    }
+  });
+  return Uint8Array.of(width, ...packed);
+}
+
+const sourceOf = (bytes) => ({ read: (offset, length) => bytes.subarray(offset, offset + length) });
+const tinyBytes = new Uint8Array(await readFile(`${CONFORMANCE}fixtures/tiny.mokuji`));
+const DOC_LENGTHS = 0x0032;
+const DOC_ATTRIBUTES = 0x0033;
+
+test("a bit-packed group wider than its values need is read, up to a width of 64", async () => {
+  // SPEC.md §5.4.1: minimal width is the writer's rule, not the reader's.
+  const index = await MokujiIndex.open(sourceOf(withSection(tinyBytes, DOC_LENGTHS, group([3, 1, 4, 1], 64))));
+  assert.deepEqual(index.docLengths, [3, 1, 4, 1]);
+});
+
+test("a bit-packed group over 64 bits wide is refused", async () => {
+  await assert.rejects(MokujiIndex.open(sourceOf(withSection(tinyBytes, DOC_LENGTHS, group([3, 1, 4, 1], 65)))), {
+    name: "MokujiError",
+    message: "bit width 65 is over 64",
+  });
+});
+
+test("a bit-packed value a number cannot hold exactly is refused rather than rounded", async () => {
+  const wide = group([2n ** 53n, 1, 4, 1], 54);
+  await assert.rejects(MokujiIndex.open(sourceOf(withSection(tinyBytes, DOC_LENGTHS, wide))), MokujiError);
+});
+
+test("an attribute column cut short in its name or its exponent is refused", async () => {
+  const dict = new Uint8Array(await readFile(`${CONFORMANCE}fixtures/dict.mokuji`));
+  const name = new TextEncoder().encode("importance");
+  const values = group([40, 90, 85, 70, 60].map((v) => v * 2), 8);
+  // The name's length says one byte more than there is.
+  const longName = Uint8Array.of(1, name.length + 1, ...name);
+  await assert.rejects(MokujiIndex.open(sourceOf(withSection(dict, DOC_ATTRIBUTES, longName))), MokujiError);
+  // The name, then nothing: no exponent.
+  const noExponent = Uint8Array.of(1, name.length, ...name);
+  await assert.rejects(MokujiIndex.open(sourceOf(withSection(dict, DOC_ATTRIBUTES, noExponent))), MokujiError);
+  // Whole, the same column reads.
+  const whole = Uint8Array.of(1, name.length, ...name, 0, ...values);
+  const index = await MokujiIndex.open(sourceOf(withSection(dict, DOC_ATTRIBUTES, whole)));
+  assert.deepEqual(index.column("importance").values, [40, 90, 85, 70, 60]);
+});
+
+test("a column name keeps a leading byte order mark, as the character it is", async () => {
+  const dict = new Uint8Array(await readFile(`${CONFORMANCE}fixtures/dict.mokuji`));
+  const name = new TextEncoder().encode("﻿importance");
+  const section = Uint8Array.of(1, name.length, ...name, 0, ...group([0, 0, 0, 0, 0], 0));
+  const index = await MokujiIndex.open(sourceOf(withSection(dict, DOC_ATTRIBUTES, section)));
+  assert.equal(index.column("importance"), undefined);
+  assert.ok(index.column("﻿importance"));
+});
+
+test("a section table longer than its entries is read, and one shorter refused", async () => {
+  const longer = tinyBytes.slice();
+  const longerView = new DataView(longer.buffer);
+  longerView.setUint32(40, longerView.getUint32(12, true) * 24 + 8, true);
+  assert.deepEqual((await (await MokujiIndex.open(sourceOf(longer))).lookup("tokyo")).results.map((r) => r.doc), [0, 1, 2]);
+  const shorter = tinyBytes.slice();
+  const view = new DataView(shorter.buffer);
+  view.setUint32(40, view.getUint32(12, true) * 24 - 1, true);
+  await assert.rejects(MokujiIndex.open(sourceOf(shorter)), {
+    name: "MokujiError",
+    message: "the section table is shorter than its entries",
+  });
+});
+
+test("a compressed unit is refused as a malformed file, however it fails", async () => {
+  const index = await MokujiIndex.open(sourceOf(tinyBytes));
+  const unit = (length, stream) => {
+    const head = [];
+    for (let v = length; ; v = Math.floor(v / 128)) {
+      if (v < 128) {
+        head.push(v);
+        break;
+      }
+      head.push((v % 128) | 0x80);
+    }
+    return Uint8Array.of(...head, ...stream);
+  };
+  const text = new TextEncoder().encode("hello, hello, hello");
+  const stream = deflateRawSync(text);
+  assert.deepEqual(await index.unit(unit(text.length, stream), 1), text);
+  const refused = async (bytes, message) => {
+    await assert.rejects(index.unit(bytes, 1), (error) => {
+      assert.ok(error instanceof MokujiError, String(error));
+      if (message) assert.match(error.message, message);
+      return true;
+    });
+  };
+  // More than 2^30, before any of it is decompressed.
+  await refused(unit(2 ** 30 + 1, stream), /2\^30/);
+  // Output longer or shorter than declared.
+  await refused(unit(text.length - 1, stream), /declared length/);
+  await refused(unit(text.length + 1, stream), /declared length/);
+  // Not deflate at all, and deflate with a byte after it.
+  await refused(unit(text.length, Uint8Array.of(0xff, 0xff, 0xff, 0xff)));
+  await refused(unit(text.length, Uint8Array.of(...stream, 0)));
+  // A varint of ten bytes is read; one of eleven, or one past 64 bits, is not.
+  const ten = Uint8Array.of(text.length | 0x80, ...new Array(8).fill(0x80), 0x00, ...stream);
+  assert.deepEqual(await index.unit(ten, 1), text);
+  await refused(Uint8Array.of(text.length | 0x80, ...new Array(9).fill(0x80), 0x00, ...stream), /ten bytes/);
+  await refused(Uint8Array.of(...new Array(9).fill(0x80), 0x02, ...stream), /64 bits/);
 });

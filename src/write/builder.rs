@@ -810,7 +810,7 @@ impl Builder {
                 continue;
             }
             digest.update(id.0.to_le_bytes());
-            digest.update([codec_of(*id) as u8]);
+            digest.update([codec_of(*id).byte()]);
             digest.update(length.to_le_bytes());
             digest.update(&out[*offset as usize..(*offset + *length) as usize]);
         }

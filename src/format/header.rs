@@ -43,18 +43,16 @@ impl Flags {
     pub const HAS_POSITIONS: Flags = Flags(1 << 3);
 
     // Bit 0 named a monolithic transducer mode that was never specified and
-    // has been withdrawn; it stays reserved so nothing collides with a reader
-    // written against the earlier draft.
+    // has been withdrawn; it is reserved now, like bits 4 to 15.
     const KNOWN: u16 = 0b1110;
 
-    /// Builds flags from the raw field, rejecting reserved bits.
-    pub fn from_bits(bits: u16) -> Result<Self> {
-        if bits & !Self::KNOWN != 0 {
-            return Err(Error::Malformed {
-                detail: "reserved flag bit set",
-            });
-        }
-        Ok(Flags(bits))
+    /// Builds flags from the raw field, dropping reserved bits.
+    ///
+    /// A reserved bit is ignored on read (`SPEC.md` §2, §5.1.1) rather than
+    /// refused, so that every reader opens the same files. Dropped rather than
+    /// kept, so that a file rebuilt from this one writes them as zero.
+    pub fn from_bits(bits: u16) -> Self {
+        Flags(bits & Self::KNOWN)
     }
 
     /// The raw field.
@@ -127,18 +125,13 @@ impl Header {
             });
         }
 
-        let flags = Flags::from_bits(u16(&buf[10..12]))?;
+        let flags = Flags::from_bits(u16(&buf[10..12]));
         let section_count = u32(&buf[12..16]);
         let num_docs = u64(&buf[16..24]);
         let sum_doclen = u64(&buf[24..32]);
         let section_table_offset = u64(&buf[32..40]);
         let section_table_len = u32(&buf[40..44]);
-
-        if buf[44..HEADER_LEN].iter().any(|&b| b != 0) {
-            return Err(Error::Malformed {
-                detail: "reserved header bytes are non-zero",
-            });
-        }
+        // Bytes 44 to 63 are reserved, and ignored on read (`SPEC.md` §2).
 
         Ok(Header {
             spec_major,
@@ -265,17 +258,20 @@ mod tests {
     }
 
     #[test]
-    fn rejects_reserved_flag_bits() {
+    fn ignores_reserved_flag_bits() {
         let mut buf = sample().encode();
-        buf[10] = 0xff;
-        assert!(matches!(Header::parse(&buf), Err(Error::Malformed { .. })));
+        // Bit 0, once TERMDICT_MONOLITHIC, and every bit above the defined ones.
+        buf[10..12].copy_from_slice(&(Flags::HAS_PAYLOAD.bits() | 0xfff1).to_le_bytes());
+        assert_eq!(Header::parse(&buf).unwrap(), sample());
     }
 
     #[test]
-    fn rejects_non_zero_reserved_bytes() {
+    fn ignores_reserved_bytes() {
         let mut buf = sample().encode();
-        buf[63] = 1;
-        assert!(matches!(Header::parse(&buf), Err(Error::Malformed { .. })));
+        for (i, b) in buf[44..HEADER_LEN].iter_mut().enumerate() {
+            *b = i as u8 + 1;
+        }
+        assert_eq!(Header::parse(&buf).unwrap(), sample());
     }
 
     #[test]

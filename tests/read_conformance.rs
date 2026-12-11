@@ -412,7 +412,7 @@ fn the_digest_is_the_hash_the_specification_describes() {
                 continue;
             }
             digest.update(s.id.0.to_le_bytes());
-            digest.update([s.codec as u8]);
+            digest.update([s.codec.byte()]);
             digest.update(s.length.to_le_bytes());
             digest.update(&bytes[s.offset as usize..(s.offset + s.length) as usize]);
         }

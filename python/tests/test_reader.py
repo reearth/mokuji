@@ -9,12 +9,14 @@ import sys
 import tempfile
 import threading
 import unittest
+import zlib
 from unittest import mock
 
 from support import FIXTURES, BytesSource, fixture_bytes, fixture_source
 
 from mokuji import Builder, MokujiCollection, MokujiError, MokujiIndex, WriteOptions, encode_cbor
 from mokuji import Metadata as Meta
+from mokuji import reader
 
 
 class CountingSource(BytesSource):
@@ -603,6 +605,49 @@ class Terms(unittest.TestCase):
         data = fixture_bytes("tiny")
         with self.assertRaises(MokujiError):
             MokujiIndex.open(BytesSource(data[:400]))
+
+
+def _unit(payload, declared=None):
+    """A compressed unit (SPEC.md §5.6): a varint length, then raw deflate."""
+    deflater = zlib.compressobj(wbits=-15)
+    stream = deflater.compress(payload) + deflater.flush()
+    length = len(payload) if declared is None else declared
+    head = bytearray()
+    while True:
+        head.append((length & 0x7F) | (0x80 if length > 0x7F else 0))
+        length >>= 7
+        if not length:
+            return bytes(head) + stream
+
+
+class Units(unittest.TestCase):
+    # The conformance suite has a file for the trailing byte; these pin the
+    # rules a fixture would have to be enormous to show.
+    def test_a_unit_is_its_stream_and_nothing_after_it(self):
+        self.assertEqual(reader._inflate(_unit(b"tokyo")), b"tokyo")
+        with self.assertRaises(MokujiError):
+            reader._inflate(_unit(b"tokyo") + b"\x00")
+
+    def test_a_unit_may_declare_up_to_a_gibibyte_and_no_more(self):
+        # Refused on its declaration, before anything is decompressed.
+        with self.assertRaises(MokujiError) as refused:
+            reader._inflate(_unit(b"", declared=(1 << 30) + 1))
+        self.assertIn("more than this reader allocates", str(refused.exception))
+        # At the bound it is the output that disagrees, not the size.
+        with self.assertRaises(MokujiError) as refused:
+            reader._inflate(_unit(b"", declared=1 << 30))
+        self.assertIn("declared length", str(refused.exception))
+
+
+class Columns(unittest.TestCase):
+    def test_a_column_name_is_utf8_beyond_ascii_too(self):
+        # One column of no documents: a count, the name, an exponent, and no
+        # groups, since there are no values to pack.
+        name = "人口".encode()
+        data = bytes([1, len(name)]) + name + bytes([0])
+        self.assertEqual(list(reader._decode_columns(data, 0)), ["人口"])
+        with self.assertRaises(MokujiError):
+            reader._decode_columns(bytes([1, 2, 0xC3, 0x28, 0]), 0)
 
 
 class Search(unittest.TestCase):

@@ -26,6 +26,10 @@
 # written by the Rust writer.
 # `tiny-extra` is `tiny` with two sections this version does not define, one in
 # the specification's range and one in the application's.
+# `tiny-lenient` is `tiny-extra` with every reserved field set, codecs no version
+# defines on the two sections a reader ignores, eight bytes after the section
+# table's entries, and `chuo`'s positions packed as a writer would not: what a
+# reader ignores, or reads whatever its value (SPEC.md §2, §5.2, §5.4.1).
 # `names` is a gazetteer for completion: `name-list`, and a completions section,
 # with every postings run stored rather than inline.
 # `tiny-chunked` is `tiny` with a document a payload block, and its payload
@@ -50,6 +54,25 @@ query = ["tokyo"]
 docs = [0, 1, 2]
 payloads = ["35.694,139.754", "35.671,139.772", "35.664,139.698"]
 reads = 4 # `tiny` with the magic MOKUJIv0, which a 0.x reader still reads
+
+[[case]]
+name = "what a reader ignores"
+fixture = "tiny-lenient"
+query = ["tokyo"]
+docs = [0, 1, 2]
+payloads = ["35.694,139.754", "35.671,139.772", "35.664,139.698"]
+reads = 4 # `tiny-lenient` answers as `tiny-extra` does
+
+[[case]]
+name = "positions a writer would have packed tighter"
+fixture = "tiny-lenient"
+query = ["chuo"]
+docs = [1, 3]
+payloads = ["35.671,139.772", "34.681,135.513"]
+# One group at a width wider than it needs, one with a padding bit set: a
+# reader reads both, and leaves those rules to a verifier (SPEC.md §5.4.1).
+positions = [[1], [1]]
+reads = 3
 
 [[case]]
 name = "intersection"
@@ -824,3 +847,105 @@ name = "profile-no-params"
 fixture = "malformed/profile-no-params"
 rule = "SPEC.md §6: a profile with no params map"
 query = "outer"
+
+[[malformed]]
+name = "postings-not-raw"
+fixture = "malformed/postings-not-raw"
+rule = "SPEC.md §5.2, §5.6: a postings section in codec 1"
+query = "tokyo"
+
+[[malformed]]
+name = "positions-not-raw"
+fixture = "malformed/positions-not-raw"
+rule = "SPEC.md §5.2, §5.6: a positions section in codec 1, which a term's postings never read"
+query = "tokyo"
+
+[[malformed]]
+name = "positions-not-raw-unflagged"
+fixture = "malformed/positions-not-raw-unflagged"
+rule = "SPEC.md §5.2: a positions section in codec 1, in a file without HAS_POSITIONS"
+query = "東京都千代田区丸の内1丁目1番1号"
+
+[[malformed]]
+name = "postings-missing"
+fixture = "malformed/postings-missing"
+rule = "SPEC.md §5.2: no postings section"
+query = "tokyo"
+
+[[malformed]]
+name = "positions-missing"
+fixture = "malformed/positions-missing"
+rule = "SPEC.md §5.2: HAS_POSITIONS, and no positions section"
+query = "tokyo"
+
+[[malformed]]
+name = "run-outside-section"
+fixture = "malformed/run-outside-section"
+rule = "SPEC.md §8: a postings run ending a byte past its section, still in the file"
+query = "tokyo"
+
+[[malformed]]
+name = "term-block-outside-section"
+fixture = "malformed/term-block-outside-section"
+rule = "SPEC.md §8: the last term block ending a byte past its section, still in the file"
+query = "tokyo"
+
+[[malformed]]
+name = "term-block-offsets-repeat"
+fixture = "malformed/term-block-offsets-repeat"
+rule = "SPEC.md §5.3.3: two term block offsets that are equal, an empty block"
+query = "tokyo"
+
+[[malformed]]
+name = "payload-offsets-repeat"
+fixture = "malformed/payload-offsets-repeat"
+rule = "SPEC.md §5.5.1: two payload offsets that are equal, an empty block"
+query = "tokyo"
+
+[[malformed]]
+name = "term-block-offsets-longer"
+fixture = "malformed/term-block-offsets-longer"
+rule = "SPEC.md §5.3.3: term block offsets eight bytes longer than block_count + 1 offsets"
+query = "tokyo"
+
+[[malformed]]
+name = "payload-offsets-longer"
+fixture = "malformed/payload-offsets-longer"
+rule = "SPEC.md §5.5.1: payload offsets eight bytes longer than block_count + 1 offsets"
+query = "tokyo"
+
+[[malformed]]
+name = "docs-per-block-zero"
+fixture = "malformed/docs-per-block-zero"
+rule = "SPEC.md §5.5.1: a docs_per_block of zero"
+query = "tokyo"
+
+[[malformed]]
+name = "doc-lengths-trailing"
+fixture = "malformed/doc-lengths-trailing"
+rule = "SPEC.md §5.7: document lengths with a byte after their values"
+query = "tokyo"
+
+[[malformed]]
+name = "doc-lengths-cut-short"
+fixture = "malformed/doc-lengths-cut-short"
+rule = "SPEC.md §5.4.1: a bit-packed group of document lengths with its byte cut off"
+query = "tokyo"
+
+[[malformed]]
+name = "varint-overlong"
+fixture = "malformed/varint-overlong"
+rule = "SPEC.md §5.3.1: a compressed unit's length as a varint of eleven bytes"
+query = "東京都千代田区丸の内1丁目1番1号"
+
+[[malformed]]
+name = "unit-trailing-bytes"
+fixture = "malformed/unit-trailing-bytes"
+rule = "SPEC.md §5.6: a compressed unit with a byte after its deflate stream"
+query = "東京都千代田区丸の内1丁目1番1号"
+
+[[malformed]]
+name = "column-name-not-utf8"
+fixture = "malformed/column-name-not-utf8"
+rule = "SPEC.md §5.8: an attribute column whose name is not UTF-8, beside the one asked for"
+attribute = "importance"

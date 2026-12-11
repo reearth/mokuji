@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode/utf8"
 )
 
 const (
@@ -623,6 +624,15 @@ func (ix *Index) open(ctx context.Context, expectedLength int64) error {
 			return err
 		}
 	}
+	// Runs in both are addressed by the dictionary as stored bytes, so a codec
+	// on either could only be ignored, which reads a different file than the
+	// table describes (SPEC.md §5.2, §5.6). Checked wherever the section is,
+	// HAS_POSITIONS or not, as the table is what says it.
+	for _, id := range []uint16{SectionPostings, SectionPositions} {
+		if s, ok := ix.Sections[id]; ok && s.Codec != codecRaw {
+			return malformed("section %#06x is not stored raw", id)
+		}
+	}
 	wanted := []uint16{SectionMeta, SectionTermIndex, SectionTermBlockOffsets}
 	// The payload offsets are resident, or in chunks with only their index
 	// resident: one form or the other, never both (SPEC.md §5.5.1a).
@@ -734,6 +744,11 @@ func (ix *Index) open(ctx context.Context, expectedLength int64) error {
 		if ix.DocLengths, err = c.values(ix.NumDocs); err != nil {
 			return err
 		}
+		// The count comes from the header, so bytes left over are not lengths
+		// of anything (SPEC.md §5.7).
+		if c.remaining() != 0 {
+			return malformed("trailing bytes in the document lengths section")
+		}
 	}
 	ix.Columns = map[string]*Column{}
 	if _, ok := ix.Sections[SectionDocAttributes]; ok {
@@ -771,8 +786,11 @@ func (ix *Index) open(ctx context.Context, expectedLength int64) error {
 		return err
 	}
 	blockCount := uint64(le.Uint32(head))
-	if uint64(len(ix.termBlockOffsets)) < (blockCount+1)*8 {
-		return malformed("the term block offsets are fewer than the blocks")
+	if uint64(len(ix.termBlockOffsets)) != (blockCount+1)*8 {
+		return malformed("the term block offsets do not match the number of blocks")
+	}
+	if err := increasing(ix.termBlockOffsets, ix.Sections[SectionTermBlocks]); err != nil {
+		return err
 	}
 	ix.Boundaries = make([][]byte, 0, blockCount)
 	var key []byte
@@ -811,8 +829,35 @@ func (ix *Index) open(ctx context.Context, expectedLength int64) error {
 			if ix.offsetChunks, err = ix.newOffsetChunks(header); err != nil {
 				return err
 			}
-		} else if len(header) < 12+(ix.payloadBlocks+1)*8 {
-			return malformed("the payload offsets are fewer than the blocks")
+		} else {
+			if uint64(len(header)) != 12+(uint64(ix.payloadBlocks)+1)*8 {
+				return malformed("the payload offsets do not match the number of blocks")
+			}
+			if err := increasing(header[12:], ix.Sections[SectionPayload]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// increasing checks offsets, a run of u64s, rise strictly (SPEC.md §5.3.3,
+// §5.5.1). offsetPair checks the same of a pair when it is looked up, but an
+// empty block between two looked up is otherwise never seen, and every
+// reader has to refuse it alike, so the whole run is checked at open.
+func increasing(offsets []byte, within Section) error {
+	// The first and the last within the section, so that every block is, at
+	// open as the other readers check it, and not only once it is looked up.
+	if len(offsets) >= 8 {
+		first := binary.LittleEndian.Uint64(offsets)
+		last := binary.LittleEndian.Uint64(offsets[len(offsets)-8:])
+		if first < within.Offset || last > within.Offset+within.Length {
+			return malformed("a block lies outside its section")
+		}
+	}
+	for i := 8; i+8 <= len(offsets); i += 8 {
+		if binary.LittleEndian.Uint64(offsets[i:]) <= binary.LittleEndian.Uint64(offsets[i-8:]) {
+			return malformed("block offsets are not strictly increasing")
 		}
 	}
 	return nil
@@ -991,7 +1036,12 @@ func decodeColumns(data []byte, numDocs uint64) (map[string]*Column, error) {
 		if err != nil {
 			return nil, err
 		}
-		column := &Column{Name: lossy(name), ScaleExponent: int(int8(raw))}
+		// A column is asked for by a string, and a name decoded lossily could
+		// be one two columns share (SPEC.md §5.8).
+		if !utf8.Valid(name) {
+			return nil, malformed("an attribute column name is not UTF-8")
+		}
+		column := &Column{Name: string(name), ScaleExponent: int(int8(raw))}
 		for _, taken := range headers {
 			if taken.Name == column.Name {
 				return nil, malformed("two attribute columns share a name")

@@ -109,12 +109,10 @@ impl SectionEntry {
         let id = SectionId(u16::from_le_bytes(
             buf[0..2].try_into().expect("checked length"),
         ));
-        let codec = SectionCodec::from_byte(buf[2])?;
-        if buf[3..8].iter().any(|&b| b != 0) {
-            return Err(Error::Malformed {
-                detail: "reserved section entry bytes are non-zero",
-            });
-        }
+        // Kept whatever it is: whether this reader can decode it matters only
+        // if it reads the section (`SPEC.md` §5.2). Bytes 3 to 7 are reserved,
+        // and a reserved field is ignored on read (§2).
+        let codec = SectionCodec::from_byte(buf[2]);
         let offset = u64::from_le_bytes(buf[8..16].try_into().expect("checked length"));
         let length = u64::from_le_bytes(buf[16..24].try_into().expect("checked length"));
         Ok(SectionEntry {
@@ -129,7 +127,7 @@ impl SectionEntry {
     pub fn encode(&self) -> [u8; SECTION_ENTRY_LEN] {
         let mut out = [0u8; SECTION_ENTRY_LEN];
         out[0..2].copy_from_slice(&self.id.0.to_le_bytes());
-        out[2] = self.codec as u8;
+        out[2] = self.codec.byte();
         out[8..16].copy_from_slice(&self.offset.to_le_bytes());
         out[16..24].copy_from_slice(&self.length.to_le_bytes());
         out
@@ -218,13 +216,19 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_zero_reserved_bytes() {
+    fn ignores_reserved_bytes() {
         let mut buf = entry(0x0001, 0).encode();
-        buf[5] = 1;
-        assert!(matches!(
-            SectionEntry::parse(&buf),
-            Err(Error::Malformed { .. })
-        ));
+        buf[3..8].copy_from_slice(&[0xa5; 5]);
+        assert_eq!(SectionEntry::parse(&buf).unwrap(), entry(0x0001, 0));
+    }
+
+    #[test]
+    fn keeps_a_codec_it_does_not_know() {
+        let mut buf = entry(0x8000, 0).encode();
+        buf[2] = 9;
+        let parsed = SectionEntry::parse(&buf).unwrap();
+        assert_eq!(parsed.codec, SectionCodec::Unknown(9));
+        assert_eq!(parsed.encode(), buf);
     }
 
     #[test]

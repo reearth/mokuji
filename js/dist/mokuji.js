@@ -110,6 +110,9 @@ function openPrefixLength(length) {
     return Math.min(length, Math.max(OPEN_PREFIX_MIN, Math.min(OPEN_PREFIX, Math.floor(length / 256))));
 }
 const utf8 = new TextDecoder();
+/** For bytes the format says are UTF-8, where text decoded lossily is wrong:
+ * a leading byte order mark is kept as the character it is, not dropped. */
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const encoder = new TextEncoder();
 // CBOR for the metadata section (SPEC.md §6). Every type is decoded, since a
 // reader must tolerate keys it does not know, whatever they hold: integers of
@@ -264,13 +267,20 @@ class OffsetChunks {
         if (index.length < 16)
             throw new MokujiError("payload offset chunk index is too short");
         const view = new DataView(index.buffer, index.byteOffset, index.length);
+        // Every document's block is found by dividing by it, as with resident
+        // offsets (SPEC.md §5.5.1a).
+        if (view.getUint32(4, true) === 0)
+            throw new MokujiError("payload blocks hold no documents");
         this.blockCount = view.getUint32(8, true);
         this.perChunk = view.getUint32(12, true);
         if (this.perChunk === 0)
             throw new MokujiError("payload offset chunks hold no blocks");
         this.count = Math.ceil(this.blockCount / this.perChunk);
+        // Its length checked at open, and each chunk's two offsets when it is
+        // looked up, as the other readers check them: a chunk index's order is
+        // the chunks' to answer for, not the open's (TOWARD-1.0.md).
         if (index.length !== 16 + 8 * (this.count + 1)) {
-            throw new MokujiError("payload offset chunk index does not match the number of chunks");
+            throw new MokujiError("the payload offset chunk index is not as long as its count makes it");
         }
         // The chunks fill their section, so a chunk the index places is in it.
         const at = (i) => Number(view.getBigUint64(16 + 8 * i, true));
@@ -323,18 +333,35 @@ class Cursor {
         this.bytes = bytes;
         this.pos = pos;
     }
+    // At most ten bytes, and nothing past 64 bits, as the other readers decode
+    // it (SPEC.md §5.3.1): a longer encoding is refused rather than read as the
+    // value it happens to carry. A value past 2^53 comes back rounded, as a
+    // number does; every such value is a count or an offset no file this reader
+    // can open reaches, so it fails the check made on it.
     varint() {
         let value = 0;
         let shift = 1;
-        for (;;) {
+        for (let i = 0; i < 10; i++) {
             const byte = this.bytes[this.pos++];
             if (byte === undefined)
                 throw new MokujiError("truncated varint");
+            // The tenth byte holds bit 63 and nothing above it.
+            if (i === 9 && (byte & 0x7f) > 1)
+                throw new MokujiError("varint overflows 64 bits");
             value += (byte & 0x7f) * shift;
             if ((byte & 0x80) === 0)
                 return value;
             shift *= 128;
         }
+        throw new MokujiError("varint is longer than ten bytes");
+    }
+    /** `n` bytes from here, refused if there are fewer. */
+    take(n, what) {
+        if (n > this.bytes.length - this.pos)
+            throw new MokujiError(`truncated ${what}`);
+        const out = this.bytes.subarray(this.pos, this.pos + n);
+        this.pos += n;
+        return out;
     }
     // A front-coded key, decoded against the previous one (SPEC.md §5.3.1).
     key(previous) {
@@ -342,34 +369,45 @@ class Cursor {
         const length = this.varint();
         if (shared > previous.length)
             throw new MokujiError("shared prefix too long");
+        // Checked before the length sizes anything, and so that a key cut short
+        // is refused rather than read with zeros where its bytes would be.
+        if (length > this.bytes.length - this.pos)
+            throw new MokujiError("truncated key");
         const out = new Uint8Array(shared + length);
         out.set(previous.subarray(0, shared));
         out.set(this.bytes.subarray(this.pos, this.pos + length), shared);
         this.pos += length;
         return out;
     }
-    // One bit-packed group: minimal width, least significant bit first.
+    // One bit-packed group, least significant bit first (SPEC.md §5.4.1). Its
+    // length and a width of at most 64 are checked, which decoding needs; a
+    // width wider than the values need and padding bits that are set are the
+    // writer's rules, which a verifier checks and every reader reads past.
     group(count) {
+        if (this.pos >= this.bytes.length)
+            throw new MokujiError("truncated bit-packed group");
         const width = this.bytes[this.pos++];
-        if (width > 53) {
-            // Values wider than a double can hold exactly would need BigInt. No
-            // Mokuji file in practice has them, and pretending otherwise would be
-            // worse than saying so.
-            throw new MokujiError(`bit width ${width} exceeds what this reader supports`);
-        }
+        if (width > 64)
+            throw new MokujiError(`bit width ${width} is over 64`);
+        const packed = this.take(Math.ceil((count * width) / 8), "bit-packed group");
         const out = new Array(count);
         for (let i = 0; i < count; i++) {
             let value = 0;
             let scale = 1;
             for (let bit = 0; bit < width; bit++) {
                 const at = i * width + bit;
-                if (this.bytes[this.pos + (at >> 3)] & (1 << (at & 7)))
+                if (packed[at >> 3] & (1 << (at & 7))) {
+                    // A number holds integers exactly only below 2^53, so a value with
+                    // a bit set past that is refused rather than read as another one.
+                    // A wide group of small values is read, as the other readers read it.
+                    if (bit >= 53)
+                        throw new MokujiError("a bit-packed value exceeds what this reader can hold exactly");
                     value += scale;
+                }
                 scale *= 2;
             }
             out[i] = value;
         }
-        this.pos += Math.ceil((count * width) / 8);
         return out;
     }
     values(count) {
@@ -397,18 +435,128 @@ function startsWith(key, prefix) {
     }
     return true;
 }
+/** The most a compressed unit may declare (SPEC.md §5.6). */
+const UNIT_MAX = 2 ** 30;
+/**
+ * A raw deflate stream, decompressed to exactly `length` bytes. Read chunk by
+ * chunk, so that decompressing stops once the output passes `length`, rather
+ * than after all of it is made; and held as it arrives, so that what is
+ * allocated is what the stream makes, not what a unit of a few bytes declares.
+ * Every failure is a MokujiError: a stream that is not deflate, or one with
+ * bytes after its end, is a malformed file (SPEC.md §5.6), however the
+ * runtime raises it.
+ */
+async function decompress(stream, length) {
+    const chunks = [];
+    let filled = 0;
+    try {
+        // A view of a plain ArrayBuffer: what DecompressionStream is given is never
+        // a SharedArrayBuffer, since every unit comes from a fetch or a slice of one.
+        const reader = new Blob([stream])
+            .stream()
+            .pipeThrough(new DecompressionStream("deflate-raw"))
+            .getReader();
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done)
+                break;
+            // Checked a chunk at a time, as the runtime hands them over: a runtime
+            // may make a chunk's worth past the declared length before this sees
+            // it, which bounds what a unit costs by its input, not by a byte.
+            if (value.length > length - filled) {
+                await reader.cancel().catch(() => { });
+                throw new MokujiError("unit does not match its declared length");
+            }
+            chunks.push(value);
+            filled += value.length;
+        }
+    }
+    catch (error) {
+        if (error instanceof MokujiError)
+            throw error;
+        throw new MokujiError(`a compressed unit does not decompress: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (filled !== length)
+        throw new MokujiError("unit does not match its declared length");
+    if (chunks.length === 1)
+        return chunks[0];
+    const out = new Uint8Array(length);
+    let at = 0;
+    for (const chunk of chunks) {
+        out.set(chunk, at);
+        at += chunk.length;
+    }
+    return out;
+}
+/**
+ * How this runtime's DecompressionStream treats the end of a deflate stream,
+ * asked once of the empty stream (`03 00`): `strict` if it refuses a byte
+ * after it, as current browsers and Node do; `cut` if it reads past one but
+ * refuses the stream cut short, so a unit can be checked by trying it without
+ * its last byte; `unusable` if it accepts both, when neither tells a unit
+ * with a byte after its stream from one without.
+ */
+let streamEnds;
+const fails = (p) => p.then(() => false, () => true);
+const runtimeStreamEnds = () => (streamEnds ??= (async () => {
+    // The cut-short probe first: a runtime that accepts a stream cut short
+    // is unusable however it treats a byte after one.
+    const refusesCut = await fails(decompress(Uint8Array.of(0x03), 0));
+    if (!refusesCut)
+        return "unusable";
+    return (await fails(decompress(Uint8Array.of(0x03, 0x00, 0x00), 0))) ? "strict" : "cut";
+})());
 async function inflate(unit) {
     const cursor = new Cursor(unit);
     const length = cursor.varint();
-    // A view of a plain ArrayBuffer: what DecompressionStream is given is never
-    // a SharedArrayBuffer, since every unit comes from a fetch or a slice of one.
-    const stream = new Blob([unit.subarray(cursor.pos)])
-        .stream()
-        .pipeThrough(new DecompressionStream("deflate-raw"));
-    const out = new Uint8Array(await new Response(stream).arrayBuffer());
-    if (out.length !== length)
-        throw new MokujiError("unit does not match its declared length");
+    // Refused before any of it is decompressed, so that a few bytes cannot ask
+    // for gigabytes (SPEC.md §5.6, §8).
+    if (length > UNIT_MAX)
+        throw new MokujiError("a compressed unit declares more than 2^30 bytes");
+    const stream = unit.subarray(cursor.pos);
+    const out = await decompress(stream, length);
+    // A deflate stream ends in its last byte, which always holds a bit of the
+    // final block, so a stream without its last byte cannot end. Where the
+    // runtime would read past bytes after the stream, one that still makes the
+    // whole output without its last byte had a byte after its end.
+    const ends = await runtimeStreamEnds();
+    if (ends === "unusable") {
+        throw new MokujiError("this runtime's DecompressionStream accepts a deflate stream cut short, so a compressed unit cannot be checked");
+    }
+    if (ends === "cut") {
+        const ended = await decompress(stream.subarray(0, stream.length - 1), length).then(() => true, () => false);
+        if (ended)
+            throw new MokujiError("a compressed unit has bytes after its deflate stream");
+    }
     return out;
+}
+/** The payload offsets' fields before the offsets themselves (SPEC.md §5.5.1). */
+const PAYLOAD_HEADER_LEN = 12;
+/**
+ * An offset section, checked once when the file is opened (SPEC.md §5.3.3,
+ * §5.5.1): exactly `blocks + 1` offsets after `base` bytes, strictly
+ * increasing, and the blocks they bound inside `section`. Two equal would be
+ * an empty block, and every reader refuses them alike, whether or not a query
+ * would reach it.
+ */
+function checkOffsets(table, base, blocks, section, what) {
+    if (table.length - base !== (blocks + 1) * 8) {
+        throw new MokujiError(`the ${what} offsets are not as long as their count makes them`);
+    }
+    const view = new DataView(table.buffer, table.byteOffset, table.length);
+    // Compared as the integers they are, which past 2^53 a number is not.
+    let previous = view.getBigUint64(base, true);
+    if (previous < BigInt(section.offset))
+        throw new MokujiError(`a ${what} block lies outside its section`);
+    for (let i = 1; i <= blocks; i++) {
+        const offset = view.getBigUint64(base + i * 8, true);
+        if (offset <= previous)
+            throw new MokujiError(`the ${what} offsets are not strictly increasing`);
+        previous = offset;
+    }
+    if (previous > BigInt(section.offset + section.length)) {
+        throw new MokujiError(`a ${what} block lies outside its section`);
+    }
 }
 /** Bytes as a string, one character per byte, to key a Map by. */
 const byteKey = (bytes) => String.fromCharCode(...bytes);
@@ -456,9 +604,18 @@ function decodeColumns(bytes, numDocs) {
     const headers = [];
     for (let i = 0; i < count; i++) {
         const length = cursor.varint();
-        const name = utf8.decode(bytes.subarray(cursor.pos, cursor.pos + length));
-        cursor.pos += length;
-        const raw = bytes[cursor.pos++];
+        // A name is UTF-8 (SPEC.md §5.8): one decoded lossily could be the name
+        // of another column as well, so it is refused.
+        let name;
+        try {
+            name = strictUtf8.decode(cursor.take(length, "attribute column name"));
+        }
+        catch (error) {
+            if (error instanceof MokujiError)
+                throw error;
+            throw new MokujiError("an attribute column's name is not UTF-8");
+        }
+        const raw = cursor.take(1, "attribute column header")[0];
         if (headers.some(([taken]) => taken === name)) {
             throw new MokujiError("two attribute columns share a name");
         }
@@ -689,10 +846,18 @@ export class MokujiIndex {
         const tableOffset = Number(view.getBigUint64(32, true));
         const tableLength = view.getUint32(40, true);
         const count = view.getUint32(12, true);
-        // Checked before the count sizes anything (SPEC.md §8).
-        if (tableLength !== count * SECTION_ENTRY_LEN) {
-            throw new MokujiError("the section table length disagrees with its count");
+        // Checked before the count sizes anything (SPEC.md §8). A table longer
+        // than its entries is read, and the bytes after them ignored (SPEC.md
+        // §5.2); they are still checked to lie in the file, as every length is.
+        if (tableLength < count * SECTION_ENTRY_LEN) {
+            throw new MokujiError("the section table is shorter than its entries");
         }
+        if (index.fileLength !== undefined && tableOffset + tableLength > index.fileLength) {
+            throw new MokujiError("the section table lies past the end of the file");
+        }
+        // The whole stated length is read, as the other readers read it, so that
+        // a table whose spare bytes run past the end of the file is refused even
+        // where the file's length is not known.
         const table = tableOffset + tableLength <= prefix.length
             ? prefix.subarray(tableOffset, tableOffset + tableLength)
             : await index.read(tableOffset, tableLength);
@@ -749,6 +914,22 @@ export class MokujiIndex {
         }
         for (const id of wanted)
             index.section(id);
+        // Required though not read here, so that a file without one is refused when
+        // it is opened, as every reader refuses it, and not at the first query that
+        // reaches for it (SPEC.md §5.2).
+        index.section(SECTION.TERM_BLOCKS);
+        const postings = index.section(SECTION.POSTINGS);
+        // Checked whether or not HAS_POSITIONS is set, as every reader checks it:
+        // a positions section in the table is held to being raw (SPEC.md §5.2).
+        const positions = index.flags & FLAG_HAS_POSITIONS ? index.section(SECTION.POSITIONS) : index.sections.get(SECTION.POSITIONS);
+        if (index.flags & FLAG_HAS_PAYLOAD)
+            index.section(SECTION.PAYLOAD);
+        // A run of either is addressed on its own, and read as it is stored
+        // (SPEC.md §5.6), so the table saying otherwise is a malformed file.
+        if (postings.codec !== CODEC_RAW)
+            throw new MokujiError("the postings section is not stored raw");
+        if (positions && positions.codec !== CODEC_RAW)
+            throw new MokujiError("the positions section is not stored raw");
         // The recommended layout puts everything resident at the head of the file,
         // so when the opening prefix does not reach far enough the remedy is one
         // wider read rather than one read per section.
@@ -837,9 +1018,14 @@ export class MokujiIndex {
             console.warn(`unknown tokenizer '${index.tokenizerId}'; queries used as typed`);
             index.normalize = (q) => q;
         }
-        index.docLengths = index.sections.has(SECTION.DOC_LENGTHS)
-            ? new Cursor(await resident(SECTION.DOC_LENGTHS)).values(index.numDocs)
-            : null;
+        index.docLengths = null;
+        if (index.sections.has(SECTION.DOC_LENGTHS)) {
+            const cursor = new Cursor(await resident(SECTION.DOC_LENGTHS));
+            index.docLengths = cursor.values(index.numDocs);
+            // The values fill the section exactly (SPEC.md §5.7).
+            if (cursor.pos !== cursor.bytes.length)
+                throw new MokujiError("trailing bytes in the document lengths section");
+        }
         index.columns = index.sections.has(SECTION.DOC_ATTRIBUTES)
             ? decodeColumns(await resident(SECTION.DOC_ATTRIBUTES), index.numDocs)
             : new Map();
@@ -857,7 +1043,11 @@ export class MokujiIndex {
         // Boundary keys, decoded once. They are what lets a prefix scan know
         // whether the next block can extend the range without fetching it.
         const cursor = new Cursor(index.termIndex, 4);
-        index.blockCount = new DataView(index.termIndex.buffer, index.termIndex.byteOffset).getUint32(0, true);
+        // Bounded by the section, so that a term index too short for its count is
+        // refused rather than read on into whatever follows it in the buffer.
+        if (index.termIndex.length < 4)
+            throw new MokujiError("the term index is too short");
+        index.blockCount = new DataView(index.termIndex.buffer, index.termIndex.byteOffset, 4).getUint32(0, true);
         index.boundaries = [];
         let previous = new Uint8Array(0);
         for (let i = 0; i < index.blockCount; i++) {
@@ -868,6 +1058,18 @@ export class MokujiIndex {
             }
             previous = key;
             index.boundaries.push(previous);
+        }
+        checkOffsets(index.termBlockOffsets, 0, index.blockCount, index.section(SECTION.TERM_BLOCKS), "term block");
+        if (index.payloadOffsets && !chunked) {
+            const header = index.payloadOffsets;
+            if (header.length < PAYLOAD_HEADER_LEN)
+                throw new MokujiError("the payload offsets section is too short");
+            const view = new DataView(header.buffer, header.byteOffset, header.length);
+            // Every document's block is found by dividing by it (SPEC.md §5.5.1).
+            if (view.getUint32(4, true) === 0)
+                throw new MokujiError("payload blocks hold no documents");
+            const blocks = view.getUint32(8, true);
+            checkOffsets(header, PAYLOAD_HEADER_LEN, blocks, index.section(SECTION.PAYLOAD), "payload");
         }
         if (options.residentDictionary) {
             // One read, of the section as stored: each block is still decompressed
@@ -914,10 +1116,19 @@ export class MokujiIndex {
         const start = Number(view.getBigUint64(base + i * 8, true));
         const end = Number(view.getBigUint64(base + i * 8 + 8, true));
         const section = this.section(id);
-        if (start > end || start < section.offset || end > section.offset + section.length) {
+        // Equal is an empty block, refused as the other readers refuse it.
+        if (start >= end || start < section.offset || end > section.offset + section.length) {
             throw new MokujiError(`block ${i} lies outside its section`);
         }
         return [start, end - start];
+    }
+    /** Refuses a run that does not lie within its own section, though it lie
+     * within the file (SPEC.md §8): bytes outside it are some other section's. */
+    checkRun(id, offset, length, what) {
+        const section = this.section(id);
+        if (offset < section.offset || offset + length > section.offset + section.length) {
+            throw new MokujiError(`a ${what} run lies outside its section`);
+        }
     }
     /** Blocks of one section by ordinal, a request for each run of neighbours.
      *
@@ -1082,7 +1293,9 @@ export class MokujiIndex {
     async positions(entry, postings) {
         if (!(this.flags & FLAG_HAS_POSITIONS) || !entry.positionsLength)
             return [];
-        const run = await this.read(entry.positionsOffset ?? 0, entry.positionsLength);
+        const offset = entry.positionsOffset ?? 0;
+        this.checkRun(SECTION.POSITIONS, offset, entry.positionsLength, "positions");
+        const run = await this.read(offset, entry.positionsLength);
         const cursor = new Cursor(run);
         const out = [];
         for (const freq of postings.freqs) {
@@ -1261,6 +1474,8 @@ export class MokujiIndex {
         let start = 0;
         let span = null;
         if (stored.length > 0) {
+            for (const entry of stored)
+                this.checkRun(SECTION.POSTINGS, entry.postingsOffset, entry.postingsLength, "postings");
             const first = stored[0];
             const last = stored[stored.length - 1];
             start = first.postingsOffset;
@@ -1283,6 +1498,9 @@ export class MokujiIndex {
                 docs.push(current);
             }
             const freqs = hasFreqs ? cursor.values(count).map((f) => f + 1) : docs.map(() => 1);
+            // As the other readers refuse it: a run that says more than it is read as.
+            if (cursor.pos !== cursor.bytes.length)
+                throw new MokujiError("trailing bytes in a postings run");
             return { docs, freqs };
         });
     }
