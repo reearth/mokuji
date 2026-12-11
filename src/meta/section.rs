@@ -691,7 +691,7 @@ mod tests {
         };
         let mut meta = sample();
         meta.attrs = Some(odd());
-        let Value::Map(mut entries) = cbor::decode(&meta.encode()).unwrap() else {
+        let Value::Map(mut entries) = cbor::decode(&meta.encode().unwrap()).unwrap() else {
             unreachable!()
         };
         entries.push((Value::Text("x-later".into()), odd()));
@@ -705,7 +705,7 @@ mod tests {
 
     #[test]
     fn reads_keys_it_uses_in_any_well_formed_form_and_writes_them_canonically() {
-        let canonical = sample().encode();
+        let canonical = sample().encode().unwrap();
         let Value::Map(entries) = cbor::decode(&canonical).unwrap() else {
             unreachable!()
         };
@@ -731,14 +731,14 @@ mod tests {
         assert_eq!(parsed.tokenizer, sample().tokenizer);
         assert!(cbor::decode_canonical(&out).is_err());
         // Written again, canonically, with the key written twice kept once.
-        assert_eq!(parsed.encode(), canonical);
+        assert_eq!(parsed.encode().unwrap(), canonical);
         let mut meta = sample();
         meta.attrs = Some(Value::Map(vec![
             (Value::Text("b".into()), Value::Uint(1)),
             (Value::Text("a".into()), Value::Uint(2)),
             (Value::Text("b".into()), Value::Uint(3)),
         ]));
-        let written = meta.encode();
+        let written = meta.encode().unwrap();
         assert!(cbor::decode_canonical(&written).is_ok());
         let attrs = Meta::parse(&written).unwrap().attrs.unwrap();
         assert_eq!(
@@ -749,7 +749,7 @@ mod tests {
 
     #[test]
     fn a_key_this_reader_uses_is_still_refused_in_the_wrong_type() {
-        let entries = match cbor::decode(&sample().encode()).unwrap() {
+        let entries = match cbor::decode(&sample().encode().unwrap()).unwrap() {
             Value::Map(entries) => entries,
             _ => unreachable!(),
         };
