@@ -516,6 +516,48 @@ fn an_application_parameter_is_recorded_in_the_metadata() {
 }
 
 #[test]
+fn verify_refuses_metadata_a_reader_reads_but_that_is_not_canonical() {
+    let dir = tempfile::tempdir().unwrap();
+    let corpus = dir.path().join("corpus.tsv");
+    let index = dir.path().join("index.mokuji");
+    std::fs::write(&corpus, CORPUS).unwrap();
+    mokuji(&[
+        "build",
+        corpus.to_str().unwrap(),
+        index.to_str().unwrap(),
+        "--meta",
+        "a=x",
+        "--meta",
+        "b=y",
+    ]);
+    assert!(mokuji(&["verify", index.to_str().unwrap()])
+        .status
+        .success());
+
+    // attrs {"a": "x", "b": "y"} rewritten as {"b": "y", "a": "x"}, the same
+    // length: still well-formed, so the file opens and answers, but not in
+    // canonical order.
+    let mut bytes = std::fs::read(&index).unwrap();
+    let canonical = b"\x61a\x61x\x61b\x61y";
+    let at = bytes
+        .windows(canonical.len())
+        .position(|w| w == canonical)
+        .unwrap();
+    bytes[at..at + canonical.len()].copy_from_slice(b"\x61b\x61y\x61a\x61x");
+    std::fs::write(&index, &bytes).unwrap();
+    assert!(mokuji(&["search", index.to_str().unwrap(), "tokyo"])
+        .status
+        .success());
+    let output = mokuji(&["verify", index.to_str().unwrap()]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("canonical"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn build_rejects_a_meta_entry_that_is_not_a_pair() {
     let dir = tempfile::tempdir().unwrap();
     let corpus = dir.path().join("corpus.tsv");

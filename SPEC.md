@@ -1123,6 +1123,17 @@ Canonical CBOR (RFC 8949 §4.2). A reader MUST tolerate unknown keys.
 `generator.params` and `tokenizer.params` together with the source content
 hashes MUST be sufficient to reproduce the file byte-for-byte (§3.4).
 
+The keys above hold unsigned integers, text, arrays and maps, and the writers
+in this repository write nothing else; a value of another type in `attrs` or
+under an unknown key is still canonical when written as RFC 8949 §4.2 says. A
+reader MUST read any well-formed CBOR item (RFC 8949 §3) nested at most 64
+levels deep — each array, map and tag a level — under a key it does not use,
+an unknown key or a value in `attrs`, whatever its type: a float, a boolean
+or a null there does not stop a file opening. A reader MUST NOT reject
+metadata for not being canonical: a file whose metadata could have been
+written differently reads the same, and checking the encoding is a
+verifier's work.
+
 A source entry names an artifact the index was derived from. That is usually a
 source of truth — a register, a corpus — but an index is often produced from
 one by a program, and a chain that names the register and the result while
@@ -1730,6 +1741,10 @@ made here:
 - Attribute column names are UTF-8. They had been bytes, with every reader's
   interface taking a string, and readers either refused the bytes or decoded
   them lossily.
+- Metadata is read in any well-formed CBOR, whatever the types under keys a
+  reader does not use and whether or not it is canonical (§6). One reader
+  refused a float, a boolean or a null anywhere in it, and any encoding that
+  was not canonical; three read them.
 
 Each is a case in the conformance suite, so that they stay alike.
 

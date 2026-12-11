@@ -36,8 +36,8 @@ export function goesRound(xNum, xDenom) {
     return Math.abs(xNum / xDenom - 360) <= 360e-9;
 }
 /** A parameter as a number: text, as tiles.py writes them, since the
- * metadata's CBOR holds no negative integer a writer could rely on; or a
- * CBOR number, if a writer used one. Undefined when it is neither. */
+ * library writers put no negative integer in metadata; or a CBOR number, if
+ * a writer used one. Undefined when it is neither. */
 function numberOf(value) {
     if (typeof value === "number")
         return Number.isFinite(value) ? value : undefined;

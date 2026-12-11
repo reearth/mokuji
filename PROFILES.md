@@ -408,7 +408,7 @@ the grid. Read and written by an engine in TypeScript, `mokuji/grid`.
 What a reader needs, in the demo's files:
 
 - **The parameters.** Each is decimal text, as the demo writes them, since
-  the metadata's CBOR holds no negative integer; or a CBOR number, which
+  the library writers put no negative integer in metadata; or a CBOR number, which
   `mokuji/grid` reads too. `encoding` is `planar-zigzag-varint` and
   `overlap` is 1; a reader refuses any other.
 - **The grid.** Point (column i, row j) is at x-min + i / x-denom, y-min +

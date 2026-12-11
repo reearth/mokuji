@@ -351,6 +351,13 @@ test("exposes the generation, the attrs and the tokenizer's parameters", async (
   assert.deepEqual(built.tokenizerParams, { fold: "nfkc" });
 });
 
+test("reads a float, a boolean and a null in attrs, and any value under a key it does not use", async () => {
+  // cases.toml, `tiny-lenient`: the same attrs in every reader.
+  const lenient = await fixture("tiny-lenient");
+  assert.deepEqual(lenient.attrs, { note: null, ratio: 0.5, public: true });
+  assert.equal(lenient.tokenizerId, "space-split");
+});
+
 test("decodeCbor reads one item and refuses what follows it", () => {
   const bytes = encodeCbor({ a: [1, "two"], b: "c" });
   assert.deepEqual(decodeCbor(bytes), { a: [1, "two"], b: "c" });

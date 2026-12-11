@@ -16,7 +16,7 @@ exists to provide, and a bound that is not tested is a bound that drifts.
 | `dict-deflate` | `dict` again, compressed |
 | `tiny-extra` | `tiny` again, with two sections this version does not define — one in the specification's range, one in the application's |
 | `tiny-chunked` | `tiny` again, with a document a payload block and its payload offsets in chunks of three blocks (`SPEC.md` §5.5.1a), read as a question needs them |
-| `tiny-lenient` | `tiny-extra` again, with every reserved field set, codecs no version defines on the sections a reader ignores, bytes after the section table's entries, and positions packed wider than they need: what a reader ignores, or reads whatever its value |
+| `tiny-lenient` | `tiny-extra` again, with every reserved field set, codecs no version defines on the sections a reader ignores, bytes after the section table's entries, positions packed wider than they need, and metadata with a float, a boolean and a null in `attrs` and every other CBOR type, not canonically, under a key no version defines: what a reader ignores, or reads whatever its value |
 | `tiny-v0` | `tiny` again, with the magic `MOKUJIv0` that files carried before it lost its version, which a 0.x reader still reads |
 | `names-delta` | A segment added to `names` later, for the collection below |
 | `names` | A gazetteer for completion: each name one term under `name-list`, and a completions section with an entry for every prefix at least two terms begin with — including the byte prefixes that stop inside a character |

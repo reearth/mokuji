@@ -224,7 +224,9 @@ impl Meta {
         if let Some(attribution) = &self.attribution {
             entries.push(("attribution", Value::Text(attribution.clone())));
         }
-        cbor::encode(&cbor::map(entries))
+        // Canonical throughout: params and attrs may have been read from a
+        // file whose metadata was not (`mokuji compact` carries them over).
+        cbor::encode(&cbor::canonical(&cbor::map(entries)))
     }
 
     /// Parses the section.
@@ -649,6 +651,100 @@ mod tests {
         assert!(Meta::parse(&valid).is_ok());
         keyed.push(("license".into(), Value::Uint(1)));
         assert!(Meta::parse(&cbor::encode(&cbor::map(keyed))).is_err());
+    }
+
+    #[test]
+    fn reads_any_value_under_keys_it_does_not_use() {
+        // A float, a boolean and a null in attrs and under a key no version
+        // defines, as the other readers read them (SPEC.md §6).
+        let odd = || {
+            cbor::map([
+                ("ratio", Value::Float(0.5)),
+                ("public", Value::Bool(true)),
+                ("note", Value::Null),
+            ])
+        };
+        let mut meta = sample();
+        meta.attrs = Some(odd());
+        let Value::Map(mut entries) = cbor::decode(&meta.encode()).unwrap() else {
+            unreachable!()
+        };
+        entries.push((Value::Text("x-later".into()), odd()));
+        let parsed = Meta::parse(&cbor::encode(&Value::Map(entries))).unwrap();
+        assert_eq!(parsed, meta);
+        assert_eq!(
+            parsed.attrs.as_ref().and_then(|a| a.get("ratio")),
+            Some(&Value::Float(0.5))
+        );
+    }
+
+    #[test]
+    fn reads_keys_it_uses_in_any_well_formed_form_and_writes_them_canonically() {
+        let canonical = sample().encode();
+        let Value::Map(entries) = cbor::decode(&canonical).unwrap() else {
+            unreachable!()
+        };
+        // Top-level keys in reverse order, `generation` in a head wider than
+        // it needs, the tokenizer under a tag, and `generation` once more
+        // before its last value.
+        let mut out = vec![0xa0 | (entries.len() as u8 + 1)];
+        out.extend(cbor::encode(&Value::Text("generation".into())));
+        out.push(0x07);
+        for (key, value) in entries.iter().rev() {
+            out.extend(cbor::encode(key));
+            match key.as_text() {
+                Some("generation") => out.extend([0x18, 0x01]),
+                Some("tokenizer") => {
+                    out.push(0xc1);
+                    out.extend(cbor::encode(value));
+                }
+                _ => out.extend(cbor::encode(value)),
+            }
+        }
+        let parsed = Meta::parse(&out).unwrap();
+        assert_eq!(parsed.generation, 1);
+        assert_eq!(parsed.tokenizer, sample().tokenizer);
+        assert!(cbor::decode_canonical(&out).is_err());
+        // Written again, canonically, with the key written twice kept once.
+        assert_eq!(parsed.encode(), canonical);
+        let mut meta = sample();
+        meta.attrs = Some(Value::Map(vec![
+            (Value::Text("b".into()), Value::Uint(1)),
+            (Value::Text("a".into()), Value::Uint(2)),
+            (Value::Text("b".into()), Value::Uint(3)),
+        ]));
+        let written = meta.encode();
+        assert!(cbor::decode_canonical(&written).is_ok());
+        let attrs = Meta::parse(&written).unwrap().attrs.unwrap();
+        assert_eq!(
+            attrs,
+            cbor::map([("a", Value::Uint(2)), ("b", Value::Uint(3))])
+        );
+    }
+
+    #[test]
+    fn a_key_this_reader_uses_is_still_refused_in_the_wrong_type() {
+        let entries = match cbor::decode(&sample().encode()).unwrap() {
+            Value::Map(entries) => entries,
+            _ => unreachable!(),
+        };
+        let keyed: Vec<(String, Value)> = entries
+            .into_iter()
+            .map(|(k, v)| (k.as_text().unwrap().to_string(), v))
+            .collect();
+        let with = |name: &str, replacement: Value| {
+            let mut keyed = keyed.clone();
+            for (key, value) in keyed.iter_mut() {
+                if key == name {
+                    *value = replacement.clone();
+                }
+            }
+            cbor::encode(&cbor::map(keyed))
+        };
+        let id = cbor::map([("id", Value::Float(1.0)), ("params", cbor::map::<&str>([]))]);
+        assert!(Meta::parse(&with("tokenizer", id)).is_err());
+        assert!(Meta::parse(&with("generation", Value::Bool(true))).is_err());
+        assert!(Meta::parse(&with("generation", Value::Uint(1))).is_ok());
     }
 
     #[test]

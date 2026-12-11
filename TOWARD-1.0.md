@@ -80,12 +80,14 @@ What the conditions above do not cover but 1.0 would fix in place.
   Either way, normalization for another country or field is not added to
   the core: it takes a private identifier (`x-`) or a library's engine.
 
-- **How strict a reader is with metadata.** The Rust reader requires
-  canonical CBOR of only the types §6 uses, and the keys a writer MUST write.
-  The other three read any CBOR item and default a missing key. Each refuses
-  a file the others read, as the readers' other refusals did before they were
-  settled (Appendix A of `SPEC.md`). One rule is chosen before 1.0, with a
-  case for each side of it.
+- **How strict a reader is with metadata.** The encoding is settled: all four
+  readers read any well-formed CBOR item, canonical or not (`tiny-lenient` in
+  `conformance/`), and only `mokuji verify` checks canonical form. The keys
+  are not: the Rust reader requires the keys a writer MUST write, in their
+  types, and the other three default a missing key or one of another type.
+  Each refuses a file the others read, as the readers' other refusals did
+  before they were settled (Appendix A of `SPEC.md`). One rule is chosen
+  before 1.0, with a case for each side of it.
 - **When a reader refuses.** The conformance suite accepts a refusal at open
   or at the question that meets the fault, and readers differ in which they
   do: an unknown codec on a block section, an unknown payload codec, a term

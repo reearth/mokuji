@@ -79,8 +79,8 @@ export function goesRound(xNum: number, xDenom: number): boolean {
 }
 
 /** A parameter as a number: text, as tiles.py writes them, since the
- * metadata's CBOR holds no negative integer a writer could rely on; or a
- * CBOR number, if a writer used one. Undefined when it is neither. */
+ * library writers put no negative integer in metadata; or a CBOR number, if
+ * a writer used one. Undefined when it is neither. */
 function numberOf(value: unknown): number | undefined {
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
   if (typeof value === "string" && DECIMAL.test(value)) {

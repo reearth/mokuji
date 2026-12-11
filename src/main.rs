@@ -175,16 +175,16 @@ fn main() -> ExitCode {
     }
 }
 
-/// A profile parameter as the metadata holds it. CBOR here carries unsigned
-/// integers, text, arrays and maps (`SPEC.md` §6), so JSON's other values
-/// have nowhere to go and are refused rather than guessed at.
+/// A profile parameter as the metadata holds it. A writer here writes
+/// unsigned integers, text, arrays and maps (`SPEC.md` §6), so JSON's other
+/// values are refused rather than guessed at.
 fn cbor_of(key: &str, value: &serde_json::Value) -> Result<mokuji::meta::Value, Error> {
     use mokuji::meta::Value;
     Ok(match value {
         serde_json::Value::String(text) => Value::Text(text.clone()),
         serde_json::Value::Number(n) => Value::Uint(n.as_u64().ok_or_else(|| {
             Error::Usage(format!(
-                "--profile-param {key}: {n} is not an unsigned integer, the one number metadata holds"
+                "--profile-param {key}: {n} is not an unsigned integer, the one number metadata is written with"
             ))
         })?),
         serde_json::Value::Array(items) => Value::Array(
@@ -201,7 +201,7 @@ fn cbor_of(key: &str, value: &serde_json::Value) -> Result<mokuji::meta::Value, 
         ),
         serde_json::Value::Bool(_) | serde_json::Value::Null => {
             return Err(Error::Usage(format!(
-                "--profile-param {key}: metadata holds no booleans or nulls"
+                "--profile-param {key}: metadata is written with no booleans or nulls"
             )))
         }
     })
@@ -381,7 +381,7 @@ fn build_command(input: &str, output: &str, flags: &[&str]) -> Result<(), Error>
                 let value: serde_json::Value = serde_json::from_str(value)
                     .map_err(|e| Error::Usage(format!("--profile-param {key}: not JSON ({e})")))?;
                 // Said twice, a key would be written twice, and a map with a
-                // key twice is not canonical CBOR: no reader would open it.
+                // key twice is not canonical CBOR, which `mokuji verify` refuses.
                 if profile_params.iter().any(|(k, _)| k == key) {
                     return Err(Error::Usage(format!(
                         "--profile-param {key} is given twice"

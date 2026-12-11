@@ -174,6 +174,9 @@ fn every_case_returns_the_expected_result_within_the_expected_reads() {
     for case in &suite.case {
         let reader = CountingReader::new(SliceReader::new(load(&case.fixture)));
         let index = block_on(Index::open_with(&reader, UNCOALESCED)).expect(&case.name);
+        // The metadata as `MokujiIndex::open` reads it, as the other readers
+        // read it when they open a file.
+        mokuji::meta::Meta::parse(index.meta()).expect(&case.name);
         // Opening is accounted for separately: SPEC.md §4 charges the resident
         // set to a cold start, not to a query.
         reader.reset();
@@ -618,6 +621,29 @@ fn a_fixture_states_its_license_and_credit() {
         meta.attribution.as_deref(),
         Some("Mokuji conformance fixtures")
     );
+}
+
+#[test]
+fn metadata_holding_any_cbor_value_opens_and_its_attrs_read() {
+    use mokuji::meta::Value;
+    // A float, a boolean and a null in attrs, and every other type, not
+    // canonically, under a key no version defines (cases.toml, `tiny-lenient`).
+    let index = block_on(mokuji::MokujiIndex::open(SliceReader::new(load(
+        "tiny-lenient",
+    ))))
+    .unwrap();
+    let attrs = index.meta().attrs.as_ref().unwrap();
+    assert_eq!(attrs.get("ratio"), Some(&Value::Float(0.5)));
+    assert_eq!(attrs.get("public"), Some(&Value::Bool(true)));
+    assert_eq!(attrs.get("note"), Some(&Value::Null));
+    // Read, and not canonical, which is `mokuji verify`'s to refuse.
+    assert!(mokuji::meta::decode_canonical(index.index().meta()).is_err());
+    assert!(mokuji::meta::decode_canonical(load_meta("tiny").as_slice()).is_ok());
+}
+
+fn load_meta(fixture: &str) -> Vec<u8> {
+    let index = block_on(Index::open(SliceReader::new(load(fixture)))).unwrap();
+    index.meta().to_vec()
 }
 
 #[test]

@@ -22,6 +22,9 @@ pub fn run(path: &Path, source: Option<&Path>) -> Result<(), Error> {
     // After the open, so that a file that is not one is reported as that.
     block_on(check_reserved(&index))?;
     let meta = Meta::parse(index.meta())?;
+    // A reader reads metadata in any well-formed form; a published file's
+    // is canonical, or no rebuild can be compared with it (SPEC.md §3.4).
+    crate::meta::decode_canonical(index.meta())?;
 
     print_meta(&meta);
 
@@ -70,12 +73,24 @@ pub fn run(path: &Path, source: Option<&Path>) -> Result<(), Error> {
     Ok(())
 }
 
-/// A CBOR value as JSON would write it, for a person to read.
+/// A CBOR value as JSON would write it where JSON can, and in CBOR's
+/// diagnostic notation where it cannot, for a person to read.
 fn display(value: &crate::meta::Value) -> String {
     use crate::meta::Value;
     match value {
         Value::Uint(n) => n.to_string(),
+        Value::Negative(n) => format!("-{}", u128::from(*n) + 1),
+        Value::Bytes(b) => format!(
+            "h'{}'",
+            b.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        ),
         Value::Text(t) => serde_json::to_string(t).expect("a string serializes"),
+        Value::Bool(b) => b.to_string(),
+        Value::Null => "null".to_string(),
+        Value::Float(f) if f.is_infinite() => {
+            if *f > 0.0 { "Infinity" } else { "-Infinity" }.to_string()
+        }
+        Value::Float(f) => format!("{f:?}"),
         Value::Array(items) => format!(
             "[{}]",
             items.iter().map(display).collect::<Vec<_>>().join(",")
@@ -121,11 +136,11 @@ pub fn print_meta(meta: &Meta) {
         for (key, value) in entries {
             let key = match key {
                 crate::meta::Value::Text(text) => text.clone(),
-                other => format!("{other:?}"),
+                other => display(other),
             };
             match value {
                 crate::meta::Value::Text(text) => println!("attr            {key} = {text}"),
-                other => println!("attr            {key} = {other:?}"),
+                other => println!("attr            {key} = {}", display(other)),
             }
         }
     }

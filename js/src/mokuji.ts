@@ -345,7 +345,7 @@ const encoder = new TextEncoder();
 // reader must tolerate keys it does not know, whatever they hold: integers of
 // both signs, byte and text strings, arrays, maps, tagged values (as the value
 // they tag), false, true, null, the other simple values (as null), and
-// floats. Unlike the Rust reader this does not check that the encoding is
+// floats. Like the other readers this does not check that the encoding is
 // canonical; a page wants to know where a file came from, and checking that
 // it was written correctly is `mokuji verify`'s job.
 //
