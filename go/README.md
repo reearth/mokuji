@@ -240,21 +240,41 @@ Opening asks first for a 256th of the file, between 16 KiB and 256 KiB, where
 its length is known, and for 256 KiB where it is not, as for a URL before it
 answers. `ExpectedLength` says how long the caller expects the file to be, as
 a manifest does, and sizes that first read to it; nothing else trusts it.
-`OpenCollection` passes each segment's for a URL, which says its length in its
-first answer, so the manifest's length is checked all the same. A server that
-answers without the total (`bytes 0-99/*`) leaves only a short read to say it:
-a segment up to 16 KiB is asked for whole and a byte more, so a longer file is
-still caught, and a larger one is taken on trust.
+`OpenCollection` passes each segment's, and refuses a segment whose source
+does not say its length, since the manifest's length cannot then be checked.
+
+A URL says the file's length in its first answer, as the total of its
+`Content-Range`, or by answering a range that reaches past the end of a small
+file with the whole file, status 200. An answer shorter than the range asked
+for is the end of the file only when the server has said the file ends
+there; a server that answers without the total (`bytes 0-99/*`) and short is
+refused, as a source that stopped early would be, since a file cut short
+would otherwise open as whole. A range answered from anywhere but the offset
+asked for is refused too. A URL is taken to name a file that does not change
+(SPEC.md §3.3): a new index is published as a new file, and nothing checks
+that two answers came from the same one.
 
 ### Reading from something else
 
 `Open` takes any `Source`: an object store client, a cache in front of one.
 `ReaderAtSource` adapts an `io.ReaderAt`, and `BytesSource` a file in memory.
 A source that implements `Sizer` lets the reader check offsets against the
-file's length.
+file's length, and opens a file shorter than the opening read. `Size` is asked
+again after the first read, so a source that learns the length from its first
+answer may say it then. A source that cannot say it cannot say where the file
+ends: a short read when it is opened is refused rather than taken to be the
+whole file, so it reads only files longer than the opening read, and no
+collection takes it as a segment. `ReaderAtSource` over an `io.ReaderAt`
+without a `Size` reads a range a megabyte at a time, so that a length a file
+states sizes no buffer before its bytes arrive.
 
 ```go
-type bucket struct{ client *s3.Client }
+type bucket struct {
+	client *s3.Client
+	size   int64 // from HeadObject
+}
+
+func (b bucket) Size() int64 { return b.size }
 
 func (b bucket) ReadRange(ctx context.Context, offset, length int64) ([]byte, error) {
 	out, err := b.client.GetObject(ctx, &s3.GetObjectInput{
@@ -268,7 +288,7 @@ func (b bucket) ReadRange(ctx context.Context, offset, length int64) ([]byte, er
 	return io.ReadAll(out.Body)
 }
 
-index, err := mokuji.Open(ctx, bucket{client})
+index, err := mokuji.Open(ctx, bucket{client, size})
 ```
 
 For another HTTP client, `Open` an `&mokuji.HTTPSource{URL: url, Client: client}`.

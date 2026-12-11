@@ -179,12 +179,14 @@ class Metadata(unittest.TestCase):
 
         companion = MokujiIndex.open(fixture_source("names-companion"))
         names = fixture_bytes("names")
-        # A file shorter than the opening read says its length by being so,
-        # so one byte more is still told apart.
-        self.assertTrue(companion.bound_to(MokujiIndex.open(Unsized(names))))
-        self.assertFalse(companion.bound_to(MokujiIndex.open(Unsized(names + b"\0"))))
-        # Past the opening read it cannot, and the digest alone is compared:
-        # bytes after the last section leave it as it is.
+        # A source that cannot say its length cannot say where a file shorter
+        # than the opening read ends, and such a file is refused rather than
+        # taken to end where the read did (SPEC.md §8).
+        with self.assertRaisesRegex(MokujiError, "cannot say how long the file is"):
+            MokujiIndex.open(Unsized(names))
+        # A longer file it reads, and the digest alone is compared, as SPEC.md
+        # §6.1 allows where the length is not known: bytes after the last
+        # section leave it as it is.
         padded = MokujiIndex.open(Unsized(names + bytes(300 * 1024)))
         self.assertIsNone(padded.file_length)
         self.assertTrue(companion.bound_to(padded))
@@ -196,6 +198,8 @@ class Metadata(unittest.TestCase):
             {"content_hash": "sha2-256:00", "digest": names.digest},
             {"content_hash": "sha2-256:00", "digest": "not a hash", "length": 1},
             {"content_hash": "sha2-256:00", "digest": 7, "length": 1},
+            # Every entry is a map (SPEC.md §6), and one that is not is malformed.
+            "names.mokuji",
         ):
             with self.subTest(entry):
                 builder = Builder()
@@ -249,23 +253,57 @@ class Reads(unittest.TestCase):
         self.assertEqual(source.reads, 2)
 
     def test_a_length_the_caller_expects_sizes_the_opening_read_of_a_source_that_cannot_say_it(self):
-        # A file of 25 KB, from a source that does not say its length, as a
-        # URL cannot before it answers: read whole at first, or 16 KiB of it
-        # when the caller says how long to expect it to be, as a manifest does.
-        data = one_document_a_block(1_500)
+        # A file of 290 KB, from a source that does not say its length, as a
+        # URL cannot before it answers: 256 KiB of it at first, or 16 KiB of
+        # it, a 256th of the file being less, when the caller says how long to
+        # expect it to be, as a manifest does.
+        data = one_document_a_block(20_000)
+        asked = []
+
+        class Unsized:
+            def read(self, offset, length):
+                asked.append(length)
+                return data[offset : offset + length]
+
+        MokujiIndex.open(Unsized(), expected_length=len(data))
+        self.assertEqual(asked[0], 16 * 1024)
+        # One shorter than a header is no length a file could have, and is
+        # ignored.
+        asked.clear()
+        MokujiIndex.open(Unsized(), expected_length=10)
+        self.assertEqual(asked[0], 256 * 1024)
+
+    def test_a_short_opening_read_is_the_whole_file_only_where_the_source_says_the_file_ends_there(self):
+        # SPEC.md §8: partial data would be indistinguishable from a file cut
+        # short, which the Rust reader refuses to open; so does every other.
+        data = one_document_a_block(50)
 
         class Unsized:
             def read(self, offset, length):
                 return data[offset : offset + length]
 
-        unsized = MokujiIndex.open(Unsized())
-        expected = MokujiIndex.open(Unsized(), expected_length=len(data))
-        self.assertEqual((unsized.stats.requests, unsized.stats.bytes), (1, len(data)))
-        self.assertEqual((expected.stats.requests, expected.stats.bytes), (1, 16 * 1024))
-        # One shorter than a header is no length a file could have, and is
-        # ignored.
-        tiny = MokujiIndex.open(Unsized(), expected_length=10)
-        self.assertEqual((tiny.stats.requests, tiny.stats.bytes), (1, len(data)))
+        with self.assertRaisesRegex(MokujiError, "cannot say how long the file is"):
+            MokujiIndex.open(Unsized())
+
+        # A source that learns the length from its first answer may say it then.
+        class Learns:
+            size = None
+
+            def read(self, offset, length):
+                self.size = len(data)
+                return data[offset : offset + length]
+
+        self.assertEqual(MokujiIndex.open(Learns()).file_length, len(data))
+
+        # One that says another length than it reads is refused.
+        class Cut:
+            size = len(data)
+
+            def read(self, offset, length):
+                return data[offset : min(offset + length, len(data) - 1)]
+
+        with self.assertRaisesRegex(MokujiError, "of a file of"):
+            MokujiIndex.open(Cut())
 
     def test_a_collection_sizes_a_url_segments_opening_read_to_the_length_its_manifest_says(self):
         data = one_document_a_block(1_500)
@@ -279,31 +317,35 @@ class Reads(unittest.TestCase):
             with self.assertRaisesRegex(MokujiError, "not the"):
                 MokujiCollection.open(_one_segment(data, len(data) - 1), lambda path: url)
 
-    def test_a_collection_checks_a_url_that_does_not_say_its_length_against_its_manifest(self):
-        # A file the opening read would take whole is asked for one byte more,
-        # so that one longer than the manifest says shows it.
+    def test_a_collection_refuses_a_url_that_does_not_say_its_length(self):
+        # MANIFEST.md §2: a segment of another length is refused, so one whose
+        # length nothing says is refused too, rather than taken on trust.
         data = one_document_a_block(50)
         self.assertLess(len(data), 16 * 1024)
         with _serve(data, honour_range=True, say_length=False) as url:
-            collection = MokujiCollection.open(_one_segment(data, len(data)), lambda path: url)
-            self.assertEqual(collection.segments[0].file_length, len(data))
-            with self.assertRaisesRegex(MokujiError, f"more than the {len(data) - 1} bytes"):
-                MokujiCollection.open(_one_segment(data, len(data) - 1), lambda path: url)
+            with self.assertRaisesRegex(MokujiError, "its source does not say its length"):
+                MokujiCollection.open(_one_segment(data, len(data)), lambda path: url)
+            # Asked for more than there is, it answers short, and nothing says
+            # the file ends there.
+            with self.assertRaisesRegex(MokujiError, "cannot say how long the file is"):
+                MokujiIndex.open(url)
 
-    def test_a_collection_checks_a_source_that_cannot_say_its_length_against_its_manifest(self):
-        # Read whole, as without a manifest, so that a file longer than the
-        # manifest says reads short of what was asked and says its length.
+    def test_a_collection_checks_a_source_against_its_manifest_only_where_the_source_says_its_length(self):
         data = one_document_a_block(1_500)
+        collection = MokujiCollection.open(_one_segment(data, len(data)), lambda path: BytesSource(data))
+        stats = collection.segments[0].stats
+        self.assertEqual((stats.requests, stats.bytes), (1, 16 * 1024))
+        with self.assertRaisesRegex(MokujiError, "not the"):
+            MokujiCollection.open(_one_segment(data, len(data) - 1), lambda path: BytesSource(data))
+        # One that cannot say it is refused, whatever it reads.
+        large = one_document_a_block(20_000)
 
         class Unsized:
             def read(self, offset, length):
-                return data[offset : offset + length]
+                return large[offset : offset + length]
 
-        collection = MokujiCollection.open(_one_segment(data, len(data)), lambda path: Unsized())
-        stats = collection.segments[0].stats
-        self.assertEqual((stats.requests, stats.bytes), (1, len(data)))
-        with self.assertRaisesRegex(MokujiError, "not the"):
-            MokujiCollection.open(_one_segment(data, len(data) - 1), lambda path: Unsized())
+        with self.assertRaisesRegex(MokujiError, "its source does not say its length"):
+            MokujiCollection.open(_one_segment(large, len(large)), lambda path: Unsized())
 
     def test_the_opening_read_is_a_256th_of_a_file_whose_length_is_known(self):
         # A file of 8 MiB, the end of it zeros past its sections: the first
@@ -754,9 +796,31 @@ class Sources(unittest.TestCase):
             self.assertEqual(index.stats.requests, 1)
 
     def test_a_server_that_ignores_range_is_an_error(self):
-        with _serve(fixture_bytes("names"), honour_range=False) as url:
+        # More than was asked for is a server that ignored the range.
+        with _serve(one_document_a_block(20_000), honour_range=False) as url:
             with self.assertRaisesRegex(MokujiError, "Range"):
                 MokujiIndex.open(url)
+
+    def test_a_server_that_answers_a_small_file_whole_says_its_length_by_it(self):
+        # SPEC.md §8 refuses a short read taken on its own word; a whole body,
+        # status 200, is the server's word for where the file ends, so a small
+        # file still opens.
+        data = fixture_bytes("names")
+        with _serve(data, honour_range=True, whole=True) as url:
+            index = MokujiIndex.open(url)
+            self.assertEqual(index.file_length, len(data))
+            self.assertEqual(index.complete("bl", 2).payloads, ["Black Sea", "Black Forest"])
+            with self.assertRaisesRegex(MokujiError, "not the"):
+                MokujiCollection.open(_one_segment(data, len(data) - 1), lambda path: url)
+
+    def test_a_range_answered_from_another_offset_is_refused(self):
+        # However many bytes it holds: the opening read starts where it was
+        # asked to, and the first read past it does not.
+        data = one_document_a_block(20_000)
+        with _serve(data, honour_range=True, shift=True) as url:
+            index = MokujiIndex.open(url)
+            with self.assertRaisesRegex(MokujiError, "answered bytes"):
+                index.search("all")
 
     def test_a_collection_opened_by_path_checks_lengths(self):
         with MokujiCollection.open(FIXTURES / "collection.json") as collection:
@@ -781,20 +845,28 @@ def _one_segment(data, length):
 class _serve:
     """A local HTTP server for one file, honouring Range or not."""
 
-    def __init__(self, data, honour_range, say_length=True):
+    def __init__(self, data, honour_range, say_length=True, shift=False, whole=False):
         self.data = data
+        # Answers a range that covers the whole file with all of it, status
+        # 200, as some servers do.
+        self.whole = whole
         self.honour_range = honour_range
         self.say_length = say_length
+        # Answers every range but the first a byte further on than asked.
+        self.shift = shift
 
     def __enter__(self):
         data, honour, total = self.data, self.honour_range, len(self.data) if self.say_length else "*"
+        shift, whole = self.shift, self.whole
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 spec = self.headers.get("Range", "")
-                if honour and spec.startswith("bytes="):
+                covers = spec.startswith("bytes=0-") and int(spec.partition("-")[2]) >= len(data) - 1
+                if honour and spec.startswith("bytes=") and not (whole and covers):
                     first, _, last = spec[len("bytes=") :].partition("-")
-                    start, end = int(first), min(int(last), len(data) - 1)
+                    moved = 1 if shift and int(first) > 0 else 0
+                    start, end = int(first) + moved, min(int(last) + moved, len(data) - 1)
                     body = data[start : end + 1]
                     self.send_response(206)
                     self.send_header("Content-Range", f"bytes {start}-{end}/{total}")

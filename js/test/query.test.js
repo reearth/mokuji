@@ -22,7 +22,7 @@ import {
 } from "../dist/index.js";
 
 const FIXTURES = fileURLToPath(new URL("../../conformance/fixtures/", import.meta.url));
-const bytesSource = (bytes) => ({ read: (offset, length) => bytes.subarray(offset, offset + length) });
+const bytesSource = (bytes) => ({ size: bytes.length, read: (offset, length) => bytes.subarray(offset, offset + length) });
 const open = (bytes) => MokujiIndex.open(bytesSource(bytes));
 const fixture = async (name) => open(new Uint8Array(await readFile(`${FIXTURES}${name}.mokuji`)));
 
@@ -77,6 +77,14 @@ test("decodeRings closes each ring; contains is even-odd, so a hole is outside",
   assert.ok(!contains(rings, 5, 5));
   assert.ok(!contains(rings, 11, 5));
   assert.throws(() => decodeRings("0,x", 1), /not integers/);
+});
+
+test("decodeRings refuses a ring of an odd number of values", () => {
+  // Half a vertex is not dropped: the ring would close on another polygon.
+  assert.throws(() => decodeRings("0,0,10,0,0,10,5", 1), /half a vertex/);
+  assert.throws(() => decodeRings("0,0,10,0,0,10;7", 1), /half a vertex/);
+  // An empty ring holds no values, which is an even number of them.
+  assert.deepEqual(decodeRings("", 1), [[]]);
 });
 
 /** Rings as delta-int-1e5: the first vertex, then differences, unclosed. */

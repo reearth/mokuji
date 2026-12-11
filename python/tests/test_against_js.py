@@ -53,7 +53,7 @@ const { questions, strings } = JSON.parse(readFileSync(0, "utf8"));
 const answers = [];
 for (const [fixture, method, args] of questions) {
   const bytes = new Uint8Array(readFileSync(`${fixtures}/${fixture}.mokuji`));
-  const index = await MokujiIndex.open({ read: (o, n) => bytes.subarray(o, o + n) });
+  const index = await MokujiIndex.open({ size: bytes.length, read: (o, n) => bytes.subarray(o, o + n) });
   index.resetStats();
   const r = await index[method](...args);
   const shape =

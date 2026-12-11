@@ -39,6 +39,7 @@ function model(prepend, options = {}) {
 function counted(bytes) {
   const source = {
     reads: 0,
+    size: bytes.length,
     read(offset, length) {
       source.reads++;
       return bytes.subarray(offset, offset + length);
@@ -155,7 +156,10 @@ test("a split reads the vectors of the pieces it chose, and not of those it weig
   // A document a block, and the dictionary held: a text reads vectors alone.
   const bytes = await model("always", { docsPerPayloadBlock: 1 });
   const ranges = [];
-  const source = { read: (offset, length) => (ranges.push([offset, length]), bytes.subarray(offset, offset + length)) };
+  const source = {
+    size: bytes.length,
+    read: (offset, length) => (ranges.push([offset, length]), bytes.subarray(offset, offset + length)),
+  };
   const e = await StaticEmbedding.open(source, { residentDictionary: true });
   ranges.length = 0;
   // ▁a, b, c are chosen; ▁, a, ab and bc are weighed and not.
@@ -175,6 +179,7 @@ test("texts embedded at once split as one at a time, though what is kept is clea
   // Reads that take as long as `delay` says when they are asked for.
   let delay = 0;
   const source = {
+    size: bytes.length,
     read(offset, length) {
       const wait = delay;
       return new Promise((resolve) => setTimeout(() => resolve(bytes.subarray(offset, offset + length)), wait));

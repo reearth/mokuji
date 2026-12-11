@@ -310,10 +310,27 @@ pub type Rings = Vec<Vec<[f64; 2]>>;
 /// Rings as `geometry=delta-int-1e…` writes them: `;` between rings, each the
 /// first vertex then the difference from the vertex before, in integers of
 /// 1/`scale` degree, without the closing vertex, which is put back.
+///
+/// A ring of an odd number of values is refused (`PROFILES.md`,
+/// `geohash-cover`): its last value is half a vertex, and dropping it would
+/// answer for another polygon. An empty ring, as a payload without rings
+/// has, holds no values and is read as no vertices.
 pub fn decode_rings(text: &str, scale: f64) -> Result<Rings> {
     text.split(';')
         .map(|part| {
-            let values: Vec<&str> = part.split(',').collect();
+            // ASCII whitespace only, as every reader takes it, so that
+            // what counts as an empty ring does not differ by language.
+            let values: Vec<&str> = if part
+                .trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+                .is_empty()
+            {
+                Vec::new()
+            } else {
+                part.split(',').collect()
+            };
+            if values.len() % 2 != 0 {
+                return Err(Error::Rings);
+            }
             let mut ring = Vec::new();
             let (mut x, mut y) = (0i64, 0i64);
             for pair in values.chunks_exact(2) {

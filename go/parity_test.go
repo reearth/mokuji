@@ -589,13 +589,15 @@ func TestADigestBindsAFileToTheBytesOfItsSource(t *testing.T) {
 	if holds := must(companion.BoundTo(must(Open(ctx, BytesSource(longer))))); holds {
 		t.Fatal("bound to a file of another length")
 	}
-	// A source that cannot say its length says it all the same when the
-	// opening read comes back short, so the longer file is still told apart.
-	if holds := must(companion.BoundTo(must(Open(ctx, unsized{BytesSource(longer)})))); holds {
-		t.Fatal("bound to a short file of another length")
+	// A source that cannot say its length cannot say where a file shorter
+	// than the opening read ends, and such a file is refused rather than
+	// taken to end where the read did (SPEC.md §8).
+	if _, err := Open(ctx, unsized{BytesSource(longer)}); err == nil || !strings.Contains(err.Error(), "cannot say how long the file is") {
+		t.Fatalf("got %v", err)
 	}
-	// Past the opening read it cannot, and the digest alone is compared:
-	// bytes after the last section leave it as it is.
+	// A longer file it reads, and the digest alone is compared, as SPEC.md
+	// §6.1 allows where the length is not known: bytes after the last
+	// section leave it as it is.
 	padded := append(slices.Clone(names), make([]byte, 300*1024)...)
 	if holds := must(companion.BoundTo(must(Open(ctx, unsized{BytesSource(padded)})))); !holds {
 		t.Fatal("not bound to a source of unknown length")
@@ -658,12 +660,15 @@ func TestABoundSourceIsWrittenAndReadBack(t *testing.T) {
 			t.Errorf("%s: written", name)
 		}
 	}
-	for name, entry := range map[string]map[string]any{
-		"a digest without a length": {"content_hash": hash, "digest": digest},
-		"a digest not in hex":       {"content_hash": hash, "digest": "sha2-256:XYZ", "length": uint64(length)},
-		"a digest that is no text":  {"content_hash": hash, "digest": uint64(1), "length": uint64(length)},
+	tokenizer := map[string]any{"id": "identity", "params": map[string]any{}}
+	for name, entry := range map[string]any{
+		"a digest without a length": map[string]any{"content_hash": hash, "digest": digest},
+		"a digest not in hex":       map[string]any{"content_hash": hash, "digest": "sha2-256:XYZ", "length": uint64(length)},
+		"a digest that is no text":  map[string]any{"content_hash": hash, "digest": uint64(1), "length": uint64(length)},
+		// Every entry is a map (SPEC.md §6), and one that is not is malformed.
+		"an entry that is no map": "names.mokuji",
 	} {
-		file := build(must(EncodeCBOR(map[string]any{"generation": uint64(0), "source": []any{entry}})))
+		file := build(must(EncodeCBOR(map[string]any{"generation": uint64(0), "source": []any{entry}, "tokenizer": tokenizer})))
 		_, err := file.BoundTo(names)
 		var format *FormatError
 		if !errors.As(err, &format) {

@@ -14,6 +14,7 @@ import bisect
 import json
 import math
 import os
+import re
 import struct
 import threading
 import urllib.parse
@@ -401,12 +402,21 @@ class FileSource:
         self._file.close()
 
 
+# Read alike in every language: spaces and tabs around it, one space after
+# the unit, ASCII digits.
+_CONTENT_RANGE = re.compile(r"bytes ([0-9]+)-([0-9]+)/([0-9]+|\*)", re.ASCII)
+
+
 class HttpSource:
     """A file served over HTTP, read with Range requests.
 
     A server that ignores the Range header answers with the whole file, which
     is the one thing this format exists to avoid, so that is an error rather
-    than a slow success.
+    than a slow success; except for a small file asked for from its start,
+    which a server may answer whole, and which says its length by it. A range
+    that starts anywhere but where it was asked to is an error too. The URL is
+    taken to name a file that does not change (SPEC.md §3.3): nothing checks
+    that two answers came from the same one.
     """
 
     def __init__(self, url, timeout=30):
@@ -423,17 +433,42 @@ class HttpSource:
             },
         )
         with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            ignored = MokujiError(
+                f"the server ignored the Range header (status {response.status}); "
+                "Mokuji needs range requests to be honoured"
+            )
+            if response.status == 200 and offset == 0:
+                # Some servers answer a range that reaches past the end of a
+                # small file with the whole of it. The whole body is the file,
+                # and says its length; a body longer than was asked is a server
+                # that ignored the range, refused before it is read where it
+                # says so.
+                declared = response.headers.get("Content-Length")
+                if declared is not None and declared.isdigit() and int(declared) > length:
+                    raise ignored
+                data = response.read(length + 1)
+                if len(data) > length:
+                    raise ignored
+                if self.size is None:
+                    self.size = len(data)
+                return data
             if response.status != 206:
+                raise ignored
+            # `bytes first-last/total`. A range that starts anywhere but where
+            # it was asked to is other bytes, however many there are of them
+            # (SPEC.md §8). `bytes 0-99/*` says the length is not known, and
+            # is left so.
+            content_range = response.headers.get("Content-Range") or ""
+            match = _CONTENT_RANGE.fullmatch(content_range.strip(" \t"))
+            if match is None or int(match[1]) != offset:
                 raise MokujiError(
-                    f"the server ignored the Range header (status {response.status}); "
-                    "Mokuji needs range requests to be honoured"
+                    f"the server answered bytes {offset}-{offset + length - 1} with "
+                    f"{content_range or 'no Content-Range'}"
                 )
-            content_range = response.headers.get("Content-Range")
-            if content_range and self.size is None:
-                total = content_range.rpartition("/")[2]
-                if total.isdigit():
-                    self.size = int(total)
-            return response.read()
+            if match[3] != "*" and self.size is None:
+                self.size = int(match[3])
+            # No more than was asked for, whatever the server sends.
+            return response.read(length)
 
 
 class BytesSource:
@@ -462,6 +497,21 @@ def _is_url(source):
 
 def _unzigzag(v):
     return v >> 1 if v % 2 == 0 else -((v + 1) >> 1)
+
+
+def _frequency(stored):
+    """A frequency as stored, less one (SPEC.md §5.4.2). One past what 64
+    bits hold is refused, as the Rust reader refuses it, rather than given
+    as a number no other reader can."""
+    if stored >= (1 << 64) - 1:
+        raise MokujiError("a frequency overflows 64 bits")
+    return stored + 1
+
+
+def _wrap64(v):
+    """An integer wrapped to a signed 64-bit one, as a delta-coded payload's
+    sums are (SPEC.md §5.5.3)."""
+    return (v + (1 << 63)) % (1 << 64) - (1 << 63)
 
 
 def _scaled(value, exponent):
@@ -680,11 +730,16 @@ def _decode_completions(data, num_docs):
         if n == 0 or n > docs_per_entry:
             raise MokujiError("a completion lists too few or too many")
         docs = []
+        # A set beside the list, as the Rust reader keeps one: the list is
+        # bounded only by the section's bytes, and searching it for each
+        # document would take time quadratic in a forged entry's length.
+        seen = set()
         last = 0
         for _ in range(n):
             last += _unzigzag(cursor.varint())
-            if last < 0 or last >= num_docs or last in docs:
+            if last < 0 or last >= num_docs or last in seen:
                 raise MokujiError("a completion lists a document outside the index, or twice")
+            seen.add(last)
             docs.append(last)
         entries[key] = docs
     if cursor.pos != len(data):
@@ -789,13 +844,13 @@ class MokujiIndex:
         # show the requests themselves rather than a count of them.
         self.on_request = None
 
-    # The file's length, once the source has said: a path or a URL always
-    # does, any other source does if it has a `size`, and a file shorter than
-    # the opening read says it by being so.
+    # The file's length, once the source has said: a path always does, a URL
+    # in its first answer, by a Content-Range total or a whole body, and any
+    # other source if it has a `size`. None where it never does.
     @property
     def file_length(self):
         size = getattr(self.source, "size", None)
-        return size if size is not None else getattr(self, "_short_length", None)
+        return size if _is_uint(size) else None
 
     def close(self):
         """Closes the file, when the index opened it from a path."""
@@ -823,6 +878,13 @@ class MokujiIndex:
         return data
 
     def _read_exact(self, offset, length):
+        # Checked before the source is asked, where the file's length is
+        # known: a source that allocates what it is asked for before it reads,
+        # as `os.pread` does, would otherwise let a length the file states
+        # size a buffer (SPEC.md §8).
+        size = self.file_length
+        if size is not None and offset + length > size:
+            raise MokujiError(f"{length} bytes at {offset} lie past the end of the file")
         data = self.read(offset, length)
         if len(data) != length:
             raise MokujiError(f"{length} bytes at {offset} lie past the end of the file")
@@ -861,10 +923,9 @@ class MokujiIndex:
         as a manifest's `length`, for a source that cannot say it before the
         first read, as a URL cannot; one shorter than a header is ignored. The
         opening read is sized to it, as to a known length. Nothing else trusts
-        it: offsets are checked against what the source says. A source that
-        says its length only by reading short then says it only of a file
-        shorter than this, so `MokujiCollection.open` passes it for a URL,
-        which says its length in its first answer, and for nothing else.
+        it: offsets are checked against what the source says, and a read that
+        comes back short of it is refused unless the source says the file is
+        that long.
         """
         index = cls(source)
         try:
@@ -896,16 +957,22 @@ class MokujiIndex:
         if known is None and _is_uint(expected_length) and expected_length >= HEADER_LEN:
             known = expected_length
         asked = _open_prefix_length(known)
-        # Where the expected length would be read whole, one byte more shows
-        # a longer file, whose read is then not short, as the length it is not.
-        if self.file_length is None and known is not None and asked == known:
-            asked += 1
         prefix = self.read(0, asked)
-        # At least the file's length, where that length is not known.
-        self._opened_bytes = len(prefix)
-        # Fewer bytes than asked for is the whole file.
-        if len(prefix) < asked:
-            self._short_length = len(prefix)
+        # Fewer bytes than asked for is the whole file only where the source
+        # says how long the file is, as a size, a Content-Range total or a
+        # whole body does, and says this. Otherwise a short read is
+        # indistinguishable from a source that stopped early, and a file cut
+        # short would open as whole, as the Rust reader refuses to (SPEC.md §8).
+        if len(prefix) < asked and self.file_length != len(prefix):
+            if self.file_length is None:
+                raise MokujiError(
+                    f"the source answered {len(prefix)} of the {asked} bytes asked when opening, "
+                    "and cannot say how long the file is"
+                )
+            raise MokujiError(
+                f"the source answered {len(prefix)} of the {asked} bytes asked when opening, "
+                f"of a file of {self.file_length}"
+            )
         if len(prefix) < HEADER_LEN or prefix[:8] not in (MAGIC, MAGIC_V0):
             raise MokujiError("not a Mokuji file")
         if prefix[8] != 0:
@@ -920,6 +987,10 @@ class MokujiIndex:
             raise MokujiError("positions are flagged without frequencies")
         if table_length < count * SECTION_ENTRY_LEN:
             raise MokujiError("the section table is shorter than its entries")
+        # Before the table is read, so that its stated length sizes nothing
+        # (SPEC.md §8).
+        if self.file_length is not None and table_offset + table_length > self.file_length:
+            raise MokujiError("the section table lies past the end of the file")
         if table_offset + table_length <= len(prefix):
             table = prefix[table_offset : table_offset + table_length]
         else:
@@ -993,7 +1064,13 @@ class MokujiIndex:
             return self._unit(span[section.offset : section.offset + section.length], section.codec)
 
         self.meta = decode_cbor(resident(META))
-        self.tokenizer_id = _text(_field(_field(self.meta, "tokenizer"), "id")) or "identity"
+        # Required (SPEC.md §6), as the Rust reader requires it: read as
+        # `identity`, a file of normalized terms would be searched as typed
+        # and miss them without saying why. An empty id names none, and is
+        # refused as a missing one is.
+        self.tokenizer_id = _text(_field(_field(self.meta, "tokenizer"), "id"))
+        if not self.tokenizer_id:
+            raise MokujiError("metadata tokenizer has no id")
         tokenizer_params = _field(_field(self.meta, "tokenizer"), "params")
         # The tokenizer's parameters, and the application's own additions
         # (SPEC.md §6). A file of geohash coverings built before the profile
@@ -1123,19 +1200,26 @@ class MokujiIndex:
         """Whether this file may be read together with `source`, an open
         `MokujiIndex`, as the file it was built against (SPEC.md §6.1):
         whether one of its source entries states `source`'s digest, and its
-        length where `source` can say its length. A file bound to nothing is
-        bound to no file, and no file is bound to one without a digest.
+        length where `source.file_length` is known, as SPEC.md §6.1 asks: a
+        source that cannot say its length, a file object without a `size`
+        longer than the opening read, is compared by its digest alone. A file
+        bound to nothing is bound to no file, and no file is bound to one
+        without a digest.
 
         Both are held once the files are open, so this costs no read. Raises
-        MokujiError for a source entry whose `digest` is not a content hash or
-        comes without a `length`, as the Rust crate does.
+        MokujiError for a source entry that is not a map, or whose `digest` is
+        not a content hash or comes without a `length`, as the Rust crate does.
         """
         if source.digest is None:
             return False
         sources = _field(self.meta, "source")
         bounds = []
         for entry in sources if isinstance(sources, list) else []:
-            if not isinstance(entry, dict) or "digest" not in entry:
+            # Every source entry is a map (SPEC.md §6); one that is not is a
+            # malformed entry, which makes the answer an error (SPEC.md §6.1).
+            if not isinstance(entry, dict):
+                raise MokujiError("a metadata source is not a map")
+            if "digest" not in entry:
                 continue
             digest = entry["digest"]
             if not isinstance(digest, str):
@@ -1289,7 +1373,13 @@ class MokujiIndex:
         # §5.3.4).
         expected = first_term_id
         for i in range(entry_count):
+            previous = key
             key = cursor.key(key)
+            # A lookup stops at the first term past the one it wants, so a
+            # block out of order would hide the terms after it (SPEC.md
+            # §5.3.4), as the other readers refuse it.
+            if i > 0 and key <= previous:
+                raise MokujiError("terms within a block are not strictly increasing")
             term_id = first_term_id + i
             doc_freq = cursor.varint()
             delta = cursor.varint()
@@ -1312,7 +1402,7 @@ class MokujiIndex:
                     docs.append(docs[-1] + cursor.varint() + 1)
                 if docs[0] < 0 or docs[-1] >= self.num_docs:
                     raise MokujiError("inline postings name a missing document")
-                freqs = [cursor.varint() + 1 for _ in docs] if has_freqs else [1] * len(docs)
+                freqs = [_frequency(cursor.varint()) for _ in docs] if has_freqs else [1] * len(docs)
                 entry.inline = Postings(docs, freqs)
                 expected = docs[-1] + 1
             if has_positions:
@@ -1568,7 +1658,7 @@ class MokujiIndex:
                 docs.append(value if not docs else docs[-1] + value + 1)
             if docs and docs[-1] >= self.num_docs:
                 raise MokujiError("a postings run names a missing document")
-            freqs = [f + 1 for f in cursor.values(count)] if has_freqs else [1] * count
+            freqs = [_frequency(f) for f in cursor.values(count)] if has_freqs else [1] * count
             if cursor.pos != len(cursor.data):
                 raise MokujiError("trailing bytes in a postings run")
             out.append(Postings(docs, freqs))
@@ -1664,7 +1754,10 @@ class MokujiIndex:
             values = [0] * self._values_per_doc
             for _ in range(last + 1):
                 for i in range(self._values_per_doc):
-                    values[i] += _unzigzag(cursor.varint())
+                    # Wrapped at 64 bits, as the writer wrapped the difference
+                    # that made it (SPEC.md §5.5.3), so that every reader
+                    # gives the value written.
+                    values[i] = _wrap64(values[i] + _unzigzag(cursor.varint()))
                 out.append(",".join(_scaled(v, self._scale_exponent) for v in values))
         else:
             raise MokujiError(f"payload codec {self._payload_codec} is not implemented here")
@@ -2123,13 +2216,16 @@ def _fetch_json(url):
 
 def _check_segment(s, index):
     """What a manifest says of one segment, against the file opened for it."""
-    # A reader MUST reject a segment whose length differs from the manifest's.
-    # One that cannot say its length is refused only when opening read more of
-    # it than the manifest says, and is otherwise taken on trust.
-    if index.file_length is not None and index.file_length != s["length"]:
+    # A reader MUST reject a segment whose length differs from the manifest's
+    # (MANIFEST.md §2), so one whose source cannot say its length, which could
+    # be any length, is refused as well rather than taken on trust.
+    if index.file_length is None:
+        raise MokujiError(
+            f"{s['path']} cannot be checked against the {s['length']} bytes the manifest says: "
+            "its source does not say its length"
+        )
+    if index.file_length != s["length"]:
         raise MokujiError(f"{s['path']} is {index.file_length} bytes, not the {s['length']} the manifest says")
-    if index.file_length is None and getattr(index, "_opened_bytes", 0) > s["length"]:
-        raise MokujiError(f"{s['path']} is more than the {s['length']} bytes the manifest says")
     deletes = s.get("deletes") or []
     if any(d >= index.num_docs or (i > 0 and d <= deletes[i - 1]) for i, d in enumerate(deletes)):
         raise MokujiError(f"{s['path']} has deletes that are out of order or out of range")
@@ -2215,13 +2311,11 @@ class MokujiCollection:
             for s in manifest["segments"]:
                 location = locate(s["path"])
                 # The manifest says each file's length, so even a URL is
-                # opened with a read sized to it. Not a source `source_for`
-                # makes: one that says its length only by reading short would
-                # then not say it, and a file of another length would go
-                # unnoticed.
+                # opened with a read sized to it. A source that says its length
+                # is read as its length says, and one that cannot is refused
+                # below.
                 source = source_for(location) if source_for else location
-                expected = s["length"] if isinstance(source, str) else None
-                segments.append(MokujiIndex.open(source, expected_length=expected))
+                segments.append(MokujiIndex.open(source, expected_length=s["length"]))
                 # As each opens, so that a file the manifest misdescribes is
                 # refused before the rest are opened; `of` checks it again.
                 _check_segment(s, segments[-1])

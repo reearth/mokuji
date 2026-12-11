@@ -86,6 +86,7 @@ type suite struct {
 		Prefix    string
 		Limit     int
 		Attribute string
+		RefusedAt string `toml:"refused_at"`
 	}
 	Collection []struct {
 		Name      string
@@ -538,32 +539,39 @@ func TestCoalescingNeverCostsMoreThanTheCasesSay(t *testing.T) {
 	}
 }
 
-// askMalformed opens a malformed fixture and asks the case's question,
-// returning the first error. Columns are decoded when the file is opened, so
-// an attribute case asks nothing more.
-func askMalformed(t *testing.T, fixture, query, prefix string, limit int) error {
+// refusedAt opens a malformed fixture and asks the case's question, step by
+// step, and returns the step that refused it — open, lookup, postings,
+// payload or complete, as refused_at names them — with its error, or "" and
+// nil when every step answered. Columns are decoded when the file is opened,
+// so an attribute case asks nothing more.
+func refusedAt(t *testing.T, fixture, query, prefix string, limit int) (string, error) {
 	ctx := context.Background()
 	index, err := Open(ctx, BytesSource(fixtureBytes(t, fixture)))
 	if err != nil {
-		return err
+		return "open", err
 	}
 	switch {
 	case query != "":
 		entry, err := index.Exact(ctx, query)
-		if err != nil || entry == nil {
-			return err
+		if err != nil {
+			return "lookup", err
+		}
+		if entry == nil {
+			return "", nil
 		}
 		runs, err := index.PostingsSpan(ctx, []TermEntry{*entry})
 		if err != nil {
-			return err
+			return "postings", err
 		}
-		_, err = index.PayloadSpan(ctx, runs[0].Docs)
-		return err
+		if _, err = index.PayloadSpan(ctx, runs[0].Docs); err != nil {
+			return "payload", err
+		}
 	case prefix != "":
-		_, err := index.Complete(ctx, prefix, limit)
-		return err
+		if _, err := index.Complete(ctx, prefix, limit); err != nil {
+			return "complete", err
+		}
 	}
-	return nil
+	return "", nil
 }
 
 // Every malformed file is refused with an error, not a panic (SPEC.md §8).
@@ -579,10 +587,15 @@ func TestMalformed(t *testing.T) {
 					t.Fatalf("panicked (%s): %v", c.Rule, r)
 				}
 			}()
-			if err := askMalformed(t, c.Fixture, c.Query, c.Prefix, c.Limit); err == nil {
+			at, err := refusedAt(t, c.Fixture, c.Query, c.Prefix, c.Limit)
+			if err == nil {
 				t.Fatalf("accepted (%s)", c.Rule)
-			} else {
-				t.Log(err)
+			}
+			t.Log(err)
+			// Where the case says, so that a rule let through and caught by
+			// another later on is not taken for the rule enforced.
+			if c.RefusedAt != "" && at != c.RefusedAt {
+				t.Fatalf("refused at %s, not %s (%s): %v", at, c.RefusedAt, c.Rule, err)
 			}
 		})
 	}

@@ -384,6 +384,28 @@ class Order(unittest.TestCase):
 
 
 class RoundTrip(unittest.TestCase):
+    def test_delta_coded_sums_wrap_at_64_bits_and_read_back_as_written(self):
+        # SPEC.md §5.5.3: the writer wraps a difference that does not fit,
+        # and a reader adds it back wrapping, so each value comes back as it
+        # was written, inside 64 bits.
+        values = [2**63 - 1, -(2**63), 2**63 - 1, 0]
+        builder = Builder(WriteOptions(ints=(1, 0), compress=False))
+        for v in values:
+            builder.add_document_values([v])
+        for doc in range(len(values)):
+            builder.add_posting(f"k{doc}", doc)
+        index = MokujiIndex.open(BytesSource(builder.finish(Metadata().encode())))
+        self.assertEqual(index.payload_span(range(len(values))), [str(v) for v in values])
+
+    def test_a_frequency_past_64_bits_is_refused(self):
+        # Stored less one, in a run or inline, so the largest value names one
+        # past what 64 bits hold, which the Rust reader refuses too.
+        from mokuji.reader import _frequency
+
+        self.assertEqual(_frequency(2**64 - 2), 2**64 - 1)
+        with self.assertRaisesRegex(MokujiError, "frequency overflows"):
+            _frequency(2**64 - 1)
+
     def test_random_corpora_read_back_as_they_were_written(self):
         # Every combination of options that changes the layout, read back:
         # every term finds exactly the documents, payloads and positions it

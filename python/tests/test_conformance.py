@@ -228,23 +228,48 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def ask(case):
-    """Opens a malformed fixture and asks the case's question. Columns are
-    decoded when the file is opened, so an attribute case asks nothing more."""
-    index = MokujiIndex.open(fixture_source(case["fixture"]))
+def refused_at(case):
+    """Opens a malformed fixture and asks the case's question, step by step,
+    and returns the step that refused it — `open`, `lookup`, `postings`,
+    `payload` or `complete`, as `refused_at` names them — with what it
+    raised, or None when every step answered. Columns are decoded when the
+    file is opened, so an attribute case asks nothing more."""
+
+    def step(name, run):
+        try:
+            return run(), None
+        except Exception as error:  # what the caller checks, by its type
+            return None, (name, error)
+
+    index, refused = step("open", lambda: MokujiIndex.open(fixture_source(case["fixture"])))
+    if refused:
+        return refused
     if "query" in case:
-        term_query(index, [case["query"]])
-    elif "prefix" in case:
-        index.complete(case["prefix"], case["limit"])
+        entry, refused = step("lookup", lambda: index.exact(case["query"]))
+        if refused or entry is None:
+            return refused
+        postings, refused = step("postings", lambda: index.postings_span([entry]))
+        if refused:
+            return refused
+        return step("payload", lambda: index.payload_span(postings[0].docs))[1]
+    if "prefix" in case:
+        return step("complete", lambda: index.complete(case["prefix"], case["limit"]))[1]
+    return None
 
 
 class Malformed(unittest.TestCase):
     def test_every_malformed_file_is_rejected_cleanly(self):
         # Rejected with the reader's own error, which is what SPEC.md §8 means
         # by failing cleanly: an IndexError or a struct.error would be the
-        # reader tripping over the file rather than refusing it.
+        # reader tripping over the file rather than refusing it. Where the case
+        # says, at the step it says, so that a rule let through and caught by
+        # another later on is not taken for the rule enforced.
         self.assertTrue(SUITE["malformed"])
         for case in SUITE["malformed"]:
             with self.subTest(case["name"], rule=case["rule"]):
-                with self.assertRaises(MokujiError):
-                    ask(case)
+                refused = refused_at(case)
+                self.assertIsNotNone(refused, "accepted")
+                at, error = refused
+                self.assertIsInstance(error, MokujiError, f"{type(error).__name__}: {error}")
+                if "refused_at" in case:
+                    self.assertEqual(at, case["refused_at"], str(error))

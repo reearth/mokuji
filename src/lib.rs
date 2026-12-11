@@ -58,6 +58,12 @@
 //!         if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
 //!             return Err(failed(format!("the server answered {}", response.status())));
 //!         }
+//!         // A range from anywhere but `offset` is other bytes, however many.
+//!         let start = response.headers().get(reqwest::header::CONTENT_RANGE)
+//!             .and_then(|v| v.to_str().ok()?.strip_prefix("bytes ")?.split('-').next()?.parse::<u64>().ok());
+//!         if start != Some(offset) {
+//!             return Err(failed("the server answered another range"));
+//!         }
 //!         Ok(response.bytes().await.map_err(failed)?.to_vec())
 //!     }
 //! }
@@ -87,6 +93,12 @@
 //!         let response = ureq::get(&self.url).header("Range", &range).call().map_err(failed)?;
 //!         if response.status() != 206 {
 //!             return Err(failed(format!("the server answered {}", response.status())));
+//!         }
+//!         // A range from anywhere but `offset` is other bytes, however many.
+//!         let start = response.headers().get("Content-Range")
+//!             .and_then(|v| v.to_str().ok()?.strip_prefix("bytes ")?.split('-').next()?.parse::<u64>().ok());
+//!         if start != Some(offset) {
+//!             return Err(failed("the server answered another range"));
 //!         }
 //!         response.into_body().read_to_vec().map_err(failed)
 //!     }

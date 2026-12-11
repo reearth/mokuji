@@ -312,7 +312,13 @@ impl Meta {
                 })?,
             },
             tokenizer: Tokenizer {
-                id: text(tokenizer, "id", "metadata tokenizer has no id")?,
+                // An empty id names no tokenizer, and is refused as a missing
+                // one is, by every reader.
+                id: Some(text(tokenizer, "id", "metadata tokenizer has no id")?)
+                    .filter(|id| !id.is_empty())
+                    .ok_or(Error::Malformed {
+                        detail: "metadata tokenizer has no id",
+                    })?,
                 params: tokenizer.get("params").cloned().ok_or(Error::Malformed {
                     detail: "metadata tokenizer has no params",
                 })?,

@@ -767,6 +767,10 @@ impl<R: RangeReader> Index<R> {
     /// states `source`'s digest and length. A file bound to nothing is bound
     /// to no file, and no file is bound to one without a digest.
     ///
+    /// An error, rather than yes or no, when a source entry is not a map, or
+    /// states a digest that is not `<algorithm>:<lowercase hex>` or states
+    /// one without a length.
+    ///
     /// Both are held once the files are open, so this costs no read.
     pub fn bound_to<S: RangeReader>(&self, source: &Index<S>) -> Result<bool> {
         let Some(digest) = source.digest() else {
@@ -784,6 +788,14 @@ impl<R: RangeReader> Index<R> {
         };
         let mut holds = false;
         for entry in entries {
+            // Every source entry is a map (SPEC.md §6), and one that is not
+            // is a malformed entry, which makes the answer an error
+            // (SPEC.md §6.1) rather than an entry without a digest.
+            if !matches!(entry, crate::meta::Value::Map(_)) {
+                return Err(Error::Malformed {
+                    detail: "a metadata source is not a map",
+                });
+            }
             let Some(stated) = entry.get("digest") else {
                 continue;
             };
@@ -1834,6 +1846,16 @@ async fn fetch<R: RangeReader>(
     })?;
     if end <= prefix.len() as u64 {
         return Ok(prefix[offset as usize..end as usize].to_vec());
+    }
+    // Checked here, before a reader is asked for the bytes, rather than left
+    // to each `RangeReader`: one that allocated what it was asked for before
+    // looking would let a header's length size a buffer (SPEC.md §8).
+    if end > reader.file_len() {
+        return Err(Error::OutOfBounds {
+            offset,
+            len: length,
+            file_len: reader.file_len(),
+        });
     }
     let length = u32::try_from(length).map_err(|_| Error::Malformed {
         detail: "section is implausibly long",

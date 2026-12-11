@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -173,24 +174,76 @@ func TestAResidentSetPastTheOpeningReadOfItsFileCostsOneReadMore(t *testing.T) {
 }
 
 func TestALengthTheCallerExpectsSizesTheOpeningReadOfASourceThatCannotSayIt(t *testing.T) {
-	// A file of 25 KB, from a source that does not say its length, as a URL
-	// cannot before it answers: read whole at first, or 16 KiB of it when the
-	// caller says how long to expect it to be, as a manifest does.
-	data := oneDocumentABlock(t, 1_500)
-	unsized := must(Open(context.Background(), struct{ Source }{BytesSource(data)}))
-	expected := must(OpenWith(context.Background(), struct{ Source }{BytesSource(data)},
-		OpenOptions{ExpectedLength: int64(len(data))}))
-	if s := unsized.Stats(); s.Requests != 1 || s.Bytes != int64(len(data)) {
-		t.Fatalf("unsized: %+v", s)
-	}
-	if s := expected.Stats(); s.Requests != 1 || s.Bytes != 16*1024 {
-		t.Fatalf("expected: %+v", s)
+	// A file of 290 KB, from a source that does not say its length, as a URL
+	// cannot before it answers: 256 KiB of it at first, or 16 KiB of it, a
+	// 256th of the file being less, when the caller says how long to expect
+	// it to be, as a manifest does.
+	data := oneDocumentABlock(t, 20_000)
+	src := &askedOf{Source: BytesSource(data), size: -1}
+	must(OpenWith(context.Background(), src, OpenOptions{ExpectedLength: int64(len(data))}))
+	if src.asked[0] != 16*1024 {
+		t.Fatalf("asked %v", src.asked)
 	}
 	// One shorter than a header is no length a file could have, and is
 	// ignored.
-	tiny := must(OpenWith(context.Background(), struct{ Source }{BytesSource(data)}, OpenOptions{ExpectedLength: 10}))
-	if s := tiny.Stats(); s.Requests != 1 || s.Bytes != int64(len(data)) {
-		t.Fatalf("tiny: %+v", s)
+	src.asked = nil
+	must(OpenWith(context.Background(), src, OpenOptions{ExpectedLength: 10}))
+	if src.asked[0] != 256*1024 {
+		t.Fatalf("asked %v", src.asked)
+	}
+}
+
+// learns says the file's length once it has been read from, as a URL does.
+type learns struct {
+	Source
+	size int64
+	read bool
+}
+
+func (s *learns) Size() int64 {
+	if !s.read {
+		return -1
+	}
+	return s.size
+}
+
+func (s *learns) ReadRange(ctx context.Context, offset, length int64) ([]byte, error) {
+	s.read = true
+	return s.Source.ReadRange(ctx, offset, length)
+}
+
+// cut says one length and reads a byte less.
+type cut struct {
+	Source
+	size int64
+}
+
+func (s cut) Size() int64 { return s.size }
+
+func (s cut) ReadRange(ctx context.Context, offset, length int64) ([]byte, error) {
+	data, err := s.Source.ReadRange(ctx, offset, length)
+	if err == nil && offset+int64(len(data)) >= s.size {
+		data = data[:len(data)-1]
+	}
+	return data, err
+}
+
+func TestAShortOpeningReadIsTheWholeFileOnlyWhereTheSourceSaysTheFileEndsThere(t *testing.T) {
+	// SPEC.md §8: partial data would be indistinguishable from a file cut
+	// short, which the Rust reader refuses to open; so does every other.
+	ctx := context.Background()
+	data := oneDocumentABlock(t, 50)
+	if _, err := Open(ctx, struct{ Source }{BytesSource(data)}); err == nil || !strings.Contains(err.Error(), "cannot say how long the file is") {
+		t.Fatalf("got %v", err)
+	}
+	// A source that learns the length from its first answer may say it then.
+	index := must(Open(ctx, &learns{Source: BytesSource(data), size: int64(len(data))}))
+	if n, ok := index.FileLength(); !ok || n != int64(len(data)) {
+		t.Fatalf("length %d %v", n, ok)
+	}
+	// One that says another length than it reads is refused.
+	if _, err := Open(ctx, cut{Source: BytesSource(data), size: int64(len(data))}); err == nil || !strings.Contains(err.Error(), "of a file of") {
+		t.Fatalf("got %v", err)
 	}
 }
 
@@ -225,9 +278,9 @@ func TestACollectionSizesAURLSegmentsOpeningReadToTheLengthItsManifestSays(t *te
 	}
 }
 
-func TestACollectionChecksAURLThatDoesNotSayItsLengthAgainstItsManifest(t *testing.T) {
-	// A file the opening read would take whole is asked for one byte more,
-	// so that one longer than the manifest says shows it.
+func TestACollectionRefusesAURLThatDoesNotSayItsLength(t *testing.T) {
+	// MANIFEST.md §2: a segment of another length is refused, so one whose
+	// length nothing says is refused too, rather than taken on trust.
 	ctx := context.Background()
 	data := oneDocumentABlock(t, 50)
 	if len(data) >= 16*1024 {
@@ -246,33 +299,104 @@ func TestACollectionChecksAURLThatDoesNotSayItsLengthAgainstItsManifest(t *testi
 	}))
 	defer server.Close()
 	right := oneSegment(data, int64(len(data)))
-	collection := must(NewCollection(ctx, &right, server.URL+"/collection.json", nil))
-	defer func() { _ = collection.Close() }()
-	if n, known := collection.Segments[0].FileLength(); !known || n != int64(len(data)) {
-		t.Fatalf("length %d %v", n, known)
+	if _, err := NewCollection(ctx, &right, server.URL+"/collection.json", nil); err == nil || !strings.Contains(err.Error(), "its source does not say its length") {
+		t.Fatalf("got %v", err)
 	}
-	wrong := oneSegment(data, int64(len(data))-1)
-	want := fmt.Sprintf("more than the %d bytes", len(data)-1)
-	if _, err := NewCollection(ctx, &wrong, server.URL+"/collection.json", nil); err == nil || !strings.Contains(err.Error(), want) {
+	// Asked for more than there is, it answers short, and nothing says the
+	// file ends there.
+	if _, err := OpenURL(ctx, server.URL+"/a.mokuji"); err == nil || !strings.Contains(err.Error(), "cannot say how long the file is") {
 		t.Fatalf("got %v", err)
 	}
 }
 
-func TestACollectionChecksASourceThatCannotSayItsLengthAgainstItsManifest(t *testing.T) {
-	// Read whole, as without a manifest, so that a file longer than the
-	// manifest says reads short of what was asked and says its length.
+func TestACollectionChecksASourceAgainstItsManifestOnlyWhereTheSourceSaysItsLength(t *testing.T) {
 	ctx := context.Background()
 	data := oneDocumentABlock(t, 1_500)
 	options := &CollectionOptions{
-		SourceFor: func(context.Context, string) (Source, error) { return struct{ Source }{BytesSource(data)}, nil },
+		SourceFor: func(context.Context, string) (Source, error) { return BytesSource(data), nil },
 	}
 	right := oneSegment(data, int64(len(data)))
 	collection := must(NewCollection(ctx, &right, "collection.json", options))
-	if s := collection.Segments[0].Stats(); s.Requests != 1 || s.Bytes != int64(len(data)) {
+	if s := collection.Segments[0].Stats(); s.Requests != 1 || s.Bytes != 16*1024 {
 		t.Fatalf("got %+v", s)
 	}
 	wrong := oneSegment(data, int64(len(data))-1)
 	if _, err := NewCollection(ctx, &wrong, "collection.json", options); err == nil || !strings.Contains(err.Error(), "not the") {
+		t.Fatalf("got %v", err)
+	}
+	// One that cannot say it is refused, whatever it reads.
+	large := oneDocumentABlock(t, 20_000)
+	hidden := &CollectionOptions{
+		SourceFor: func(context.Context, string) (Source, error) { return struct{ Source }{BytesSource(large)}, nil },
+	}
+	whole := oneSegment(large, int64(len(large)))
+	if _, err := NewCollection(ctx, &whole, "collection.json", hidden); err == nil || !strings.Contains(err.Error(), "its source does not say its length") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestAServerThatAnswersASmallFileWholeSaysItsLengthByIt(t *testing.T) {
+	// SPEC.md §8 refuses a short read taken on its own word; a whole body,
+	// status 200, is the server's word for where the file ends, so a small
+	// file still opens. More than was asked is a server that ignored the
+	// range.
+	ctx := context.Background()
+	small := fixtureBytes(t, "names")
+	large := oneDocumentABlock(t, 20_000)
+	// Whole, status 200, when the range covers the file, as some servers
+	// answer; a range otherwise.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var first, last int
+		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &first, &last); err != nil || first == 0 && last >= len(small)-1 {
+			_, _ = w.Write(small)
+			return
+		}
+		end := min(last+1, len(small))
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", first, end-1, len(small)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(small[first:end])
+	}))
+	defer server.Close()
+	index := must(OpenURL(ctx, server.URL+"/names.mokuji"))
+	if n, ok := index.FileLength(); !ok || n != int64(len(small)) {
+		t.Fatalf("length %d %v", n, ok)
+	}
+	done := must(index.Complete(ctx, "bl", 2))
+	if !slices.Equal(done.Payloads, []string{"Black Sea", "Black Forest"}) {
+		t.Fatalf("got %v", done.Payloads)
+	}
+	ignoring := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(large)
+	}))
+	defer ignoring.Close()
+	var ranged *RangeError
+	if _, err := OpenURL(ctx, ignoring.URL+"/a.mokuji"); !errors.As(err, &ranged) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestARangeAnsweredFromAnotherOffsetIsRefused(t *testing.T) {
+	// However many bytes it holds: the opening read starts where it was
+	// asked to, and the first read past it does not.
+	ctx := context.Background()
+	data := oneDocumentABlock(t, 20_000)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var first, last int
+		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &first, &last); err != nil {
+			t.Errorf("range %q", r.Header.Get("Range"))
+			return
+		}
+		if first > 0 {
+			first, last = first+1, last+1
+		}
+		end := min(last+1, len(data))
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", first, end-1, len(data)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(data[first:end])
+	}))
+	defer server.Close()
+	index := must(OpenURL(ctx, server.URL+"/a.mokuji"))
+	if _, err := index.Search(ctx, "all"); err == nil || !strings.Contains(err.Error(), "answered bytes") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -1065,7 +1189,8 @@ func TestAURLIsReadWithRangeRequests(t *testing.T) {
 }
 
 func TestAServerThatIgnoresRangeIsAnError(t *testing.T) {
-	_, err := OpenURL(context.Background(), serve(t, fixtureBytes(t, "names"), false))
+	// More than was asked for: a small file answered whole is no error.
+	_, err := OpenURL(context.Background(), serve(t, oneDocumentABlock(t, 20_000), false))
 	var rangeErr *RangeError
 	if !errors.As(err, &rangeErr) || rangeErr.Status != http.StatusOK {
 		t.Fatalf("got %v", err)
@@ -1116,5 +1241,48 @@ func TestACollectionOverHTTPResolvesSegmentsAgainstTheManifest(t *testing.T) {
 	done := must(collection.Complete(ctx, "東京タ", 10))
 	if !slices.Equal(done.Payloads, []string{"Tokyo Tower"}) {
 		t.Fatal(done.Payloads)
+	}
+}
+
+// noSize is an io.ReaderAt that cannot say its length.
+type noSize struct{ data []byte }
+
+func (r noSize) ReadAt(p []byte, off int64) (int, error) { return bytesReaderAt(r.data).ReadAt(p, off) }
+
+func TestAReaderAtWithoutASizeIsReadAPieceAtATime(t *testing.T) {
+	// SPEC.md §8: a length nothing has checked sizes no buffer. Asked for a
+	// terabyte of a file of a few hundred bytes, it reads what is there.
+	data := fixtureBytes(t, "tiny")
+	got := must(ReaderAtSource(noSize{data}).ReadRange(context.Background(), 0, 1<<40))
+	if !bytes.Equal(got, data) {
+		t.Fatalf("read %d bytes of %d", len(got), len(data))
+	}
+	got = must(ReaderAtSource(noSize{data}).ReadRange(context.Background(), 10, 20))
+	if !bytes.Equal(got, data[10:30]) {
+		t.Fatal("a range read wrong")
+	}
+}
+
+func TestDeltaCodedSumsWrapAt64BitsAndReadBackAsWritten(t *testing.T) {
+	// SPEC.md §5.5.3: the writer wraps a difference that does not fit, and a
+	// reader adds it back wrapping, so each value comes back as written.
+	values := []int64{math.MaxInt64, math.MinInt64, math.MaxInt64, 0}
+	options := DefaultWriteOptions()
+	options.Payload = PayloadEncoding{Ints: true, ValuesPerDoc: 1}
+	b := must(NewBuilder(options))
+	for _, v := range values {
+		must(b.AddDocumentValues([]int64{v}))
+	}
+	for doc := range values {
+		if err := b.AddPosting([]byte(fmt.Sprintf("k%d", doc)), doc, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta := must((&Metadata{TokenizerID: "identity"}).Encode())
+	index := must(Open(context.Background(), BytesSource(must(b.Finish(meta)))))
+	got := must(index.PayloadSpan(context.Background(), []int{0, 1, 2, 3}))
+	want := []string{"9223372036854775807", "-9223372036854775808", "9223372036854775807", "0"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v", got)
 	}
 }

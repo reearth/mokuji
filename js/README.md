@@ -244,11 +244,19 @@ file, between 16 KiB and 256 KiB, where its length is known, and for 256 KiB
 where it is not, as for a URL before it answers. `expectedLength` says how long
 the caller expects the file to be, as a manifest does, and sizes that first
 read to it; nothing else trusts it. `MokujiCollection.open` passes each
-segment's for a URL, which says its length in its first answer, so the
-manifest's length is checked all the same. A server that answers without the
-total (`bytes 0-99/*`) leaves only a short read to say it: a segment up to 16
-KiB is asked for whole and a byte more, so a longer file is still caught, and
-a larger one is taken on trust.
+segment's, and refuses a segment whose source does not say its length, since
+the manifest's length cannot then be checked.
+
+A URL says the file's length in its first answer, as the total of its
+`Content-Range`, or by answering a range that reaches past the end of a small
+file with the whole file, status 200. An answer shorter than the range asked
+for is the end of the file only when the server has said the file ends
+there; a server that answers without the total (`bytes 0-99/*`) and short is
+refused, as a source that stopped early would be, since a file cut short
+would otherwise open as whole. A range answered from anywhere but the offset
+asked for is refused too. A URL is taken to name a file that does not change
+(SPEC.md §3.3): a new index is published as a new file, and nothing checks
+that two answers came from the same one.
 
 ```ts
 const index = await MokujiIndex.open(url, {
@@ -262,14 +270,18 @@ const index = await MokujiIndex.open(url, {
 Give `open` a `Source` instead: anything with
 `read(offset, length)` returning the bytes. That is how a Worker reads from an
 R2 binding through its own cache, and how the tests read a file on disk.
-`read` returns fewer bytes than asked only at the end of the file: a short
-read when the file is opened is taken to be the whole of it. A source that
-knows the file's length says so as `size`, in bytes. Offsets are then checked
-against it, and opening reads a 256th of the file, between 16 KiB and 256 KiB,
-rather than the 256 KiB asked of a file whose length is not known.
+`read` returns fewer bytes than asked only at the end of the file. A source
+that knows the file's length says so as `size`, in bytes. Offsets are then
+checked against it, opening reads a 256th of the file, between 16 KiB and 256
+KiB, rather than the 256 KiB asked of a file whose length is not known, and a
+file shorter than that first read opens. A source without a `size` cannot say
+where the file ends: a short read when it is opened is refused rather than
+taken to be the whole file, so it reads only files longer than the opening
+read, and no collection takes it as a segment.
 
 ```ts
 const source = {
+  size: (await env.BUCKET.head("places.mokuji"))!.size,
   async read(offset: number, length: number) {
     const object = await env.BUCKET.get("places.mokuji", { range: { offset, length } });
     return new Uint8Array(await object!.arrayBuffer());

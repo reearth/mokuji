@@ -219,10 +219,15 @@ def decode_rings(text, scale):
     """Rings as `geometry=delta-int-1e…` writes them: `;` between rings, each
     the first vertex then the difference from the vertex before, in integers
     of 1/`scale` degree, without the closing vertex, which is put back. Each
-    ring is a list of `(lon, lat)`, closed."""
+    ring is a list of `(lon, lat)`, closed. A ring of an odd number of values
+    is refused (PROFILES.md, `geohash-cover`): its last is half a vertex. An
+    empty ring, as a payload without rings has, is no vertices."""
     rings = []
     for part in text.split(";"):
-        values = part.split(",")
+        # ASCII whitespace only, as every reader takes it.
+        values = part.split(",") if part.strip(" \t\n\r") else []
+        if len(values) % 2:
+            raise MokujiError("a ring holds half a vertex")
         ring = []
         x = y = 0
         for i in range(0, len(values) - 1, 2):

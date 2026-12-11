@@ -831,7 +831,10 @@ a small negative number stays small.
 The first entry of a block stores its values as they are. Every later entry
 stores each value as the difference from the value in the same position of the
 entry before it. Deltas do not cross a block boundary, because a block is
-addressed on its own and must decode on its own.
+addressed on its own and must decode on its own. A difference that does not
+fit in a signed 64-bit integer is written wrapped, two's complement, and a
+reader adds it back wrapping at 64 bits, so that every value comes back as it
+was written.
 
 `scale_exponent` records that a stored integer `v` stands for `v × 10^exponent`.
 A reader MUST NOT interpret it further. It is the difference between an encoding
@@ -1158,7 +1161,9 @@ files, and their credits combined by whatever queries them together.
 `tokenizer.id` is drawn from `TOKENIZERS.md`, published alongside this
 specification. That registry standardizes identifiers; it does not standardize
 which tokenizer an index must use. Identifiers beginning `x-` are private and
-will never be registered.
+will never be registered. A reader MUST reject a file whose `tokenizer` holds
+no text `id`, or an empty one: read as some default, a file of normalized terms
+would be searched as typed, and miss them without saying why.
 
 `profile.id` is drawn from `PROFILES.md`, published alongside this
 specification, and says which conventions the file's terms and payload follow
