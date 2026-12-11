@@ -719,7 +719,7 @@ fn a_collection_of_a_tokenizer_this_build_lacks_is_searched_with_a_warning() {
     };
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("unknown.mokuji");
-    std::fs::write(&file, builder.finish(&meta.encode()).unwrap()).unwrap();
+    std::fs::write(&file, builder.finish(&meta.encode().unwrap()).unwrap()).unwrap();
     let manifest = dir.path().join("unknown.json");
     let m = manifest.to_str().unwrap();
     ok(mokuji(&["manifest", "new", m, file.to_str().unwrap()]));
