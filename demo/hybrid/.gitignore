@@ -3,3 +3,4 @@ venv/
 corpus.tsv
 questions.jsonl
 *.mokuji
+*.f32

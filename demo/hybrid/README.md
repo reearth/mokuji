@@ -94,4 +94,45 @@ a long run of postings. `--probe 16` reads only the 16 rarest, 261 KB,
 and costs BM25 0.058 (to 0.374) but hybrid only 0.015 (to 0.437): the
 vectors find much of what the dropped bigrams would have.
 
+## With a transformer instead
+
+The static model is what lets a page embed the question from a static file.
+Where something can run a transformer, the same layout holds its vectors.
+[Ruri v3][ruri] (Apache 2.0) is a family of Japanese embedding models, and
+its smallest, `ruri-v3-30m`, gives 256 dimensions, as the static model is
+cut to here, so the file is the same size.
+
+```sh
+venv/bin/pip install sentence-transformers
+venv/bin/python -I vectors.py cl-nagoya/ruri-v3-30m corpus.tsv questions.jsonl ruri.mokuji \
+    --encoder ruri --queries ruri.f32 --source test.parquet
+node search.mjs --vectors ruri.f32 ruri.mokuji bm25.mokuji questions.jsonl --cold 100
+```
+
+The rows below with 64-byte codes add `--bytes 64` to the first, and the one
+with 8 clusters `--nprobe 8` to the second.
+
+nDCG@10 over all 1,667 questions; BM25 alone is 0.432, as above:
+
+| | vector | hybrid | ivf, a question |
+|---|---|---|---|
+| static, 16 clusters probed, 32-byte codes | 0.388 | 0.452 | 140 KB |
+| Ruri, 16 clusters probed, 32-byte codes | 0.540 | 0.547 | 133 KB |
+| Ruri, 8 clusters probed, 64-byte codes (11.5 MB) | 0.556 | 0.542 | 128 KB |
+| Ruri, 16 clusters probed, 64-byte codes | 0.570 | 0.556 | 247 KB |
+| Ruri, exact cosine, every passage | 0.583 | | |
+
+Fusing with BM25 helps less, and with 64-byte codes it hurts nDCG@10: the
+vectors alone rank better. Whether Ruri was trained on quiz questions like
+JQaRA's was not checked; if it was, these numbers flatter it.
+
+What it costs is the encoder. The static model is a 9.1 MB file of which a
+question reads a few KB. `ruri-v3-30m` is 147 MB of float32 weights: 105 MB
+are its vocabulary's vectors, of which a question needs only its pieces', and
+the other 42 MB are the layers, which every question needs whole.
+`mokuji/embed` does not run it: `vectors.py` embeds the questions beforehand
+and `search.mjs` reads their vectors, so the reads counted above leave the
+encoder out.
+
 [jqara]: https://huggingface.co/datasets/hotchpotch/JQaRA
+[ruri]: https://huggingface.co/cl-nagoya/ruri-v3-30m

@@ -15,6 +15,12 @@
 //
 //   node search.mjs model.mokuji ivf.mokuji bm25.mokuji questions.jsonl
 //       [--nprobe 16] [--depth 100] [--rrf 60] [--probe N] [--cold 200]
+//
+// With --vectors, the first file is the questions' vectors instead of a
+// model, as vectors.py --queries writes them for a model mokuji/embed cannot
+// run, and what the model costs is not counted:
+//
+//   node search.mjs --vectors ruri.f32 ruri.mokuji bm25.mokuji questions.jsonl
 
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
@@ -29,11 +35,12 @@ const { values, positionals } = parseArgs({
     rrf: { type: "string", default: "60" },
     probe: { type: "string" },
     cold: { type: "string", default: "0" },
+    vectors: { type: "boolean", default: false },
   },
 });
 const [modelPath, ivfPath, bm25Path, questionsPath] = positionals;
 if (!questionsPath) {
-  console.error("usage: node search.mjs model.mokuji ivf.mokuji bm25.mokuji questions.jsonl [--nprobe N] [--depth N] [--rrf K] [--probe N] [--cold N]");
+  console.error("usage: node search.mjs (model.mokuji | --vectors questions.f32) ivf.mokuji bm25.mokuji questions.jsonl [--nprobe N] [--depth N] [--rrf K] [--probe N] [--cold N]");
   process.exit(2);
 }
 /** A flag's value as a whole number, or the usage error: `Number("abc")` is
@@ -177,9 +184,21 @@ const kb = (n) => `${Math.round(n / 1000)} KB`; // as demo/embed counts them
 const files = { model: readFileSync(modelPath), ivf: readFileSync(ivfPath), bm25: readFileSync(bm25Path) };
 const questions = readFileSync(questionsPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
+/** The questions' vectors, made beforehand, answering as a model would. */
+function vectorsMade(bytes) {
+  const dims = bytes.length / 4 / questions.length;
+  if (!Number.isInteger(dims) || dims === 0) throw new Error(`${modelPath} is not a vector for each of ${questions.length} questions`);
+  // A copy of its own, at offset 0, so it can be viewed as floats.
+  const f32 = new Float32Array(Uint8Array.from(bytes).buffer);
+  const row = new Map(questions.map((q, i) => [q.question, i]));
+  return { params: { dims }, embed: async (text) => f32.subarray(row.get(text) * dims, (row.get(text) + 1) * dims) };
+}
+const made = values.vectors ? vectorsMade(files.model) : undefined;
+
 async function openAll() {
-  const c = { model: counted(files.model), ivf: counted(files.ivf), bm25: counted(files.bm25) };
-  const model = await StaticEmbedding.open(c.model.source, { residentDictionary: true, residentPayloadOffsets: true });
+  const c = { ivf: counted(files.ivf), bm25: counted(files.bm25) };
+  if (!made) c.model = counted(files.model);
+  const model = made ?? (await StaticEmbedding.open(c.model.source, { residentDictionary: true, residentPayloadOffsets: true }));
   const ivf = await openIvf(c.ivf.source);
   const text = await MokujiIndex.open(c.bm25.source);
   return { c, model, ivf, text };
@@ -195,6 +214,13 @@ async function ask(o, question) {
 // Quality, every question, on files opened once.
 const o = await openAll();
 if (o.ivf.dims !== o.model.params.dims) throw new Error(`the model gives ${o.model.params.dims} dimensions, the ivf-pq file ${o.ivf.dims}`);
+// Both encoders may give the same dimensions, so a mix-up would score noise.
+// The questions' vectors do not say which model made them; that they are not
+// the static model's passages is what can be checked.
+const embedding = o.ivf.index.attrs.embedding;
+if ((embedding === "hotchpotch/static-embedding-japanese") === values.vectors) {
+  throw new Error(`the ivf-pq file's vectors are by ${embedding}, ${values.vectors ? "which takes a model, not --vectors" : "whose questions take --vectors"}`);
+}
 const score = { vector: [], lexical: [], hybrid: [] };
 const reach = { vector: [], lexical: [], hybrid: [] };
 for (const question of questions) {
@@ -214,7 +240,7 @@ for (const k of Object.keys(score)) {
 // Reads, on files opened afresh for each question.
 if (cold) {
   const opening = { model: [], ivf: [], bm25: [] };
-  const per = { model: [], ivf: [], bm25: [] };
+  const per = made ? { ivf: [], bm25: [] } : { model: [], ivf: [], bm25: [] };
   for (const question of questions.slice(0, cold)) {
     const f = await openAll();
     const before = {};

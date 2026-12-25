@@ -24,8 +24,17 @@ and nDCG@10 is printed, to set against the 0.470 the model's card reports.
 
     python3 -I vectors.py <model dir> corpus.tsv questions.jsonl ivf.mokuji
 
+With `--encoder ruri` the model is a Ruri v3 instead, a transformer, by its
+name on Hugging Face or its directory. The check then runs at the model's own
+dimensions, with no figure of its card to set it against. `mokuji/embed`
+cannot run one, so the questions' vectors are written too, to `--queries`,
+float32 and normalized, a row a question in the order of questions.jsonl,
+for `search.mjs --vectors`:
+
+    python3 -I vectors.py cl-nagoya/ruri-v3-30m corpus.tsv questions.jsonl ruri.mokuji --encoder ruri --queries ruri.f32
+
 Needs tokenizers, safetensors and numpy, and the Python library at
-`python/` in this repository.
+`python/` in this repository; for Ruri, sentence-transformers.
 """
 
 import argparse
@@ -61,6 +70,28 @@ def embed(tok, weights, texts, batch=2000):
     return out
 
 
+def ruri(name):
+    """Ruri v3 loaded, as a function from a prefix and texts to vectors. The
+    model is trained to expect a prefix saying which a text is, a question or
+    a passage."""
+    # Here, so that the static model does not need PyTorch.
+    import torch
+    from sentence_transformers import SentenceTransformer
+
+    device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+    dtype = torch.float32 if device == "cpu" else torch.float16
+    model = SentenceTransformer(name, device=device, model_kwargs={"dtype": dtype})
+
+    def encode(prefix, texts):
+        # sentence-transformers sorts by length itself, so batches are even.
+        v = model.encode([prefix + t for t in texts], batch_size=64, show_progress_bar=True, convert_to_numpy=True)
+        if not np.isfinite(v).all():
+            raise SystemExit(f"{name} gave vectors that are not finite, in {dtype} on {device}")
+        return v.astype(np.float32)
+
+    return encode
+
+
 def sha256(path):
     return "sha2-256:" + hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
 
@@ -84,7 +115,9 @@ def main():
     parser.add_argument("questions")
     parser.add_argument("out")
     parser.add_argument("--source", help="JQaRA's parquet, recorded by its hash beside corpus.tsv")
-    parser.add_argument("--dims", type=int, default=256)
+    parser.add_argument("--encoder", choices=["static", "ruri"], default="static")
+    parser.add_argument("--queries", help="with --encoder ruri, where the questions' vectors are written")
+    parser.add_argument("--dims", type=int, help="256 for the static model; for Ruri, all it has, and no fewer")
     parser.add_argument("--clusters", type=int, default=1024)
     parser.add_argument("--bytes", type=int, default=32, help="bytes per code")
     parser.add_argument("--iterations", type=int, default=12)
@@ -92,10 +125,14 @@ def main():
     parser.add_argument("--block", type=int, default=64, help="documents per payload block")
     args = parser.parse_args()
 
-    tok = Tokenizer.from_file(f"{args.model}/tokenizer.json")
-    weights = next(iter(load_file(f"{args.model}/model.safetensors").values()))
-    if not 0 < args.dims <= weights.shape[1]:
-        raise SystemExit(f"--dims is 1 to {weights.shape[1]}")
+    if (args.encoder == "ruri") != bool(args.queries):
+        parser.error("--encoder ruri and --queries go together")
+    if args.encoder == "static":
+        tok = Tokenizer.from_file(f"{args.model}/tokenizer.json")
+        weights = next(iter(load_file(f"{args.model}/model.safetensors").values()))
+        args.dims = 256 if args.dims is None else args.dims
+        if not 0 < args.dims <= weights.shape[1]:
+            raise SystemExit(f"--dims is 1 to {weights.shape[1]}")
 
     texts, pids = [], []
     with open(args.corpus, encoding="utf-8") as f:
@@ -107,12 +144,26 @@ def main():
         questions = [json.loads(line) for line in f]
 
     print(f"embedding {len(texts):,} passages", file=sys.stderr)
-    full = embed(tok, weights, texts)
-    asked = embed(tok, weights, [q["question"] for q in questions])
+    asks = [q["question"] for q in questions]
+    if args.encoder == "ruri":
+        encode = ruri(args.model)
+        # The questions first: they are few, and what is wrong with the flags
+        # shows before the passages, which take minutes.
+        asked = encode("検索クエリ: ", asks)
+        # Its card claims no Matryoshka training, so its vectors are not cut.
+        if args.dims not in (None, asked.shape[1]):
+            raise SystemExit(f"{args.model} has {asked.shape[1]} dimensions, and they are not cut")
+        args.dims = asked.shape[1]
+        if args.dims % args.bytes:
+            raise SystemExit(f"--bytes must divide the {args.dims} dimensions")
+        normalized(asked).astype("<f4").tofile(args.queries)
+        full = encode("検索文書: ", texts)
+    else:
+        full, asked = embed(tok, weights, texts), embed(tok, weights, asks)
 
     # The check: JQaRA's own task, reranking each question's 100.
     row = {pid: i for i, pid in enumerate(pids)}
-    for dims in sorted({weights.shape[1], args.dims}, reverse=True):
+    for dims in sorted({full.shape[1], args.dims}, reverse=True):
         p, q = normalized(full[:, :dims]), normalized(asked[:, :dims])
         scores = []
         for qi, question in enumerate(questions):
@@ -174,7 +225,11 @@ def main():
             "align": 0,
             "dims": args.dims,
             "section": SECTION,
-            "embedding": "hotchpotch/static-embedding-japanese",
+            # A directory by its last name: where it is on this machine is no
+            # business of the file's.
+            "embedding": (pathlib.Path(args.model).resolve().name if pathlib.Path(args.model).is_dir() else args.model)
+            if args.encoder == "ruri"
+            else "hotchpotch/static-embedding-japanese",
         },
     )
     data = builder.finish(meta.encode())
