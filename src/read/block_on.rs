@@ -19,7 +19,7 @@ use std::task::{Context, Poll, Waker};
 /// Does not panic, but will spin forever on a future that waits on external
 /// work, since it never parks and is never woken.
 pub fn block_on<F: Future>(future: F) -> F::Output {
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
     loop {
